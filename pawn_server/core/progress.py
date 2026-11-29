@@ -14,6 +14,8 @@ def describe_progress(kind: str, attrs: Optional[dict[str, Any]] = None) -> Opti
     if kind == "control":
         skill = str(attrs.get("sallm.control.skill") or "").strip()
         return f"Using skill {skill}…" if skill else None
+    if kind == "fallback":
+        return str(attrs.get("text") or "").strip() or None
     if kind == "tool":
         name = str(attrs.get("gen_ai.tool.name") or "").strip() or "tool"
         return f"Ran {name}"

@@ -137,6 +137,69 @@ def end_thread(dsn: str, conversation: str) -> None:
         logger.warning("voice thread %s: end failed: %s", conversation, exc)
 
 
+# ── Rolling device sessions ───────────────────────────────────────────────────
+
+
+def new_conversation_key(device_id: str, at: Optional[datetime] = None) -> str:
+    stamp = (at or _now()).strftime("%Y%m%d%H%M%S")
+    return f"voice:{device_id}:{stamp}"
+
+
+def device_session(
+    dsn: str,
+    device_id: str,
+    *,
+    idle_s: float,
+    lang: str = "it",
+    new: bool = False,
+) -> tuple[dict[str, Any], bool]:
+    """The device's rolling voice conversation, opening a new one when needed.
+
+    Returns ``(view, resumed)``. The newest ``active`` thread of *device_id*
+    with a turn inside *idle_s* is resumed (access drops back to ``chat``);
+    otherwise, or with *new*, older active threads of the device are ended and
+    a fresh ``voice:{device_id}:{stamp}`` row is opened so hand-off and the
+    portal mirror see it straight away.
+    """
+    now = _now()
+    since = now - timedelta(seconds=max(0.0, idle_s))
+    with _get_session(dsn) as db:
+        device = db.get(Device, device_id)
+        if device is None:
+            raise VoiceThreadError("Unknown device", status_code=404)
+        rows = db.scalars(
+            select(VoiceThread)
+            .where(VoiceThread.device_id == device_id, VoiceThread.state == "active")
+            .order_by(VoiceThread.last_turn_at.desc())
+        ).all()
+        current = rows[0] if rows else None
+        if (
+            not new
+            and current is not None
+            and (current.last_turn_at or current.started_at or now) >= since
+        ):
+            current.access = "chat"
+            return thread_view(current, device.name), True
+        for row in rows:
+            row.state = "ended"
+        key = new_conversation_key(device_id, now)
+        if db.get(VoiceThread, key) is not None:  # same second twice
+            key = f"{key}{uuid.uuid4().hex[:4]}"
+        row = VoiceThread(
+            conversation=key,
+            device_id=device_id,
+            access="chat",
+            lang=lang,
+            state="active",
+            turns=0,
+            started_at=now,
+            last_turn_at=now,
+        )
+        db.add(row)
+        db.flush()
+        return thread_view(row, device.name), False
+
+
 def mirror_to_portal(
     dsn: str,
     conversation: str,
@@ -218,7 +281,11 @@ def active_thread(
     with _get_session(dsn) as db:
         stmt = (
             select(VoiceThread)
-            .where(VoiceThread.state == "active", VoiceThread.last_turn_at >= since)
+            .where(
+                VoiceThread.state == "active",
+                VoiceThread.last_turn_at >= since,
+                VoiceThread.turns > 0,
+            )
             .order_by(VoiceThread.last_turn_at.desc())
         )
         for row in db.scalars(stmt):

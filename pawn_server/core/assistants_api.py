@@ -21,10 +21,20 @@ from typing import Any, Callable, Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, ConfigDict
 
 from pawn_server.core import device_commands, devices, voice_threads, wake_store
 
 _bearer = HTTPBearer(auto_error=False)
+
+
+class AssistantDropBody(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    text: str
+    device_id: Optional[str] = None
+    lang: str = "it"
+    extract: bool = False
 
 
 def _http(exc: Exception) -> HTTPException:
@@ -54,6 +64,42 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
         if device_id and await asyncio.to_thread(devices.authenticate, cfg.db_dsn, device_id, token):
             return device_id
         raise HTTPException(status_code=401, detail="Invalid or missing device token")
+
+    # ── Quick drops ───────────────────────────────────────────────────────────
+
+    @router.post("/v1/assistants/drops", status_code=201)
+    async def assistant_drop(
+        body: AssistantDropBody,
+        credentials: Optional[HTTPAuthorizationCredentials] = Depends(_bearer),
+        cfg: Any = Depends(get_cfg),
+    ) -> dict:
+        """Drop one text from an assistant: no model turn, works in locked mode.
+
+        Accepts a device token (``device_id`` in the body) or the shared token.
+        The reply carries the spoken confirmation in ``speak``.
+        """
+        from pawn_agent.tools import drops_impl  # noqa: PLC0415
+
+        device = await _device_or_shared(body.device_id, credentials, cfg)
+        try:
+            from pawn_core import vault_config  # noqa: PLC0415
+
+            store = vault_config.vault_store_from_config(cfg)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=503, detail="vault is not configured") from exc
+        try:
+            receipt = await asyncio.to_thread(
+                drops_impl.ingest_drop,
+                cfg,
+                body.text,
+                source="voice",
+                device=device,
+                extract=body.extract,
+                store=store,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"receipt": receipt, "speak": drops_impl.drop_ack(body.lang, receipt["duplicate"])}
 
     # ── Wake clips ────────────────────────────────────────────────────────────
 

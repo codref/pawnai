@@ -182,6 +182,38 @@ class PortalBoardProposal(Base):
     decided_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
 
+class PortalDrop(Base):
+    """One quick drop (or a thread that groups drops) on the Drops timeline.
+
+    The text lives in the vault note ``note_key`` (the source of truth); this
+    row only holds structure: where the drop nests and what the background
+    model proposed. Thread rows have ``kind == "thread"`` and no note.
+    """
+
+    __tablename__ = "portal_drops"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    # drop | thread
+    kind: Mapped[str] = mapped_column(String, nullable=False, default="drop")
+    note_key: Mapped[Optional[str]] = mapped_column(String, nullable=True, unique=True)
+    content_hash: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
+    # portal | voice | chat | matrix | obsidian
+    source: Mapped[str] = mapped_column(String, nullable=False, default="portal")
+    device: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    title: Mapped[str] = mapped_column(String, nullable=False, default="")
+    thread_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
+    parent_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
+    # raw | proposed | nested
+    status: Mapped[str] = mapped_column(String, nullable=False, default="raw")
+    # {action, thread_id, parent_id, title, confidence}
+    proposal: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    extract: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    pinned: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    captured_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True, index=True)
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
 class PortalFileTags(Base):
     """Tags for vault files whose body Pawn can't or shouldn't rewrite."""
 
@@ -218,6 +250,7 @@ PORTAL_TABLES = [
     PortalWorkspace.__table__,
     PortalBoard.__table__,
     PortalBoardProposal.__table__,
+    PortalDrop.__table__,
     PortalFileTags.__table__,
     PortalFileIndex.__table__,
 ]

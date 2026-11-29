@@ -22,6 +22,7 @@ const SessionPanel = defineAsyncComponent(() => import("@/panels/SessionPanel.vu
 const DayPanel = defineAsyncComponent(() => import("@/panels/DayPanel.vue"));
 const SpeakersPanel = defineAsyncComponent(() => import("@/panels/SpeakersPanel.vue"));
 const AssistantsPanel = defineAsyncComponent(() => import("@/panels/AssistantsPanel.vue"));
+const DropsPanel = defineAsyncComponent(() => import("@/panels/DropsPanel.vue"));
 const BrainmapPanel = defineAsyncComponent(() => import("@/panels/BrainmapPanel.vue"));
 
 const tabs = useTabsStore();
@@ -50,6 +51,7 @@ function shown(t: Tab): boolean {
         <DayPanel v-else-if="t.kind === 'day'" :tab-id="t.id" />
         <SpeakersPanel v-else-if="t.kind === 'speakers'" :tab-id="t.id" />
         <AssistantsPanel v-else-if="t.kind === 'assistants'" :tab-id="t.id" />
+        <DropsPanel v-else-if="t.kind === 'drops'" :tab-id="t.id" />
         <BrainmapPanel v-else-if="t.kind === 'brainmap'" :board="t.ref" :tab-id="t.id" :active="shown(t)" />
         <FilePanel v-else :file-key="t.ref" :tab-id="t.id" :edit="t.edit" />
       </div>

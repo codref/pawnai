@@ -4,6 +4,7 @@
 import { applyByteRange, silentWav, wavBlob } from "@/lib/wav";
 import { MockBrainmap, mockObservationId } from "./mockBrainmap";
 import { MockBoards } from "./mockBoards";
+import { MockDrops } from "./mockDrops";
 import {
   HttpError,
   type Annotation,
@@ -87,6 +88,11 @@ import {
   type Job,
   type ListSessionsParams,
   type PlannerBlock,
+  type Drop,
+  type DropCreate,
+  type DropPatch,
+  type DropReceipt,
+  type DropsTimeline,
   type PlannerDay,
   type PlannerEvent,
   type PlannerEventCreate,
@@ -357,7 +363,16 @@ function mockCatalog(): ModelCatalog {
     background: "ollama@gemma4:4b",
     models: [
       { id: "ollama@gemma4:4b", provider: "ollama", model: "gemma4:4b", vision: true },
-      { id: "openrouter@qwen3-235b", provider: "openrouter", model: "qwen3-235b" },
+      {
+        id: "openrouter@qwen3-235b",
+        provider: "openrouter",
+        model: "qwen3-235b",
+        reasoning: ["none", "low", "medium", "high"],
+        reasoning_default: "low",
+        routes: ["balanced", "nitro", "floor"],
+        route_default: "balanced",
+      },
+      { id: "openrouter@claude-sonnet", provider: "openrouter", model: "claude-sonnet", vision: true, reasoning: ["low", "medium", "high"], reasoning_default: "medium" },
     ],
   };
 }
@@ -425,6 +440,7 @@ export class MockApi implements PortalApi {
   ];
   private brain = new MockBrainmap(() => this.items);
   private boards = new MockBoards(() => this.brain.graph());
+  private drops = new MockDrops();
   private overrides: Record<string, unknown> = {};
   private running: Record<string, unknown> = { ...MOCK_YAML };
   private sessionRows: SessionDetail[] = [];
@@ -842,6 +858,17 @@ export class MockApi implements PortalApi {
     const ctx: Message["context"] = {};
     if (body.context?.length) ctx.notes = body.context.map((n) => n.path);
     if (body.selection) ctx.selection = body.selection;
+    if (body.images?.length) {
+      const picked = mockCatalog().models.find((m) => m.id === body.model);
+      if (picked && !picked.vision) throw new HttpError(422, "This model can't see images");
+      ctx.images = body.images.map(({ filename, media_type, role }) => ({
+        filename,
+        media_type,
+        role: role ?? "question",
+      }));
+    }
+    if (body.reasoning) ctx.reasoning = body.reasoning;
+    if (body.route) ctx.route = body.route;
     const user: Message = {
       id: uid(),
       chat_id: chatId,
@@ -875,7 +902,8 @@ export class MockApi implements PortalApi {
         this.writeKey(key, `# Mock note\n\nWritten for: ${text}\n`);
         written.push(key);
       }
-      const notes = body.context?.length ? `\n\nContext notes: ${body.context.map((n) => `\`${n.path}\``).join(", ")}.` : "";
+      const seen = body.images?.length ? `\n\nI can see ${body.images.length} image(s).` : "";
+      const notes = seen + (body.context?.length ? `\n\nContext notes: ${body.context.map((n) => `\`${n.path}\``).join(", ")}.` : "");
       const answer =
         `You said: **${text}**${notes}\n\n` +
         "This answer comes from the mock API. Try a message containing *save* to see a written-file chip, " +
@@ -1426,7 +1454,16 @@ export class MockApi implements PortalApi {
       background: "ollama@gemma4:4b",
       models: [
         { id: "ollama@gemma4:4b", provider: "ollama", model: "gemma4:4b", vision: true },
-        { id: "openrouter@qwen3-235b", provider: "openrouter", model: "qwen3-235b" },
+        {
+        id: "openrouter@qwen3-235b",
+        provider: "openrouter",
+        model: "qwen3-235b",
+        reasoning: ["none", "low", "medium", "high"],
+        reasoning_default: "low",
+        routes: ["balanced", "nitro", "floor"],
+        route_default: "balanced",
+      },
+      { id: "openrouter@claude-sonnet", provider: "openrouter", model: "claude-sonnet", vision: true, reasoning: ["low", "medium", "high"], reasoning_default: "medium" },
       ],
     };
   }
@@ -2354,6 +2391,37 @@ export class MockApi implements PortalApi {
   async plannerDay(date = ""): Promise<PlannerDay> {
     await sleep(20);
     return this.buildDay(date || dayStamp(0));
+  }
+
+  async listDrops(date = "", days = 1): Promise<DropsTimeline> {
+    await sleep(20);
+    return this.drops.list(date || dayStamp(0), days);
+  }
+
+  async createDrop(body: DropCreate): Promise<DropReceipt> {
+    await sleep(20);
+    return this.drops.create(body);
+  }
+
+  async patchDrop(id: string, body: DropPatch): Promise<Drop> {
+    return this.drops.patch(id, body);
+  }
+
+  async deleteDrop(id: string): Promise<{ deleted: string }> {
+    return this.drops.remove(id);
+  }
+
+  async acceptDrop(id: string): Promise<Drop> {
+    return this.drops.accept(id);
+  }
+
+  async rejectDrop(id: string): Promise<Drop> {
+    return this.drops.reject(id);
+  }
+
+  async promoteDrop(id: string): Promise<{ promoted: string }> {
+    this.drops.patch(id, { extract: true });
+    return { promoted: id };
   }
 
   async plannerRange(from: string, to: string): Promise<PlannerRange> {

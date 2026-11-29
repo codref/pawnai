@@ -379,3 +379,115 @@ def test_delete_device_keeps_clips_and_threads(env: SimpleNamespace) -> None:
         assert thread["conversation"] == "voice:d" and thread["device_id"] is None
 
 
+
+
+# ── Rolling sessions, voice model, fallback ───────────────────────────────────
+
+
+def _session(client: TestClient, device: str, **extra: Any) -> dict:
+    res = client.post("/v1/pawn/voice/session", json={"device_id": device, **extra}, headers=AUTH)
+    assert res.status_code == 200, res.text
+    return res.json()
+
+
+def test_device_session_resumes_and_rolls_over(env: SimpleNamespace) -> None:
+    with TestClient(api_server.create_app(env.cfg)) as client:
+        phone, _ = _register(client, "pixel", "phone", ["speak"])
+        first = _session(client, phone)
+        assert first["resumed"] is False and first["conversation"].startswith(f"voice:{phone}:")
+        # An empty fresh session is not offered for hand-off.
+        assert client.get("/v1/pawn/voice/active", headers=AUTH).json()["thread"] is None
+        _voice(client, first["conversation"], phone)
+        again = _session(client, phone)
+        assert again == {**again, "conversation": first["conversation"], "resumed": True, "turns": 1}
+        assert again["access"] == "chat"
+        fresh = _session(client, phone, new=True)
+        assert fresh["resumed"] is False and fresh["conversation"] != first["conversation"]
+        with sa.create_engine(env.dsn).connect() as conn:
+            old = conn.execute(
+                sa.select(VoiceThread).where(VoiceThread.conversation == first["conversation"])
+            ).one()
+        assert old.state == "ended"
+        assert client.post(
+            "/v1/pawn/voice/session", json={"device_id": "nope"}, headers=AUTH
+        ).status_code == 404
+
+
+def test_device_session_rolls_over_after_idle(env: SimpleNamespace) -> None:
+    env.cfg.devices.session_idle_hours = 0.0
+    with TestClient(api_server.create_app(env.cfg)) as client:
+        phone, _ = _register(client, "pixel", "phone", ["speak"])
+        first = _session(client, phone)
+        _voice(client, first["conversation"], phone)
+        time.sleep(1.1)
+        assert _session(client, phone)["conversation"] != first["conversation"]
+
+
+def test_end_control_keeps_session_active(env: SimpleNamespace, monkeypatch: Any) -> None:
+    async def ending(**_k: Any) -> AgentRunResult:
+        return AgentRunResult(run_id="run-2", response="Ciao! [[END]]")
+
+    monkeypatch.setattr(api_server, "run_agent_turn", ending)
+    with TestClient(api_server.create_app(env.cfg)) as client:
+        phone, _ = _register(client, "pixel", "phone", ["speak"])
+        conv = _session(client, phone)["conversation"]
+        events = dict(_voice(client, conv, phone, "basta così"))
+        assert "end" in events["answer"]["controls"]
+        assert _session(client, phone)["conversation"] == conv
+
+
+def _catalog(monkeypatch: Any, ids: set[str], background: str = "bg@m") -> None:
+    from pawn_agent.utils import model_catalog
+
+    monkeypatch.setattr(
+        model_catalog,
+        "catalog_model_or_none",
+        lambda _cfg, raw: (raw or "").strip() if (raw or "").strip() in ids else None,
+    )
+    monkeypatch.setattr(model_catalog, "get_background_model", lambda _cfg: background)
+
+
+def test_voice_model_resolution_order(env: SimpleNamespace, monkeypatch: Any) -> None:
+    _catalog(monkeypatch, {"fast@a", "dev@b", "fb@c"})
+    devices = env.cfg.devices
+    assert api_server._voice_models(env.cfg, None) == [""]
+    devices.voice_model = "fast@a"
+    devices.voice_fallback_models = ["fb@c", "fast@a", "unknown@x"]
+    assert api_server._voice_models(env.cfg, None) == ["fast@a", "fb@c"]
+    assert api_server._voice_models(env.cfg, "dev@b") == ["dev@b", "fast@a", "fb@c"]
+    assert api_server._voice_models(env.cfg, "bogus@z")[0] == "fast@a"
+    devices.allow_device_model = False
+    assert api_server._voice_models(env.cfg, "dev@b")[0] == "fast@a"
+
+
+def test_voice_turn_falls_back_to_next_model(env: SimpleNamespace, monkeypatch: Any) -> None:
+    _catalog(monkeypatch, {"fast@a", "fb@c"})
+    env.cfg.devices.voice_model = "fast@a"
+    env.cfg.devices.voice_fallback_models = ["fb@c"]
+    seen: list[str] = []
+
+    async def flaky(**kwargs: Any) -> AgentRunResult:
+        seen.append(kwargs["model"])
+        if kwargs["model"] == "fast@a":
+            raise RuntimeError("provider down")
+        return AgentRunResult(run_id="run-3", response="Eccomi.")
+
+    monkeypatch.setattr(api_server, "run_agent_turn", flaky)
+    with TestClient(api_server.create_app(env.cfg)) as client:
+        events = _voice(client, "voice:f", None)
+    assert seen == ["fast@a", "fb@c"]
+    kinds = [e for e, _ in events]
+    assert "error" not in kinds
+    assert any(e == "progress" and d["kind"] == "fallback" for e, d in events)
+    done = dict(events)["done"]
+    assert done["model"] == "fb@c" and dict(events)["answer"]["content"] == "Eccomi."
+
+
+def test_voice_turn_errors_when_every_model_fails(env: SimpleNamespace, monkeypatch: Any) -> None:
+    async def broken(**_k: Any) -> AgentRunResult:
+        raise RuntimeError("all down")
+
+    monkeypatch.setattr(api_server, "run_agent_turn", broken)
+    with TestClient(api_server.create_app(env.cfg)) as client:
+        events = dict(_voice(client, "voice:e", None))
+    assert events["error"]["message"] == "all down" and "model" not in events["done"]

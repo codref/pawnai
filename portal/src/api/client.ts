@@ -76,6 +76,11 @@ import {
   type GallerySpeaker,
   type Job,
   type ListSessionsParams,
+  type Drop,
+  type DropCreate,
+  type DropPatch,
+  type DropReceipt,
+  type DropsTimeline,
   type PlannerDay,
   type PlannerEvent,
   type PlannerEventCreate,
@@ -635,6 +640,35 @@ export class HttpApi implements PortalApi {
 
   prepPlannerEvent(id: string): Promise<Job> {
     return this.json<Job>("POST", `/v1/planner/events/${encodeURIComponent(id)}/prep`);
+  }
+
+  listDrops(date = "", days = 1): Promise<DropsTimeline> {
+    return this.json<DropsTimeline>("GET", `/v1/portal/drops${qs({ date, days })}`);
+  }
+
+  async createDrop(body: DropCreate): Promise<DropReceipt> {
+    const res = await this.json<{ receipt: DropReceipt }>("POST", "/v1/portal/drops", body);
+    return res.receipt;
+  }
+
+  patchDrop(id: string, body: DropPatch): Promise<Drop> {
+    return this.json<Drop>("PATCH", `/v1/portal/drops/${encodeURIComponent(id)}`, body);
+  }
+
+  deleteDrop(id: string): Promise<{ deleted: string }> {
+    return this.json("DELETE", `/v1/portal/drops/${encodeURIComponent(id)}`);
+  }
+
+  acceptDrop(id: string): Promise<Drop> {
+    return this.json<Drop>("POST", `/v1/portal/drops/${encodeURIComponent(id)}/accept`);
+  }
+
+  rejectDrop(id: string): Promise<Drop> {
+    return this.json<Drop>("POST", `/v1/portal/drops/${encodeURIComponent(id)}/reject`);
+  }
+
+  promoteDrop(id: string): Promise<{ promoted: string }> {
+    return this.json("POST", `/v1/portal/drops/${encodeURIComponent(id)}/promote`);
   }
 
   async listSpeakers(params: { q?: string; include_inactive?: boolean } = {}): Promise<SpeakerSummary[]> {

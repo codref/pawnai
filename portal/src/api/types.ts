@@ -50,7 +50,7 @@ export interface MessageContext {
   notes?: string[];
   selection?: string;
   active_note?: string;
-  images?: { filename: string; media_type: string; role: string }[];
+  images?: { filename: string; media_type: string; role: string; path?: string }[];
   origin?: ChatOrigin;
   [key: string]: unknown;
 }
@@ -1473,6 +1473,65 @@ export interface EmergenceSubjectDetail {
 
 export type EmergenceStatus = "active" | "dismissed" | "done" | "parked" | "resolved" | "open";
 
+// ── Drops (quick text drops on a nested timeline; docs/PORTAL.md "Drops") ──
+
+export type DropStatus = "raw" | "proposed" | "nested";
+export type DropSource = "portal" | "voice" | "chat" | "matrix" | "obsidian";
+
+export interface DropProposal {
+  action: "attach" | "new_thread" | "standalone";
+  thread_id?: string | null;
+  parent_id?: string | null;
+  title?: string;
+  confidence?: number;
+}
+
+export interface Drop {
+  id: string;
+  /** A thread groups drops and has no text of its own. */
+  kind: "drop" | "thread";
+  note_key: string | null;
+  source: DropSource;
+  device: string | null;
+  title: string;
+  text: string | null;
+  thread_id: string | null;
+  parent_id: string | null;
+  status: DropStatus;
+  proposal: DropProposal | null;
+  extract: boolean;
+  pinned: boolean;
+  captured_at: string | null;
+}
+
+export interface DropsTimeline {
+  date: string;
+  days: number;
+  drops: Drop[];
+  threads: Drop[];
+}
+
+export interface DropReceipt {
+  id: string;
+  note_key: string;
+  status: DropStatus;
+  duplicate: boolean;
+}
+
+export interface DropCreate {
+  text: string;
+  extract?: boolean;
+}
+
+/** `thread_id: "new"` starts a thread; `null` takes the drop out of its thread. */
+export interface DropPatch {
+  title?: string;
+  thread_id?: string | null;
+  parent_id?: string | null;
+  pinned?: boolean;
+  extract?: boolean;
+}
+
 export interface PortalApi {
   readonly mock: boolean;
   health(): Promise<boolean>;
@@ -1577,6 +1636,14 @@ export interface PortalApi {
   linkPlannerEvent(id: string, sessionId: string | null): Promise<PlannerEvent>;
   deletePlannerEvent(id: string): Promise<{ deleted: boolean }>;
   prepPlannerEvent(id: string): Promise<Job>;
+
+  listDrops(date?: string, days?: number): Promise<DropsTimeline>;
+  createDrop(body: DropCreate): Promise<DropReceipt>;
+  patchDrop(id: string, body: DropPatch): Promise<Drop>;
+  deleteDrop(id: string): Promise<{ deleted: string }>;
+  acceptDrop(id: string): Promise<Drop>;
+  rejectDrop(id: string): Promise<Drop>;
+  promoteDrop(id: string): Promise<{ promoted: string }>;
 
   listSpeakers(params?: { q?: string; include_inactive?: boolean }): Promise<SpeakerSummary[]>;
   getSpeaker(id: string): Promise<SpeakerDetail>;

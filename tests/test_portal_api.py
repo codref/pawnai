@@ -114,6 +114,34 @@ def test_chat_stream_mirrors_messages_and_written_files(env: SimpleNamespace) ->
         assert full["messages"][1]["context"]["written_files"] == ["Pawn/Analyses/new.md"]
 
 
+def test_message_images_persisted_and_effort_forwarded(env: SimpleNamespace) -> None:
+    import base64
+
+    png = base64.b64encode(b"\x89PNG\r\n\x1a\nfake").decode()
+    image = {"filename": "shot.png", "media_type": "image/png", "data_base64": png}
+    with TestClient(api_server.create_app(env.cfg)) as client:
+        chat = _chat(client)
+        url = f"/v1/portal/chats/{chat['id']}/messages"
+        resp = client.post(
+            url,
+            headers=AUTH,
+            json={"message": "look", "images": [image], "reasoning": "high", "route": "nitro"},
+        )
+        assert resp.status_code == 200, resp.text
+        assert env.prompts[0]["reasoning"] == "high"
+        assert env.prompts[0]["route"] == "nitro"
+        full = client.get(f"/v1/portal/chats/{chat['id']}", headers=AUTH).json()
+        ctx = full["messages"][0]["context"]
+        assert ctx["reasoning"] == "high"
+        stored = ctx["images"][0]
+        assert stored["filename"] == "shot.png"
+        assert stored["path"].startswith("Pawn/Scratch/chat-images/")
+        assert env.store.read_bytes(stored["path"]).startswith(b"\x89PNG")
+
+        too_many = client.post(url, headers=AUTH, json={"message": "x", "images": [image] * 5})
+        assert too_many.status_code == 422
+
+
 def test_plain_pawn_chat_unchanged(env: SimpleNamespace) -> None:
     with TestClient(api_server.create_app(env.cfg)) as client:
         resp = client.post(

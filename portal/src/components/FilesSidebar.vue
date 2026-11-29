@@ -5,7 +5,7 @@ import { useFilesStore } from "@/stores/files";
 import { useTabsStore } from "@/stores/tabs";
 import { closeRef, openFile, retargetFile } from "@/router";
 import { confirmAction, promptTags, promptText } from "@/lib/dialogs";
-import { DND_FILE, hasOsFiles, hasType, leftElement, moveDestination, setDragLabel } from "@/lib/dnd";
+import { DND_FILE, draggedKeys, hasOsFiles, hasType, leftElement, moveDestination, setDragLabel } from "@/lib/dnd";
 import { fileIcon, ICONS } from "@/lib/icons";
 import type { SegmentOption } from "@/lib/segment";
 import { notifyError } from "@/lib/errors";
@@ -13,6 +13,7 @@ import { loadJson, loadString, saveJson, saveString } from "@/lib/storage";
 import { fullTime, relativeTime } from "@/lib/time";
 import type { TreeItem } from "@/lib/tree";
 import SegmentedControl from "./SegmentedControl.vue";
+import SelectionBar from "./SelectionBar.vue";
 import TreeList from "./TreeList.vue";
 import { vTarget, type Target } from "@/lib/targets";
 
@@ -176,9 +177,40 @@ function onRowDrop(ev: DragEvent, node: FileNode): void {
   ev.preventDefault();
   ev.stopPropagation();
   osOver.value = false;
+  const multi = draggedKeys(ev);
   const path = ev.dataTransfer?.getData(DND_FILE);
-  if (path) void moveInto(path, node.path);
+  if (multi.length) void moveAllInto(pathsOf(multi), node.path);
+  else if (path) void moveInto(path, node.path);
   else if (ev.dataTransfer?.files.length) void uploadFiles(Array.from(ev.dataTransfer.files), node.path);
+}
+
+// ── multi-select (Ctrl/Shift-click): files only ─────────────────────────
+const picked = ref<string[]>([]);
+const pickable = (node: FileNode): boolean => node.kind === "file";
+watch(view, () => (picked.value = []));
+
+/** Vault paths for tree keys ("V|a/b.md"), without folders or duplicates. */
+function pathsOf(keys: string[]): string[] {
+  const out = keys
+    .map((k) => k.slice(k.indexOf("|") + 1))
+    .filter((p) => p && !p.endsWith("/"));
+  return [...new Set(out)];
+}
+
+async function moveAllInto(paths: string[], folder: string): Promise<void> {
+  for (const p of paths) await moveInto(p, folder);
+  picked.value = [];
+}
+
+async function deletePicked(keys: string[] = picked.value): Promise<void> {
+  const paths = pathsOf(keys);
+  if (!paths.length) return;
+  const what = paths.length === 1 ? paths[0] : `${paths.length} files`;
+  if (!(await confirmAction("Delete files", `Delete ${what}? This can't be undone.`))) return;
+  for (const p of paths) {
+    if (await files.remove(p)) closeRef("file", p);
+  }
+  picked.value = [];
 }
 
 async function moveInto(src: string, folder: string): Promise<void> {
@@ -361,12 +393,16 @@ function dirName(path: string): string {
     </div>
 
     <div class="col pawn-scroll">
+      <SelectionBar v-if="view === 'tree'" :count="picked.length" @delete="deletePicked()" @clear="picked = []" />
       <TreeList
         v-if="view === 'tree'"
         v-model:expanded="expanded"
         :nodes="treeNodes"
+        v-model:picked="picked"
         :selected="selected"
         :marked="markedKey"
+        :pickable="pickable"
+        @delete="deletePicked"
         @select="onSelect"
         @lazy-load="onLazyLoad"
         @row-dragover="onRowDragOver"

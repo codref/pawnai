@@ -7,9 +7,14 @@
 // Drag and drop: rows re-emit dragover/drop with their node. A parent accepts
 // a drag by calling preventDefault() in its row-dragover handler; the tree
 // then highlights the row and opens a collapsed branch after a short hover.
+//
+// Multi-select: Ctrl/Cmd-click toggles a row, Shift-click picks the range from
+// the last clicked row (Ctrl+Shift adds it). `picked` is v-model state owned by
+// the parent; Delete emits `delete` and Esc clears. Dragging a picked row
+// carries every picked key in the DND_MULTI payload.
 import { computed, onBeforeUnmount, ref } from "vue";
 import type { TreeItem } from "@/lib/tree";
-import { leftElement } from "@/lib/dnd";
+import { DND_MULTI, leftElement, setDragLabel } from "@/lib/dnd";
 
 const props = withDefaults(
   defineProps<{
@@ -20,13 +25,19 @@ const props = withDefaults(
     marked?: string | null;
     indent?: number;
     emptyLabel?: string;
+    /** Keys of the multi-selection. */
+    picked?: string[];
+    /** Which rows can join the multi-selection (default: all). */
+    pickable?: (node: T) => boolean;
   }>(),
-  { selected: null, marked: null, indent: 14, emptyLabel: "" },
+  { selected: null, marked: null, indent: 14, emptyLabel: "", picked: () => [], pickable: undefined },
 );
 const emit = defineEmits<{
   (e: "update:expanded", value: string[]): void;
   (e: "select", node: T): void;
   (e: "lazy-load", node: T): void;
+  (e: "update:picked", value: string[]): void;
+  (e: "delete", keys: string[]): void;
   (e: "row-dragover", ev: DragEvent, node: T): void;
   (e: "row-drop", ev: DragEvent, node: T): void;
 }>();
@@ -67,6 +78,52 @@ function toggle(row: Row): void {
     emit("update:expanded", [...props.expanded, key]);
     if (row.node.lazy) emit("lazy-load", row.node);
   }
+}
+
+// ── multi-select ─────────────────────────────────────────────────────────
+const pickedSet = computed(() => new Set(props.picked));
+let anchorKey: string | null = null;
+
+function canPick(node: T): boolean {
+  return props.pickable ? props.pickable(node) : true;
+}
+
+function onRowClickCapture(ev: MouseEvent, row: Row): void {
+  if ((ev.target as HTMLElement | null)?.closest(".tree-chevron")) return;
+  const additive = ev.ctrlKey || ev.metaKey;
+  if (!additive && !ev.shiftKey) {
+    anchorKey = row.node.key;
+    if (props.picked.length) emit("update:picked", []);
+    return;
+  }
+  if (!canPick(row.node)) return;
+  // Swallow the click so the row's own handler (open chat/file) stays quiet.
+  ev.stopPropagation();
+  ev.preventDefault();
+  const key = row.node.key;
+  if (ev.shiftKey) {
+    const from = rows.value.findIndex((r) => r.node.key === (anchorKey ?? props.selected));
+    const to = rows.value.findIndex((r) => r.node.key === key);
+    const span =
+      from < 0
+        ? [row]
+        : rows.value.slice(Math.min(from, to), Math.max(from, to) + 1).filter((r) => canPick(r.node));
+    const keys = span.map((r) => r.node.key);
+    emit("update:picked", additive ? [...new Set([...props.picked, ...keys])] : keys);
+    if (from < 0) anchorKey = key;
+  } else {
+    anchorKey = key;
+    emit(
+      "update:picked",
+      pickedSet.value.has(key) ? props.picked.filter((k) => k !== key) : [...props.picked, key],
+    );
+  }
+}
+
+function onRowDragStart(ev: DragEvent, row: Row): void {
+  if (!ev.dataTransfer || props.picked.length < 2 || !pickedSet.value.has(row.node.key)) return;
+  ev.dataTransfer.setData(DND_MULTI, JSON.stringify(props.picked));
+  setDragLabel(ev, `${props.picked.length} items`);
 }
 
 function onClick(row: Row): void {
@@ -113,7 +170,15 @@ onBeforeUnmount(() => {
 });
 
 function onKey(ev: KeyboardEvent, row: Row): void {
-  if (ev.key === "Enter" || ev.key === " ") {
+  if (ev.key === "Escape" && props.picked.length) {
+    emit("update:picked", []);
+  } else if ((ev.key === "Delete" || ev.key === "Backspace") && !ev.ctrlKey && !ev.metaKey) {
+    const keys = props.picked.length ? props.picked : canPick(row.node) ? [row.node.key] : [];
+    if (keys.length) {
+      ev.preventDefault();
+      emit("delete", keys);
+    }
+  } else if (ev.key === "Enter" || ev.key === " ") {
     ev.preventDefault();
     onClick(row);
   } else if (ev.key === "ArrowRight" && row.hasKids && !row.open) {
@@ -130,12 +195,14 @@ function onKey(ev: KeyboardEvent, row: Row): void {
       v-for="row in rows"
       :key="row.node.key"
       class="tree-row"
-      :class="{ selected: selected === row.node.key, marked: marked === row.node.key, 'drop-into': overKey === row.node.key }"
+      :class="{ selected: selected === row.node.key, picked: pickedSet.has(row.node.key), marked: marked === row.node.key, 'drop-into': overKey === row.node.key }"
       :style="{ '--depth': row.depth }"
       role="treeitem"
       :aria-expanded="row.hasKids ? row.open : undefined"
       tabindex="0"
+      @click.capture="onRowClickCapture($event, row)"
       @click="onClick(row)"
+      @dragstart="onRowDragStart($event, row)"
       @keydown="onKey($event, row)"
       @dragover="onRowDragOver($event, row)"
       @dragleave="onRowDragLeave($event, row)"
@@ -196,6 +263,10 @@ function onKey(ev: KeyboardEvent, row: Row): void {
 .tree-row.selected {
   background-color: var(--pawn-active);
   color: var(--q-primary);
+}
+.tree-row.picked {
+  background-color: var(--pawn-active);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--q-primary) 45%, transparent);
 }
 .tree-row.marked::after {
   content: "";

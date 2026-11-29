@@ -87,6 +87,37 @@ def test_reset_matches_golden(cfg: SimpleNamespace) -> None:
     assert _post(cfg, "/reset") == golden("reset.sse")
 
 
+def test_drop_matches_golden(cfg: SimpleNamespace, monkeypatch: Any, tmp_path: Path) -> None:
+    import sqlalchemy as sa
+
+    from pawn_core.config import VaultConfig
+    from pawn_core.database import Base
+    from pawn_core.vault import VaultStore
+    from pawn_agent.utils.config import CoworkerConfig
+    from pawn_server.core.portal_models import PORTAL_TABLES
+    from tests.test_vault_store import FakeS3Client
+
+    engine = sa.create_engine(cfg.db_dsn)
+    Base.metadata.create_all(engine, tables=PORTAL_TABLES)
+    engine.dispose()
+    cfg.vault = VaultConfig(agent_root="Pawn")
+    cfg.coworker = CoworkerConfig()
+    store = VaultStore(bucket="b", agent_root="Pawn", client=FakeS3Client())
+    monkeypatch.setattr("pawn_core.vault_config.vault_store_from_config", lambda _c: store)
+
+    async def no_turn(**_kwargs: Any) -> AgentRunResult:
+        raise AssertionError("a drop must not start a model turn")
+
+    monkeypatch.setattr(api_server, "run_agent_turn", no_turn)
+    case = next(
+        c for c in json.loads((CONTRACTS / "voice" / "cases.json").read_text())["cases"]
+        if c["file"] == "drop.sse"
+    )
+    assert _post(cfg, case["message"]) == golden("drop.sse")
+    (key,) = store.list("Pawn/Drops/")
+    assert "chiama Anna per il preventivo" in store.read(key)
+
+
 def test_error_matches_golden(cfg: SimpleNamespace, monkeypatch: Any) -> None:
     async def bad_turn(**_kwargs: Any) -> AgentRunResult:
         raise RuntimeError("model down")
@@ -109,3 +140,44 @@ def test_device_stream_golden_uses_known_tools() -> None:
     assert events[0][0] == "ready"
     for cmd in events[1][1]["commands"]:
         assert cmd["tool"] in TOOLS
+
+
+def test_fallback_matches_golden(cfg: SimpleNamespace, monkeypatch: Any) -> None:
+    from pawn_agent.utils import model_catalog
+
+    ids = {"fast@big", "fallback@small"}
+    monkeypatch.setattr(
+        model_catalog,
+        "catalog_model_or_none",
+        lambda _cfg, raw: (raw or "").strip() if (raw or "").strip() in ids else None,
+    )
+    cfg.devices.voice_model = "fast@big"
+    cfg.devices.voice_fallback_models = ["fallback@small"]
+
+    async def flaky(**kwargs: Any) -> AgentRunResult:
+        if kwargs["model"] == "fast@big":
+            raise RuntimeError("provider down")
+        return AgentRunResult(run_id="run-2", response="Eccomi, ora ti sento.")
+
+    monkeypatch.setattr(api_server, "run_agent_turn", flaky)
+    assert _post(cfg, "mi senti?") == golden("fallback.sse")
+
+
+def test_session_golden_matches_endpoint_shape(cfg: SimpleNamespace) -> None:
+    import sqlalchemy as sa
+
+    from pawn_agent.utils.db import Device, VoiceThread
+    from pawn_core.database import Base
+
+    engine = sa.create_engine(cfg.db_dsn)
+    Base.metadata.create_all(engine, tables=[Device.__table__, VoiceThread.__table__])
+    with engine.begin() as conn:
+        conn.execute(sa.insert(Device.__table__).values(id="3f2a9c1e", name="pixel", token_hash="x"))
+    engine.dispose()
+    want = json.loads((CONTRACTS / "voice" / "session.json").read_text(encoding="utf-8"))
+    with TestClient(api_server.create_app(cfg)) as client:
+        res = client.post("/v1/pawn/voice/session", headers=AUTH, json={"device_id": "3f2a9c1e"})
+    assert res.status_code == 200, res.text
+    got = res.json()
+    assert set(got) == set(want)
+    assert got["conversation"].startswith("voice:3f2a9c1e:") and got["resumed"] is False

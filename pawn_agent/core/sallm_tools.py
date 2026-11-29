@@ -214,6 +214,17 @@ def build_pawn_clitools() -> dict[str, CliTool]:
                 "Same write guards as note_write."
             ),
         ),
+        "note_drop": CliTool(
+            name="note_drop",
+            argv=_cli_argv("note_drop.py"),
+            summary=(
+                "Drop a quick thought, comment or reminder onto the Pawn timeline "
+                "(Pawn/Drops/, shown in the portal Drops tab). Required: --text. "
+                "Optional: --source chat|voice|portal|matrix, --device, --extract "
+                "(also extract tasks). Use for 'note this' / 'remember that'; the "
+                "text is stored unchanged."
+            ),
+        ),
         "capture_update": CliTool(
             name="capture_update",
             argv=_cli_argv("capture_update.py"),

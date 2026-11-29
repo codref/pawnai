@@ -25,6 +25,11 @@ SLASH_HELP = (
 )
 
 _IDEA_USAGE = "Usage: /idea <one line>\nExample: /idea implement multi-model in pawnai"
+_DROP_USAGE = (
+    "Usage: /drop <text>   (alias /note)\n"
+    "Example: /drop Ask Anna about the quote. Prefix !task to also extract tasks.\n"
+    "Saves one note under Pawn/Drops/ and adds it to the portal Drops timeline."
+)
 _EVENT_USAGE = (
     "Usage: /event <title> [when]\n"
     "Example: /event Product weekly 2026-10-28T10:00\n"
@@ -78,6 +83,13 @@ def classify_chat_text(text: str, *, triage: bool = False) -> _Directive:
         if not idea:
             return _Directive("usage", _IDEA_USAGE)
         return _Directive("direct", command="idea", arg=idea)
+
+    for name in ("/drop", "/note"):
+        drop = _command_arg(raw, name)
+        if drop is not None:
+            if not drop:
+                return _Directive("usage", _DROP_USAGE)
+            return _Directive("direct", command="drop", arg=drop)
 
     event = _command_arg(raw, "/event")
     if event is not None:
@@ -221,6 +233,18 @@ def _capture_idea(cfg: AgentConfig, store: Any, line: str) -> str:
     return capture_idea(cfg, line=line, store=store)
 
 
+def _capture_drop(cfg: AgentConfig, store: Any, text: str) -> str:
+    from pawn_agent.tools.drops_impl import ingest_drop  # noqa: PLC0415
+
+    try:
+        receipt = ingest_drop(cfg, text, source="chat", store=store)
+    except ValueError:
+        return _DROP_USAGE
+    if receipt["duplicate"]:
+        return f"Already dropped at {receipt['note_key']}."
+    return f"Dropped {receipt['note_key']}"
+
+
 def _capture_event(cfg: AgentConfig, store: Any, line: str) -> str:
     from pawn_server.core.planner import (  # noqa: PLC0415
         parse_event_slash_arg,
@@ -249,6 +273,8 @@ def _run_direct(cfg: AgentConfig, directive: _Directive, *, store: Any) -> str:
         return apply_verdict(cfg, directive.arg, directive.extra)
     if directive.command == "idea":
         return _capture_idea(cfg, store, directive.arg)
+    if directive.command == "drop":
+        return _capture_drop(cfg, store, directive.arg)
     if directive.command == "event":
         return _capture_event(cfg, store, directive.arg)
     if directive.command == "goal":

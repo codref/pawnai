@@ -8,7 +8,7 @@ import { useFilesStore } from "@/stores/files";
 import { useTabsStore } from "@/stores/tabs";
 import { closeRef, openChat, openClip, openFile, openSession } from "@/router";
 import { confirmAction, promptText } from "@/lib/dialogs";
-import { DND_CHAT, DND_FILE, DND_FOLDER, hasType, leftElement } from "@/lib/dnd";
+import { DND_CHAT, DND_FILE, DND_FOLDER, draggedKeys, hasType, leftElement } from "@/lib/dnd";
 import { ICONS } from "@/lib/icons";
 import type { SegmentOption } from "@/lib/segment";
 import { useComposerStore } from "@/stores/composer";
@@ -23,6 +23,7 @@ import BoardRow from "./BoardRow.vue";
 import NewBoardDialog from "./NewBoardDialog.vue";
 import ChatRow from "./ChatRow.vue";
 import SegmentedControl from "./SegmentedControl.vue";
+import SelectionBar from "./SelectionBar.vue";
 import TreeList from "./TreeList.vue";
 
 const chats = useChatsStore();
@@ -46,10 +47,14 @@ const searching = ref(false);
 let searchTimer: ReturnType<typeof setTimeout> | undefined;
 let searchSeq = 0;
 
-watch(query, (q) => {
+watch(query, (raw) => {
+  // Quasar's `clearable` sets the model to null, not "".
+  const q = raw ?? "";
   clearTimeout(searchTimer);
   if (!q.trim()) {
+    searchSeq++; // drop any in-flight search so it can't repopulate results
     results.value = null;
+    searching.value = false;
     return;
   }
   searchTimer = setTimeout(async () => {
@@ -254,6 +259,33 @@ function findFolder(nodes: FolderNode[], id: string): FolderNode | null {
   return null;
 }
 
+// ── multi-select (Ctrl/Shift-click in the folders tree) ──────────────────
+const picked = ref<string[]>([]);
+const pickable = (node: TreeNode): boolean => node.kind === "chat" || node.kind === "folder";
+watch(
+  () => [chats.view, results.value] as const,
+  () => (picked.value = []),
+);
+
+async function deletePicked(keys: string[] = picked.value): Promise<void> {
+  const chatIds = keys.filter((k) => k.startsWith("c:")).map((k) => k.slice(2));
+  const folderIds = keys.filter((k) => k.startsWith("f:")).map((k) => k.slice(2));
+  if (!chatIds.length && !folderIds.length) return;
+  const parts = [
+    chatIds.length ? `${chatIds.length} chat${chatIds.length > 1 ? "s" : ""} and their messages (this also resets Pawn's memory of them)` : "",
+    folderIds.length
+      ? `${folderIds.length} folder${folderIds.length > 1 ? "s" : ""} (their contents move to the parent folder)`
+      : "",
+  ].filter(Boolean);
+  const ok = await confirmAction("Delete selection", `Delete ${parts.join(" and ")}?`);
+  if (!ok) return;
+  for (const id of chatIds) {
+    if (await chats.deleteChat(id)) closeRef("chat", id);
+  }
+  for (const id of folderIds) await chats.deleteFolder(id);
+  picked.value = [];
+}
+
 function onFolderDragStart(ev: DragEvent, f: FolderNode): void {
   ev.dataTransfer?.setData(DND_FOLDER, f.id);
   ev.dataTransfer?.setData("text/plain", f.name);
@@ -283,29 +315,49 @@ function onRowDrop(ev: DragEvent, node: TreeNode): void {
   void dropInto(ev, folderOfNode(node));
 }
 
-/** Drop a chat, a folder or a vault file into a folder (targetId) or Unfiled/root (null). */
+/** Drop chats, folders or a vault file into a folder (targetId) or Unfiled/root (null). */
 async function dropInto(ev: DragEvent, targetId: string | null): Promise<void> {
   ev.preventDefault();
   ev.stopPropagation();
   rootOver.value = false;
-  const chatId = ev.dataTransfer?.getData(DND_CHAT);
-  const folderId = ev.dataTransfer?.getData(DND_FOLDER);
-  const filePath = ev.dataTransfer?.getData(DND_FILE);
-  if (chatId) {
-    const chat = chats.byId.get(chatId);
-    if (chat && (chat.folder_id ?? null) === targetId) return;
-    await chats.moveChat(chatId, targetId);
-    expandKey(targetId ? `f:${targetId}` : "unfiled");
-  } else if (folderId) {
-    if (folderId === targetId) return;
-    const moving = findFolder(chats.folders, folderId);
-    if (moving && targetId && folderContains(moving, targetId)) {
-      notifyError(new Error("A folder can't move into itself"));
-      return;
+  const multi = draggedKeys(ev);
+  const chatIds: string[] = [];
+  const folderIds: string[] = [];
+  if (multi.length) {
+    for (const k of multi) {
+      if (k.startsWith("c:")) chatIds.push(k.slice(2));
+      else if (k.startsWith("f:")) folderIds.push(k.slice(2));
     }
-    if (moving && (moving.parent_id ?? null) === targetId) return;
-    await chats.moveFolder(folderId, targetId);
-    if (targetId) expandKey(`f:${targetId}`);
+  } else {
+    const chatId = ev.dataTransfer?.getData(DND_CHAT);
+    const folderId = ev.dataTransfer?.getData(DND_FOLDER);
+    if (chatId) chatIds.push(chatId);
+    if (folderId) folderIds.push(folderId);
+  }
+  const filePath = ev.dataTransfer?.getData(DND_FILE);
+  if (chatIds.length || folderIds.length) {
+    let moved = false;
+    for (const id of folderIds) {
+      if (id === targetId) continue;
+      const moving = findFolder(chats.folders, id);
+      if (moving && targetId && folderContains(moving, targetId)) {
+        notifyError(new Error("A folder can't move into itself"));
+        continue;
+      }
+      if (moving && (moving.parent_id ?? null) === targetId) continue;
+      await chats.moveFolder(id, targetId);
+      moved = true;
+    }
+    for (const id of chatIds) {
+      const chat = chats.byId.get(id);
+      if (chat && (chat.folder_id ?? null) === targetId) continue;
+      await chats.moveChat(id, targetId);
+      moved = true;
+    }
+    if (moved) {
+      expandKey(targetId ? `f:${targetId}` : "unfiled");
+      picked.value = [];
+    }
   } else if (filePath) {
     const chat = await chats.createChat({ folder_id: targetId });
     if (!chat) return;
@@ -667,13 +719,23 @@ async function deleteClip(c: Clip): Promise<void> {
           </q-btn>
         </div>
 
+        <SelectionBar
+          v-if="chats.view === 'folders'"
+          :count="picked.length"
+          @delete="deletePicked()"
+          @clear="picked = []"
+        />
+
         <!-- Folders -->
         <TreeList
           v-if="chats.view === 'folders'"
           v-model:expanded="expanded"
           :nodes="folderNodes"
+          v-model:picked="picked"
           :selected="selectedChatKey"
+          :pickable="pickable"
           empty-label="No folders yet"
+          @delete="deletePicked"
           @row-dragover="onRowDragOver"
           @row-drop="onRowDrop"
         >

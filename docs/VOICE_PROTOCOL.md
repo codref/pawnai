@@ -34,11 +34,12 @@ Request: `Accept: text/event-stream`, a JSON body:
 
 | field | type | notes |
 |---|---|---|
-| `conversation` | string | Required and must start with `voice:`. The client makes it (`voice:` + a random id) when a conversation starts. |
+| `conversation` | string | Required and must start with `voice:`. Registered devices get it from `POST /v1/pawn/voice/session` (below). Unregistered clients make their own (`voice:` + a random id). |
 | `message` | string | Required. `/reset` clears the conversation and ends its thread. |
 | `access` | `chat` \| `full` | `chat` exposes no tools. `full` is the stock pawn surface. The client picks the level after an unlock. |
 | `lang` | string | `it` (default) or `en`. Shapes the spoken style. |
 | `device_id` | string? | The registered assistant sending the turn. Links the conversation to it for hand-off and the portal mirror. |
+| `model` | string? | Catalog id (`provider@model`, from `GET /v1/pawn/models`) the assistant picked in its Brain setting. See [Voice model](#voice-model-and-fallback). |
 
 Errors before the stream starts:
 - `400`: the conversation does not start with `voice:`.
@@ -56,13 +57,82 @@ them.
 | `progress` | `{kind, text}` | Optional status line ("Ran planner_day"). Never speak it. |
 | `answer` | `{content, access, controls[], display?}` | `content` is spoken (at most about 3 sentences). `display` is Markdown for the screen only, never spoken. |
 | `error` | `{message}` | Say a short failure line. The turn has no answer. |
-| `done` | `{conversation, run_id?, access?}` | Always last. `run_id` matches `agent_runs`. |
+| `done` | `{conversation, run_id?, access?, model?}` | Always last. `run_id` matches `agent_runs`. `model` is the catalog id that answered. |
 
 `controls` lists actions the agent asked the client to take:
-- `end`: close the conversation and release the floor.
+- `end`: release the floor (stop listening for follow-ups). The session
+  stays open: the next wake word continues it.
 - `lock`: drop back to `chat` access now.
 
+`progress` with `kind: "fallback"` means the voice model failed and the
+server is retrying the turn on the next model; clients may show it.
+Golden: `contracts/voice/fallback.sse`.
+
 Ignore unknown controls and unknown fields; the server may add new ones.
+
+### Quick drops by voice
+
+A message that starts with `nota:`, `nota,`, `note:`, `drop:`, `appunta:`,
+`annota:` or `segna:` (colon or comma required) is saved as a quick drop and
+never reaches the model, so it works in locked `chat` access. The reply is one
+`answer` (`content` is `Annotato.` / `Noted.`, `Già annotato.` for a repeat,
+`controls: []`) and `done` with `run_id: null`. Golden: `contracts/voice/drop.sse`.
+A leading `!task` also extracts tasks. Clients that match the intent locally
+(`note.drop`) can call `POST /v1/assistants/drops` instead and skip the round
+trip through a conversation. See `docs/plans/QUICK_DROP.md`.
+
+## Rolling session: `POST /v1/pawn/voice/session`
+
+A registered assistant keeps one rolling conversation, so pawn remembers
+what was said at the last wake word instead of starting from zero each time.
+
+Request: `{device_id, lang?, new?}`. Response (golden
+`contracts/voice/session.json`):
+
+| field | notes |
+|---|---|
+| `conversation` | The key to send on every turn: `voice:{device_id}:{stamp}`. |
+| `resumed` | `true` when an existing session was continued. |
+| `turns`, `started_at`, `last_turn_at` | For the client's status line. |
+| `access` | Always `chat`: an unlock never survives a new wake. |
+| `model` | The voice model the server will use when the turn sends none. |
+
+Rules:
+- The newest `active` session of the device is resumed while its last turn
+  is younger than `devices.session_idle_hours` (default 8). Otherwise, or
+  with `new: true` ("nuova conversazione", intent `pawn.new`), older sessions
+  of the device are ended and a new one is opened.
+- Only `/reset` and `new: true` end a session. The `end` control does not.
+- Clients call it when a conversation starts (wake word) and may cache the
+  key until their own idle timer says it could have rolled over.
+- `404`: unknown device; fall back to a local `voice:<random>` key.
+- A session with no turns yet is not offered for hand-off.
+
+## Voice model and fallback
+
+Turns run on, in order, keeping only catalog ids and dropping repeats:
+
+1. the request `model`, when `devices.allow_device_model` is true (default);
+2. `devices.voice_model` (empty: the background model);
+3. each of `devices.voice_fallback_models`.
+
+When a model raises before it produced an answer, the server emits
+`progress {kind: "fallback"}` and runs the same turn on the next one. When
+all fail, the usual `error` event is sent. The conversation history is kept
+across a model switch. `voice_model`, `voice_fallback_models` and
+`session_idle_hours` are editable in the portal Settings tab.
+
+## Assistant LLM chain
+
+Each assistant orders its own reply backends, like its TTS engines:
+
+- **Local**: an on-device model (Gemma on Android, llama.cpp on Linux).
+- **Pawn**: this server, through `/v1/pawn/voice`.
+
+Local skills always run first and never reach the server. Only a phrase no
+local skill matched walks the chain: the first backend that is available
+and does not decline answers. A Pawn backend that fails trips a circuit
+breaker, so the next phrase goes straight to Local until it recovers.
 
 ## Hand-off: "continua qui"
 

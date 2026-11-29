@@ -7,17 +7,19 @@ import { useFilesStore } from "@/stores/files";
 import { useInboxStore } from "@/stores/inbox";
 import { useJobsStore } from "@/stores/jobs";
 import { useSessionsStore } from "@/stores/sessions";
-import { openAssistants, openBrainmap, openDay, openInbox, openSessions, openSettings, openSpeakers } from "@/router";
+import { openAssistants, openBrainmap, openDay, openDrops, openInbox, openSessions, openSettings, openSpeakers } from "@/router";
 import { useTabsStore } from "@/stores/tabs";
 import { loadString, saveString } from "@/lib/storage";
 import { applyAppearance, cycleMode, mode, skin, skinLabel } from "@/lib/theme";
 import { pageStyle } from "@/lib/layout";
 import { ICONS } from "@/lib/icons";
+import { quickDropOpen } from "@/lib/quickDrop";
 import ChatSidebar from "@/components/ChatSidebar.vue";
 import ContextMenu from "@/components/ContextMenu.vue";
 import FilesSidebar from "@/components/FilesSidebar.vue";
 import ResizeHandle from "@/components/ResizeHandle.vue";
 import TokenDialog from "@/components/TokenDialog.vue";
+import QuickDropDialog from "@/components/QuickDropDialog.vue";
 import Workspace from "@/components/Workspace.vue";
 
 const auth = useAuthStore();
@@ -73,6 +75,11 @@ function onGlobalKey(ev: KeyboardEvent): void {
   }
   const key = ev.key.toLowerCase();
   if (!chord) {
+    if (key === "q" && ready.value) {
+      ev.preventDefault();
+      quickDropOpen.value = true;
+      return;
+    }
     if (key === "g") {
       chord = true;
       clearTimeout(chordTimer);
@@ -92,6 +99,7 @@ function onGlobalKey(ev: KeyboardEvent): void {
     p: () => openSpeakers(),
     a: () => openAssistants(),
     b: () => openBrainmap(),
+    q: () => openDrops(),
   };
   if (!go[key]) return;
   ev.preventDefault();
@@ -143,6 +151,9 @@ function signOut(): void {
         </q-toolbar-title>
         <q-btn flat dense round :icon="ICONS.today" aria-label="Day" :disable="!ready" @click="openDay()">
           <q-tooltip>Day · g d</q-tooltip>
+        </q-btn>
+        <q-btn flat dense round :icon="ICONS.drops" aria-label="Drops" :disable="!ready" @click="openDrops()">
+          <q-tooltip>Drops · q to drop a thought · g q</q-tooltip>
         </q-btn>
         <q-btn flat dense round :icon="ICONS.sessions" aria-label="Sessions" :disable="!ready" @click="openSessions()">
           <q-badge
@@ -223,5 +234,6 @@ function signOut(): void {
 
     <ContextMenu v-if="ready" />
     <TokenDialog v-if="!MOCK_ENABLED && auth.needsToken" :submit="onToken" />
+    <QuickDropDialog v-if="ready" />
   </q-layout>
 </template>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { api, HttpError, type Chat, type ChatDetail, type MessageContext } from "@/api";
+import { api, HttpError, type Chat, type ChatDetail, type ChatImage, type MessageContext } from "@/api";
 import { useAnnotationsStore } from "@/stores/annotations";
 import { isSideChat, useChatsStore } from "@/stores/chats";
 import { useComposerStore } from "@/stores/composer";
@@ -8,8 +8,8 @@ import { useFilesStore } from "@/stores/files";
 import { useTabsStore } from "@/stores/tabs";
 import { closeTab, openChat, openClip, openFile } from "@/router";
 import { promptTags, promptText } from "@/lib/dialogs";
-import { DND_FILE, hasType } from "@/lib/dnd";
-import { errorText, isAbort } from "@/lib/errors";
+import { toChatImage } from "@/lib/attachments";
+import { errorText, isAbort, notifyError } from "@/lib/errors";
 import { vTarget, type Target } from "@/lib/targets";
 import { toWorkspace } from "@/lib/workspace";
 import { useBrainmapStore } from "@/stores/brainmap";
@@ -17,6 +17,7 @@ import { useBoardsStore } from "@/stores/boards";
 import { openBrainmap } from "@/router";
 import MarkdownView from "@/components/MarkdownView.vue";
 import AnnotationLayer from "@/components/AnnotationLayer.vue";
+import ChatComposer from "@/components/ChatComposer.vue";
 
 // Embedded beside a board (`board` set, no tab of its own): every turn sends the
 // board's selected cards; the ghosts a turn proposes reload the board.
@@ -63,14 +64,31 @@ const contextNotes = computed<string[]>({
   },
 });
 const streaming = ref(false);
-const dropping = ref(false);
 const scroller = ref<HTMLElement | null>(null);
 const input = ref<{ focus: () => void } | null>(null);
-let abort: AbortController | null = null;
+/** Object URLs of images in this session's own messages, by local message key. */
+const localThumbs = ref<Record<string, string[]>>({});
+/** Object URLs for images persisted in the vault (reloads, forks), by vault key. */
+const imageUrls = ref<Record<string, string>>({});
+const requested = new Set<string>();
 
-const modelOptions = computed(() =>
-  (chats.models?.models ?? []).map((m) => ({ label: m.id, value: m.id })),
-);
+function loadPersistedImages(): void {
+  for (const m of messages.value) {
+    for (const im of m.context.images ?? []) {
+      const key = im.path;
+      if (!key || requested.has(key) || localThumbs.value[m.key]) continue;
+      requested.add(key);
+      api()
+        .readFileBlob(key)
+        .then((blob) => {
+          imageUrls.value = { ...imageUrls.value, [key]: URL.createObjectURL(blob) };
+        })
+        .catch(() => requested.delete(key));
+    }
+  }
+}
+watch(messages, loadPersistedImages, { deep: false });
+let abort: AbortController | null = null;
 
 function toUi(m: ChatDetail["messages"][number]): UiMessage {
   return { key: m.id, id: m.id, role: m.role, content: m.content, context: m.context ?? {} };
@@ -113,9 +131,16 @@ function nearBottom(): boolean {
   return !el || el.scrollHeight - el.scrollTop - el.clientHeight < 120;
 }
 
-async function send(): Promise<void> {
+async function send(attached: File[] = []): Promise<void> {
   const text = draft.value.trim();
-  if (!text || streaming.value) return;
+  if ((!text && !attached.length) || streaming.value) return;
+  let images: ChatImage[] = [];
+  try {
+    images = await Promise.all(attached.map(toChatImage));
+  } catch (e) {
+    notifyError(e, "Could not read the image");
+    return;
+  }
   const notes = [...contextNotes.value];
   draft.value = "";
   contextNotes.value = [];
@@ -124,8 +149,19 @@ async function send(): Promise<void> {
     id: null,
     role: "user",
     content: text,
-    context: notes.length ? { notes } : {},
+    context: {
+      ...(notes.length ? { notes } : {}),
+      ...(images.length
+        ? { images: images.map(({ filename, media_type }) => ({ filename, media_type, role: "question" })) }
+        : {}),
+    },
   };
+  if (images.length) {
+    localThumbs.value = {
+      ...localThumbs.value,
+      [user.key]: images.map((i) => `data:${i.media_type};base64,${i.data_base64}`),
+    };
+  }
   const reply: UiMessage = {
     key: `local-${localSeq++}`,
     id: null,
@@ -170,6 +206,9 @@ async function send(): Promise<void> {
         message: text,
         context: notes.map((path) => ({ path, inline: false })),
         model: chats.model || null,
+        ...(images.length ? { images } : {}),
+        ...(chats.reasoning ? { reasoning: chats.reasoning } : {}),
+        ...(chats.route ? { route: chats.route } : {}),
         ...(boardStore ? { board_selection: [...boardStore.selection] } : {}),
       },
       {
@@ -232,13 +271,6 @@ function stop(): void {
   abort?.abort();
 }
 
-function onKeydown(ev: KeyboardEvent): void {
-  if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
-    ev.preventDefault();
-    void send();
-  }
-}
-
 // ── header actions ───────────────────────────────────────────────────────
 async function rename(): Promise<void> {
   if (!chat.value) return;
@@ -271,21 +303,6 @@ async function toggleArchive(): Promise<void> {
   if (!chat.value) return;
   const updated = await chats.patchChat(props.id, { archived: !chat.value.archived });
   if (updated) chat.value.archived = updated.archived;
-}
-
-// ── context notes (drag a file from the files sidebar) ───────────────────
-function onDragOver(ev: DragEvent): void {
-  if (!hasType(ev, DND_FILE)) return;
-  ev.preventDefault();
-  dropping.value = true;
-}
-
-function onDrop(ev: DragEvent): void {
-  dropping.value = false;
-  const path = ev.dataTransfer?.getData(DND_FILE);
-  if (!path) return;
-  ev.preventDefault();
-  composer.addNote(props.id, path);
 }
 
 function openWritten(path: string): void {
@@ -429,7 +446,10 @@ async function boardFromChat(): Promise<void> {
   );
   if (b) openBrainmap(b.name);
 }
-onBeforeUnmount(() => abort?.abort());
+onBeforeUnmount(() => {
+  abort?.abort();
+  Object.values(imageUrls.value).forEach((u) => URL.revokeObjectURL(u));
+});
 </script>
 
 <template>
@@ -518,6 +538,13 @@ onBeforeUnmount(() => abort?.abort());
           >
             <div v-if="m.role === 'user'" class="bubble-user">
               <div class="user-text" data-pawn-anchor-root>{{ m.content }}</div>
+              <div v-if="m.context.images?.length" class="user-images q-mt-xs">
+                <template v-for="(im, i) in m.context.images" :key="i">
+                  <img v-if="localThumbs[m.key]?.[i]" :src="localThumbs[m.key][i]" :alt="im.filename" class="user-img" />
+                  <img v-else-if="imageUrls[im.path ?? '']" :src="imageUrls[im.path ?? '']" :alt="im.filename" class="user-img" />
+                  <q-chip v-else dense size="sm" icon="image" :label="im.filename" />
+                </template>
+              </div>
               <div v-if="m.context.notes?.length" class="q-mt-xs">
                 <q-chip
                   v-for="p in m.context.notes"
@@ -607,70 +634,16 @@ onBeforeUnmount(() => abort?.abort());
         </div>
       </div>
 
-      <div
-        class="composer q-px-md q-pb-md q-pt-sm border-t"
-        :class="{ 'drop-target': dropping }"
-        @dragover="onDragOver"
-        @dragleave="dropping = false"
-        @drop="onDrop"
-      >
-        <div class="thread">
-          <div v-if="contextNotes.length" class="q-mb-xs">
-            <q-chip
-              v-for="p in contextNotes"
-              :key="p"
-              dense
-              size="sm"
-              icon="attach_file"
-              removable
-              :label="baseName(p)"
-              @remove="contextNotes = contextNotes.filter((x) => x !== p)"
-            >
-              <q-tooltip>{{ p }}</q-tooltip>
-            </q-chip>
-          </div>
-          <q-input
-            ref="input"
-            v-model="draft"
-            type="textarea"
-            autogrow
-            outlined
-            dense
-            placeholder="Message Pawn (Enter to send, Shift+Enter for a new line)"
-            input-style="max-height: 200px"
-            @keydown="onKeydown"
-          >
-            <template #after>
-              <q-btn v-if="streaming" round unelevated color="negative" icon="stop" aria-label="Stop" @click="stop" />
-              <q-btn
-                v-else
-                round
-                unelevated
-                color="primary"
-                icon="send"
-                aria-label="Send"
-                :disable="!draft.trim()"
-                @click="send"
-              />
-            </template>
-          </q-input>
-          <div class="row items-center q-mt-xs">
-            <q-select
-              :model-value="chats.model"
-              :options="modelOptions"
-              emit-value
-              map-options
-              dense
-              borderless
-              options-dense
-              class="text-caption model-select"
-              @update:model-value="chats.setModel"
-            >
-              <template #prepend><q-icon name="smart_toy" size="16px" /></template>
-            </q-select>
-          </div>
-        </div>
-      </div>
+      <ChatComposer
+        ref="input"
+        v-model="draft"
+        :streaming="streaming"
+        :notes="contextNotes"
+        @send="send"
+        @stop="stop"
+        @note="(p) => composer.addNote(id, p)"
+        @remove-note="(p) => composer.removeNote(id, p)"
+      />
     </template>
   </div>
 </template>
@@ -726,6 +699,18 @@ details summary {
 .origin-quote:hover {
   text-decoration: underline;
 }
+.user-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+}
+.user-img {
+  max-width: 220px;
+  max-height: 160px;
+  object-fit: cover;
+  border: 1px solid color-mix(in srgb, var(--pawn-neon, #5ce1ff) 40%, transparent);
+}
 .msg {
   border-radius: 8px;
   transition: box-shadow 0.3s, background 0.3s;
@@ -733,8 +718,5 @@ details summary {
 .msg.flash {
   background: var(--pawn-drop);
   box-shadow: 0 0 0 4px var(--pawn-drop);
-}
-.model-select {
-  min-width: 200px;
 }
 </style>

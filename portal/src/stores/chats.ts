@@ -103,6 +103,34 @@ export const useChatsStore = defineStore("chats", () => {
     saveString("chat.model", id || null);
   }
 
+  /** Effort / route picks, remembered per model id. */
+  const tuning = ref<Record<string, { reasoning?: string; route?: string }>>(
+    loadJson("chat.tuning", {}),
+  );
+  const choice = computed(() => models.value?.models.find((m) => m.id === model.value) ?? null);
+  const reasoning = computed(() => {
+    const c = choice.value;
+    if (!c?.reasoning?.length) return null;
+    const v = tuning.value[c.id]?.reasoning;
+    if (v && c.reasoning.includes(v)) return v;
+    return c.reasoning_default && c.reasoning.includes(c.reasoning_default)
+      ? c.reasoning_default
+      : c.reasoning[0];
+  });
+  const route = computed(() => {
+    const c = choice.value;
+    if (!c?.routes?.length) return null;
+    const v = tuning.value[c.id]?.route;
+    if (v && c.routes.includes(v)) return v;
+    return c.route_default && c.routes.includes(c.route_default) ? c.route_default : c.routes[0];
+  });
+  function setTuning(patch: { reasoning?: string; route?: string }): void {
+    const id = model.value;
+    if (!id) return;
+    tuning.value = { ...tuning.value, [id]: { ...tuning.value[id], ...patch } };
+    saveJson("chat.tuning", tuning.value);
+  }
+
   async function refreshChats(): Promise<void> {
     try {
       chats.value = await api().listChats({ sort: sort.value.sort, order: sort.value.order });
@@ -301,6 +329,10 @@ export const useChatsStore = defineStore("chats", () => {
     setView,
     setSort,
     setModel,
+    choice,
+    reasoning,
+    route,
+    setTuning,
     refreshChats,
     refreshFolders,
     refreshTags,

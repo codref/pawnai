@@ -41,6 +41,10 @@ Optional `devices:` keys in `pawnai.yaml`:
 devices:
   presence_fresh_s: 600          # a presence report counts for --device auto
   handoff_window_s: 600          # how long an idle conversation can be taken over
+  voice_model: groq@llama-3.1-8b-instant   # fast model for spoken turns (empty: background)
+  voice_fallback_models: [ollama@gemma4:4b] # tried when the voice model fails
+  allow_device_model: true       # honour the model an assistant picked
+  session_idle_hours: 8          # a device's rolling voice session rolls over after this
   access_request_timeout_s: 60   # time the phone has to approve
   access_max_minutes: 30         # longest full-access grant
   wake_dir: ""                   # default {state_dir}/wake

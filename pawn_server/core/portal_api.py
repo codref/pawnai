@@ -12,6 +12,7 @@ same code on Postgres and the SQLite test database.
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import mimetypes
 import uuid
@@ -337,6 +338,34 @@ def _folder_descendants(db: Session, folder_id: str) -> set[str]:
             if child not in out:
                 out.add(child)
                 stack.append(child)
+    return out
+
+
+def _persist_images(cfg: Any, images: list["PortalImage"]) -> list[dict]:
+    """Store sent images in the vault scratch dir so reloads and forks can show them.
+
+    Failures degrade to metadata-only entries; the turn itself is not blocked.
+    """
+    out: list[dict] = []
+    store = _store(cfg)
+    for image in images:
+        entry: dict[str, Any] = {
+            "filename": image.filename,
+            "media_type": image.media_type,
+            "role": image.role,
+        }
+        try:
+            data = base64.b64decode(image.data_base64, validate=False)
+            if len(data) <= MAX_MESSAGE_IMAGE_BYTES:
+                name = _safe_filename(image.filename or "image").replace(" ", "_") or "image"
+                key = f"{scratch_dir(cfg)}/chat-images/{uuid.uuid4().hex[:12]}-{name}"
+                store.write_bytes(
+                    key, data, content_type=image.media_type or "application/octet-stream"
+                )
+                entry["path"] = key
+        except Exception:  # noqa: BLE001 - best effort persistence
+            logger.warning("could not persist chat image %s", image.filename, exc_info=True)
+        out.append(entry)
     return out
 
 
@@ -667,6 +696,10 @@ class PortalImage(BaseModel):
     role: str = "question"
 
 
+MAX_MESSAGE_IMAGES = 4
+MAX_MESSAGE_IMAGE_BYTES = 4 * 1024 * 1024
+
+
 class MessageCreate(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -678,6 +711,8 @@ class MessageCreate(BaseModel):
     model: Optional[str] = None
     reasoning: Optional[str] = None
     route: Optional[str] = None
+    force_caption: bool = False
+    include_note_images: bool = True
     # Board chats: the cards selected on the board when the message was sent.
     board_selection: list[str] = Field(default_factory=list)
 
@@ -1359,6 +1394,10 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
 
         from pawn_server.core.boards import board_for_origin  # noqa: PLC0415
 
+        if len(body.images) > MAX_MESSAGE_IMAGES:
+            raise HTTPException(
+                status_code=422, detail=f"At most {MAX_MESSAGE_IMAGES} images per message"
+            )
         conversation, origin, count = await asyncio.to_thread(_load)
         selection = body.selection
         notes = [n.model_dump() for n in body.context]
@@ -1380,6 +1419,8 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
             model=body.model,
             reasoning=body.reasoning,
             route=body.route,
+            force_caption=body.force_caption,
+            include_note_images=body.include_note_images,
         )
         context: dict[str, Any] = {}
         if selection:
@@ -1389,10 +1430,11 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
         if body.active_note:
             context["active_note"] = body.active_note.path
         if body.images:
-            context["images"] = [
-                {"filename": i.filename, "media_type": i.media_type, "role": i.role}
-                for i in body.images
-            ]
+            context["images"] = await asyncio.to_thread(_persist_images, cfg, body.images)
+        if body.reasoning:
+            context["reasoning"] = body.reasoning
+        if body.route:
+            context["route"] = body.route
         if count == 0 and origin:
             context["origin"] = origin
         if board and body.board_selection:

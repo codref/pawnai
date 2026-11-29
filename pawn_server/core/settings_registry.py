@@ -24,6 +24,7 @@ GROUPS: list[tuple[str, str]] = [
     ("vault", "Vault"),
     ("scheduler", "Scheduler"),
     ("matrix", "Matrix bot"),
+    ("assistants", "Assistants"),
     ("portal", "Portal"),
 ]
 
@@ -67,6 +68,48 @@ FIELDS: list[SettingField] = [
         "model",
         "Model for capture_enrich jobs. Empty uses the background model.",
         nullable=True,
+    ),
+    SettingField(
+        "devices.voice_model",
+        "Voice model",
+        "models",
+        "model",
+        "Model for spoken turns from the assistants (phone, desktop). Pick a fast one. "
+        "Empty uses the background model.",
+        nullable=True,
+        apply="new_chats",
+    ),
+    SettingField(
+        "devices.voice_fallback_models",
+        "Voice fallback models",
+        "models",
+        "list",
+        "Catalog ids tried in order when the voice model fails before answering.",
+        extra={"items": "model"},
+    ),
+    # ── assistants ──
+    SettingField(
+        "devices.allow_device_model",
+        "Let assistants pick a model",
+        "assistants",
+        "bool",
+        "Honour the model an assistant chose in its own Brain setting.",
+    ),
+    SettingField(
+        "devices.session_idle_hours",
+        "Voice session idle hours",
+        "assistants",
+        "float",
+        "A device keeps one rolling voice conversation; after this many idle hours the "
+        "next wake starts a new one.",
+        min=0,
+    ),
+    SettingField(
+        "devices.mirror_voice_to_portal",
+        "Mirror voice to portal",
+        "assistants",
+        "bool",
+        "Copy every voice turn into a portal chat in the Voice folder.",
     ),
     # ── agent ──
     SettingField("agent.name", "Agent name", "agent", "str", "How Pawn calls itself.", apply="new_chats"),
@@ -438,6 +481,22 @@ FIELDS: list[SettingField] = [
         "portal",
         "int",
         "0 names a chat after its first answer only.",
+        min=0,
+    ),
+    SettingField(
+        "portal.drops_nest",
+        "Propose nesting for drops",
+        "portal",
+        "bool",
+        "Let the background model suggest a thread for each new drop. You accept or reject.",
+    ),
+    SettingField(
+        "portal.drops_interval_seconds",
+        "Drops nesting interval (s)",
+        "portal",
+        "int",
+        "Seconds between nesting passes. 0 disables the loop.",
+        apply="restart",
         min=0,
     ),
     SettingField(

@@ -1220,14 +1220,19 @@ def serve(
         from pawn_server.core.file_index import run_index_loop  # noqa: PLC0415
 
         index_task = asyncio.create_task(run_index_loop(cfg))
+        # Quick drops: the background model proposes where each new drop nests.
+        from pawn_server.core.drops import run_drops_loop  # noqa: PLC0415
+
+        drops_task = asyncio.create_task(run_drops_loop(cfg))
         try:
             await _run_workers(server, shared_registry)
         finally:
-            index_task.cancel()
-            try:
-                await index_task
-            except (asyncio.CancelledError, Exception):
-                pass
+            for bg in (index_task, drops_task):
+                bg.cancel()
+                try:
+                    await bg
+                except (asyncio.CancelledError, Exception):
+                    pass
 
     async def _run_workers(server: Any, shared_registry: Any) -> None:
         if (

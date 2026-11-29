@@ -441,6 +441,10 @@ class PortalConfig(BaseModel):
     auto_name: bool = True
     # Re-run auto-naming after this many new messages (0: first answer only).
     auto_name_every: int = 6
+    # Drops: the background model proposes a thread/parent for each new drop.
+    drops_nest: bool = True
+    # Seconds between nesting passes (0 disables the loop).
+    drops_interval_seconds: int = 20
 
 
 class PlannerConfig(BaseModel):
@@ -482,6 +486,15 @@ class DevicesConfig(BaseModel):
     wake_model_max_bytes: int = 20_000_000
     # Mirror voice turns into portal chats (folder ``Voice``).
     mirror_voice_to_portal: bool = True
+    # Voice model (catalog id ``provider@model``); empty → background default.
+    # Pick something fast: every spoken turn waits on it.
+    voice_model: Optional[str] = None
+    # Tried in order when a voice turn fails before it produced an answer.
+    voice_fallback_models: list[str] = Field(default_factory=list)
+    # Honour a ``model`` sent by the assistant (its own Brain setting).
+    allow_device_model: bool = True
+    # A device's voice session idle longer than this rolls over to a new one.
+    session_idle_hours: float = 8.0
 
 
 class CoworkerConfig(BaseModel):

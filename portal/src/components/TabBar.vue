@@ -33,6 +33,7 @@ function title(tab: Tab): string {
   if (tab.kind === "day") return "Day";
   if (tab.kind === "speakers") return "Speakers";
   if (tab.kind === "assistants") return "Assistants";
+  if (tab.kind === "drops") return "Drops";
   if (tab.kind === "brainmap") return "Brainmap";
   return baseName(tab.ref);
 }
@@ -49,6 +50,7 @@ function icon(tab: Tab): string {
   if (tab.kind === "day") return "calendar_today";
   if (tab.kind === "speakers") return "record_voice_over";
   if (tab.kind === "assistants") return "devices";
+  if (tab.kind === "drops") return "bolt";
   if (tab.kind === "brainmap") return "hub";
   if (/\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(tab.ref)) return "image";
   if (/\.pdf$/i.test(tab.ref)) return "picture_as_pdf";
@@ -137,6 +139,15 @@ function reset(): void {
   overId.value = "";
   overEnd.value = false;
 }
+
+/** Vertical wheel scrolls the tab strip sideways (trackpads' horizontal delta passes through). */
+function onWheel(ev: WheelEvent): void {
+  const el = ev.currentTarget as HTMLElement;
+  if (el.scrollWidth <= el.clientWidth || Math.abs(ev.deltaY) <= Math.abs(ev.deltaX)) return;
+  ev.preventDefault();
+  const unit = ev.deltaMode === 1 ? 32 : ev.deltaMode === 2 ? el.clientWidth : 1;
+  el.scrollLeft += ev.deltaY * unit;
+}
 </script>
 
 <template>
@@ -144,6 +155,7 @@ function reset(): void {
     class="tab-bar"
     :class="{ focused, 'over-end': overEnd }"
     role="tablist"
+    @wheel="onWheel"
     @dragover="onBarDragOver"
     @dragleave="overEnd = false"
     @drop="onBarDrop"

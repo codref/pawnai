@@ -106,6 +106,12 @@ def _check(cfg: Any, f: reg.SettingField, value: Any) -> Any:
         if not isinstance(value, list):
             raise ValueError("Expected a list")
         value = [str(v).strip() for v in value if str(v).strip()]
+        if f.extra.get("items") == "model":
+            from pawn_agent.utils.model_catalog import is_catalog_id  # noqa: PLC0415
+
+            bad = [v for v in value if not is_catalog_id(cfg, v)]
+            if bad:
+                raise ValueError(f"Unknown model {bad[0]!r}")
     parent_path, leaf = f.path.rsplit(".", 1)
     parent = reg.get_path(cfg, parent_path)
     model = type(parent)

@@ -358,6 +358,16 @@ class PawnVoiceRequest(BaseModel):
     # Registered assistant sending the turn (docs/ASSISTANTS.md): links the
     # conversation to a device for hand-off and the portal mirror.
     device_id: Optional[str] = None
+    # Catalog id the assistant picked (its Brain setting). Unknown ids and
+    # ``devices.allow_device_model: false`` fall back to ``devices.voice_model``.
+    model: Optional[str] = None
+
+
+class VoiceSessionRequest(BaseModel):
+    device_id: str
+    lang: str = "it"
+    # Start a new conversation ("nuova conversazione") instead of resuming.
+    new: bool = False
 
 
 class VoiceClaimRequest(BaseModel):
@@ -936,6 +946,11 @@ app.include_router(_build_brainmap_router(_get_cfg, _require_token))
 from pawn_server.core.boards_api import build_router as _build_boards_router  # noqa: E402
 
 app.include_router(_build_boards_router(_get_cfg, _require_token))
+
+# Quick drops timeline (/v1/portal/drops) — docs/PORTAL.md "Drops".
+from pawn_server.core.drops_api import build_router as _build_drops_router  # noqa: E402
+
+app.include_router(_build_drops_router(_get_cfg, _require_token))
 
 
 @app.get("/health", include_in_schema=True)
@@ -2897,6 +2912,67 @@ def pawn_chat_stream(
     return _gen()
 
 
+def _voice_models(cfg: Any, requested: Optional[str]) -> list[str]:
+    """Models a voice turn tries, in order: device pick, voice model, fallbacks.
+
+    An empty first entry means "background default" (``run_agent_turn``
+    resolves it). Unknown catalog ids are dropped, duplicates removed.
+    """
+    from pawn_agent.utils.model_catalog import catalog_model_or_none  # noqa: PLC0415
+
+    devices = getattr(cfg, "devices", None)
+    picked = (
+        catalog_model_or_none(cfg, requested)
+        if bool(getattr(devices, "allow_device_model", True))
+        else None
+    )
+    voice_model = catalog_model_or_none(cfg, getattr(devices, "voice_model", None))
+    chain: list[str] = []
+    for model in [picked, voice_model, *(getattr(devices, "voice_fallback_models", None) or [])]:
+        model = catalog_model_or_none(cfg, model)
+        if model and model not in chain:
+            chain.append(model)
+    return chain or [""]
+
+
+def _voice_model_label(cfg: Any, model: str) -> str:
+    if model:
+        return model
+    from pawn_agent.utils.model_catalog import get_background_model  # noqa: PLC0415
+
+    return get_background_model(cfg) or ""
+
+
+@app.post("/v1/pawn/voice/session", dependencies=[Depends(_require_token)])
+async def pawn_voice_session(body: VoiceSessionRequest, cfg: Any = Depends(_get_cfg)) -> dict:
+    """The device's rolling voice conversation (resumed, or new after idle / ``new``)."""
+    from pawn_server.core import voice_threads  # noqa: PLC0415
+
+    devices = getattr(cfg, "devices", None)
+    idle_s = float(getattr(devices, "session_idle_hours", 8.0)) * 3600.0
+    lang = (body.lang or "it").strip().lower()[:5] or "it"
+    try:
+        view, resumed = await asyncio.to_thread(
+            voice_threads.device_session,
+            cfg.db_dsn,
+            body.device_id.strip(),
+            idle_s=idle_s,
+            lang=lang,
+            new=body.new,
+        )
+    except voice_threads.VoiceThreadError as exc:
+        raise _voice_error(exc) from exc
+    return {
+        "conversation": view["conversation"],
+        "resumed": resumed,
+        "turns": view["turns"],
+        "started_at": view["started_at"],
+        "last_turn_at": view["last_turn_at"],
+        "access": view["access"],
+        "model": _voice_model_label(cfg, _voice_models(cfg, None)[0]),
+    }
+
+
 @app.post("/v1/pawn/voice", dependencies=[Depends(_require_token)])
 async def pawn_voice(body: PawnVoiceRequest, cfg: Any = Depends(_get_cfg)) -> StreamingResponse:
     """SSE voice turn: ``progress``, ``answer`` (speakable text), ``error``, ``done``.
@@ -2926,6 +3002,7 @@ async def pawn_voice(body: PawnVoiceRequest, cfg: Any = Depends(_get_cfg)) -> St
     _schedule_idle_reset(loop, cfg.api_model_idle_timeout_minutes * 60)
     keepalive = float(getattr(cfg.api, "stream_keepalive_seconds", 10.0))
 
+    from pawn_agent.tools import drops_impl  # noqa: PLC0415
     from pawn_server.core import voice_threads  # noqa: PLC0415
 
     device_id = (body.device_id or "").strip() or None
@@ -2938,25 +3015,88 @@ async def pawn_voice(body: PawnVoiceRequest, cfg: Any = Depends(_get_cfg)) -> St
             yield _sse_event("done", {"conversation": conversation})
             return
 
-        async def _turn(prompt: str, on_progress: Any) -> Any:
+        dropped = drops_impl.parse_voice_drop(message)
+        if dropped is not None:
+            # "nota: …" saves a quick drop without a model turn, so it also
+            # works in locked (chat) access. See docs/plans/QUICK_DROP.md.
+            try:
+                from pawn_core import vault_config  # noqa: PLC0415
+
+                receipt = await asyncio.to_thread(
+                    drops_impl.ingest_drop,
+                    cfg,
+                    dropped,
+                    source="voice",
+                    device=device_id,
+                    store=vault_config.vault_store_from_config(cfg),
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.error("pawn voice drop failed for %r: %s", conversation, exc)
+                yield _sse_event("error", {"message": f"drop failed: {exc}"})
+                yield _sse_event(
+                    "done", {"conversation": conversation, "run_id": None, "access": voice.access}
+                )
+                return
+            yield _sse_event(
+                "answer",
+                {
+                    "content": drops_impl.drop_ack(lang, receipt["duplicate"]),
+                    "access": voice.access,
+                    "controls": [],
+                },
+            )
+            yield _sse_event(
+                "done", {"conversation": conversation, "run_id": None, "access": voice.access}
+            )
+            return
+
+        async def _turn(prompt: str, model: str, on_progress: Any) -> Any:
             return await run_agent_turn(
                 cfg=cfg,
                 registry=_sallm_registry,
                 prompt=prompt,
                 session_id=conversation,
+                model=model or None,
                 source="voice",
                 command="run",
                 on_progress=on_progress,
                 voice=voice,
             )
 
-        async def _run(on_progress: Any) -> Any:
-            result = await _turn(message, on_progress)
+        async def _run_with(model: str, on_progress: Any) -> Any:
+            result = await _turn(message, model, on_progress)
             if not voice_answer_body(result.response or ""):
                 # The agent stopped on tool results: ask once for the spoken answer.
                 logger.info("pawn voice %r: no answer after tools, nudging once", conversation)
-                result = await _turn(VOICE_NUDGE.get(lang[:2], VOICE_NUDGE["en"]), on_progress)
+                result = await _turn(
+                    VOICE_NUDGE.get(lang[:2], VOICE_NUDGE["en"]), model, on_progress
+                )
             return result
+
+        async def _run(on_progress: Any) -> Any:
+            # Try the voice model, then each fallback. A failure only moves on
+            # when nothing was answered yet (the turn raises before a result).
+            last: Optional[BaseException] = None
+            for idx, model in enumerate(models):
+                if idx:
+                    on_progress("fallback", {"text": f"Retrying with {model}…"})
+                try:
+                    result = await _run_with(model, on_progress)
+                    used["model"] = _voice_model_label(cfg, model)
+                    return result
+                except Exception as exc:  # noqa: BLE001
+                    last = exc
+                    logger.warning(
+                        "pawn voice %r: model %r failed: %s",
+                        conversation,
+                        model or "(background)",
+                        exc,
+                    )
+            assert last is not None
+            raise last
+
+        models = _voice_models(cfg, body.model)
+        used: dict[str, str] = {"model": ""}
 
         run_id: Optional[str] = None
         async for event, data in stream_turn(_run, keepalive_seconds=keepalive):
@@ -2991,11 +3131,15 @@ async def pawn_voice(body: PawnVoiceRequest, cfg: Any = Depends(_get_cfg)) -> St
                     answer=speech,
                     display=screen or None,
                     run_id=run_id,
-                    ended="end" in controls,
                 )
-        yield _sse_event(
-            "done", {"conversation": conversation, "run_id": run_id, "access": voice.access}
-        )
+        done: dict[str, Any] = {
+            "conversation": conversation,
+            "run_id": run_id,
+            "access": voice.access,
+        }
+        if used["model"]:
+            done["model"] = used["model"]
+        yield _sse_event("done", done)
 
     return StreamingResponse(_gen(), media_type="text/event-stream")
 
