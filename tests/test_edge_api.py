@@ -1,0 +1,367 @@
+"""Edge API (/v1/pawn/edge) — stateless calls for desktop assistants.
+
+The golden files in contracts/edge/ are replayed by pawn-assistant's edge
+client tests: change them here, run scripts/sync-contracts.sh, fix the client.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import time
+import wave
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from pawn_agent.utils import model_catalog
+from pawn_agent.utils.config import ApiSection, DevicesConfig, EdgeConfig
+from pawn_server.core import api_server, edge_api
+
+CONTRACTS = Path(__file__).resolve().parents[1] / "contracts" / "edge"
+AUTH = {"Authorization": "Bearer tok"}
+CATALOG = ["ollama@gemma3:1b", "ollama@gemma3:4b", "openai@gpt-4o-mini"]
+
+
+def parse_sse(text: str) -> list[tuple[str, dict]]:
+    out: list[tuple[str, dict]] = []
+    for block in text.split("\n\n"):
+        event, data = "message", []
+        for line in block.splitlines():
+            if line.startswith(":"):
+                continue
+            field, _, value = line.partition(":")
+            value = value[1:] if value.startswith(" ") else value
+            if field == "event":
+                event = value
+            elif field == "data":
+                data.append(value)
+        if data:
+            out.append((event, json.loads("\n".join(data))))
+    return out
+
+
+def _no_ms(events: list[tuple[str, dict]]) -> list[tuple[str, dict]]:
+    return [(e, {k: v for k, v in d.items() if k != "ms"}) for e, d in events]
+
+
+def _cfg(**edge: Any) -> SimpleNamespace:
+    api = ApiSection(token="tok")
+    return SimpleNamespace(
+        api=api,
+        api_token="tok",
+        api_model_idle_timeout_minutes=10.0,
+        db_dsn="sqlite://",
+        devices=DevicesConfig(voice_model="ollama@gemma3:4b"),
+        edge=EdgeConfig(**edge),
+        tts_language="it",
+    )
+
+
+@pytest.fixture(autouse=True)
+def catalog(monkeypatch: pytest.MonkeyPatch) -> None:
+    entries = [SimpleNamespace(id=i) for i in CATALOG]
+    monkeypatch.setattr(model_catalog, "catalog_entries", lambda _cfg: entries)
+    monkeypatch.setattr(model_catalog, "is_catalog_id", lambda _cfg, raw: raw in CATALOG)
+    monkeypatch.setattr(
+        model_catalog,
+        "catalog_model_or_none",
+        lambda _cfg, raw: raw if (raw or "") in CATALOG else None,
+    )
+    monkeypatch.setattr(model_catalog, "get_background_model", lambda _cfg: "openai@gpt-4o-mini")
+
+    def selection(_cfg: Any, model_id: str) -> SimpleNamespace:
+        provider, _, name = model_id.partition("@")
+        return SimpleNamespace(
+            catalog_id=model_id,
+            litellm_model=f"{provider}/{name}",
+            api_base=None,
+            api_key=None,
+            user_agent=None,
+        )
+
+    monkeypatch.setattr(edge_api, "_selection", selection)
+
+
+def _client(cfg: SimpleNamespace | None = None) -> TestClient:
+    return TestClient(api_server.create_app(cfg or _cfg()))
+
+
+# ── model choice ──────────────────────────────────────────────────────────────
+
+
+def test_resolve_model_order() -> None:
+    cfg = _cfg(intent_model="ollama@gemma3:1b")
+    assert edge_api.resolve_model(cfg, "openai@gpt-4o-mini", "intent") == "openai@gpt-4o-mini"
+    assert edge_api.resolve_model(cfg, None, "intent") == "ollama@gemma3:1b"
+    # phrase falls back to the intent model, then the voice model, then background.
+    assert edge_api.resolve_model(cfg, None, "phrase") == "ollama@gemma3:1b"
+    assert edge_api.resolve_model(_cfg(), None, "phrase") == "ollama@gemma3:4b"
+    bare = _cfg()
+    bare.devices = DevicesConfig()
+    assert edge_api.resolve_model(bare, None, "intent") == "openai@gpt-4o-mini"
+
+
+def test_device_model_ignored_when_not_allowed() -> None:
+    cfg = _cfg(intent_model="ollama@gemma3:1b")
+    cfg.devices = DevicesConfig(allow_device_model=False)
+    assert edge_api.resolve_model(cfg, "ollama@gemma3:4b", "intent") == "ollama@gemma3:1b"
+
+
+# ── /intent ───────────────────────────────────────────────────────────────────
+
+
+def test_intent_golden(monkeypatch: pytest.MonkeyPatch) -> None:
+    golden = json.loads((CONTRACTS / "intent.json").read_text(encoding="utf-8"))
+    seen: list[dict] = []
+
+    def fake_complete(**kwargs: Any) -> dict:
+        seen.append(kwargs)
+        return {"content": golden["model_output"]}
+
+    monkeypatch.setattr(edge_api, "complete", fake_complete)
+    resp = _client().post("/v1/pawn/edge/intent", json=golden["request"], headers=AUTH)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["content"] == golden["response"]["content"]
+    assert body["model"] == golden["response"]["model"]
+    assert isinstance(body["ms"], float)
+    call = seen[0]
+    assert call["model"] == "ollama/gemma3:1b"
+    assert call["temperature"] == 0
+    assert call["think"] is False  # ollama: no reasoning trace on intents
+    assert call["response_format"]["json_schema"]["schema"] == golden["request"]["schema"]
+    assert call["messages"][0] == {"role": "system", "content": golden["request"]["system"]}
+
+
+def test_intent_retries_without_schema_when_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[dict] = []
+
+    def fake_complete(**kwargs: Any) -> dict:
+        calls.append(kwargs)
+        if "response_format" in kwargs:
+            raise RuntimeError("provider does not support response_format json_schema")
+        return {"content": 'sure: {"intent": "unknown"}'}
+
+    monkeypatch.setattr(edge_api, "complete", fake_complete)
+    body = {"system": "s", "text": "boh", "schema": {"type": "object"}, "model": "openai@gpt-4o-mini"}
+    resp = _client().post("/v1/pawn/edge/intent", json=body, headers=AUTH)
+    assert resp.status_code == 200
+    assert resp.json()["content"] == {"intent": "unknown"}
+    assert len(calls) == 2 and "think" not in calls[0]
+
+
+def test_intent_unknown_model_is_422() -> None:
+    golden = json.loads((CONTRACTS / "intent.json").read_text(encoding="utf-8"))["unknown_model"]
+    body = {"system": "s", "text": "t", "schema": {}, "model": "ollama@nope"}
+    resp = _client().post("/v1/pawn/edge/intent", json=body, headers=AUTH)
+    assert resp.status_code == golden["status"]
+    assert resp.json()["detail"]["message"] == golden["detail"]["message"]
+    assert resp.json()["detail"]["models"] == CATALOG
+
+
+def test_intent_model_failure_is_502(monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(**_kw: Any) -> dict:
+        raise ConnectionError("ollama down")
+
+    monkeypatch.setattr(edge_api, "complete", boom)
+    resp = _client().post(
+        "/v1/pawn/edge/intent", json={"system": "s", "text": "t", "schema": {}}, headers=AUTH
+    )
+    assert resp.status_code == 502
+    assert "ollama down" in resp.json()["detail"]
+
+
+def test_edge_requires_token() -> None:
+    resp = _client().post("/v1/pawn/edge/intent", json={"system": "s", "text": "t"})
+    assert resp.status_code == 401
+
+
+# ── /phrase ───────────────────────────────────────────────────────────────────
+
+
+def _chunk(text: str) -> SimpleNamespace:
+    return SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=text))])
+
+
+def test_phrase_streams_golden(monkeypatch: pytest.MonkeyPatch) -> None:
+    golden = parse_sse((CONTRACTS / "phrase.sse").read_text(encoding="utf-8"))
+    pieces = [d["text"] for e, d in golden if e == "delta"]
+    seen: list[dict] = []
+
+    async def fake_acompletion(**kwargs: Any) -> Any:
+        seen.append(kwargs)
+
+        async def gen():
+            yield _chunk("")
+            for piece in pieces:
+                yield _chunk(piece)
+
+        return gen()
+
+    monkeypatch.setattr(edge_api, "acompletion", fake_acompletion)
+    body = {
+        "messages": [{"role": "system", "content": "short"}, {"role": "user", "content": "ok"}],
+        "temperature": 0.7,
+        "max_tokens": 40,
+        "stop": ["\n"],
+        "repeat_penalty": 1.1,
+        "model": "ollama@gemma3:4b",
+    }
+    resp = _client().post("/v1/pawn/edge/phrase", json=body, headers=AUTH)
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("text/event-stream")
+    assert _no_ms(parse_sse(resp.text)) == _no_ms(golden)
+    call = seen[0]
+    assert call["stream"] is True
+    assert call["temperature"] == 0.7 and call["max_tokens"] == 40 and call["stop"] == ["\n"]
+    assert "top_p" not in call and "repeat_penalty" not in call
+
+
+def test_phrase_error_event(monkeypatch: pytest.MonkeyPatch) -> None:
+    golden = parse_sse((CONTRACTS / "phrase_error.sse").read_text(encoding="utf-8"))
+
+    async def fake_acompletion(**_kw: Any) -> Any:
+        raise RuntimeError(golden[0][1]["message"])
+
+    monkeypatch.setattr(edge_api, "acompletion", fake_acompletion)
+    body = {"messages": [{"role": "user", "content": "ok"}]}
+    resp = _client().post("/v1/pawn/edge/phrase", json=body, headers=AUTH)
+    assert resp.status_code == 200
+    assert parse_sse(resp.text) == golden
+
+
+def test_phrase_needs_messages() -> None:
+    resp = _client().post("/v1/pawn/edge/phrase", json={"messages": []}, headers=AUTH)
+    assert resp.status_code == 422
+
+
+# ── /asr ──────────────────────────────────────────────────────────────────────
+
+
+def _wav(seconds: float = 0.5, rate: int = 16000, channels: int = 1) -> bytes:
+    n = int(seconds * rate)
+    pcm = (np.sin(np.linspace(0, 440, n * channels)) * 8000).astype(np.int16)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(channels)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(pcm.tobytes())
+    return buf.getvalue()
+
+
+class FakeWhisper:
+    def __init__(self, size: str) -> None:
+        self.size = size
+        self.calls: list[dict] = []
+
+    def transcribe(self, audio: Any, **kwargs: Any) -> tuple[list, None]:
+        self.calls.append({"samples": len(audio), **kwargs})
+        return [SimpleNamespace(text=" accendi la luce"), SimpleNamespace(text=" in cucina ")], None
+
+
+@pytest.fixture
+def whisper(monkeypatch: pytest.MonkeyPatch) -> dict[str, FakeWhisper]:
+    loaded: dict[str, FakeWhisper] = {}
+
+    def loader(size: str, _device: str, _compute: str) -> FakeWhisper:
+        loaded[size] = FakeWhisper(size)
+        return loaded[size]
+
+    asr = edge_api.EdgeASR(loader=loader)
+    monkeypatch.setattr(edge_api, "_asr", asr)
+    yield loaded
+    asr.unload_all()
+
+
+def test_asr_golden(whisper: dict[str, FakeWhisper]) -> None:
+    golden = json.loads((CONTRACTS / "asr.json").read_text(encoding="utf-8"))
+    resp = _client().post(
+        "/v1/pawn/edge/asr",
+        data=golden["form"],
+        files={"file": ("utt.wav", _wav(), "audio/wav")},
+        headers=AUTH,
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["text"] == golden["response"]["text"]
+    assert body["model"] == golden["response"]["model"]
+    call = whisper["small"].calls[0]
+    assert call["language"] == "it"
+    assert call["initial_prompt"] == "luce, cucina, timer"
+    assert call["samples"] == 8000
+
+
+def test_asr_default_size_and_resample(whisper: dict[str, FakeWhisper]) -> None:
+    cfg = _cfg(asr_model="base")
+    resp = _client(cfg).post(
+        "/v1/pawn/edge/asr",
+        files={"file": ("utt.wav", _wav(1.0, rate=48000, channels=2), "audio/wav")},
+        headers=AUTH,
+    )
+    assert resp.status_code == 200
+    assert resp.json()["model"] == "faster-whisper/base"
+    call = whisper["base"].calls[0]
+    assert call["samples"] == 16000 and call["language"] is None
+
+
+def test_asr_rejects_unknown_size_and_bad_wav(whisper: dict[str, FakeWhisper]) -> None:
+    client = _client()
+    resp = client.post(
+        "/v1/pawn/edge/asr",
+        data={"model": "huge"},
+        files={"file": ("utt.wav", _wav(), "audio/wav")},
+        headers=AUTH,
+    )
+    assert resp.status_code == 422
+    assert resp.json()["detail"]["models"] == list(edge_api.ASR_SIZES)
+    resp = client.post(
+        "/v1/pawn/edge/asr", files={"file": ("x.wav", b"not a wav", "audio/wav")}, headers=AUTH
+    )
+    assert resp.status_code == 422
+    assert not whisper
+
+
+def test_asr_engine_unloads_when_idle() -> None:
+    asr = edge_api.EdgeASR(loader=lambda size, *_: FakeWhisper(size))
+    cfg = _cfg(asr_idle_minutes=0.0005)  # 30 ms
+    asr.model(cfg, "tiny")
+    assert asr.loaded() == ["tiny"]
+    deadline = time.monotonic() + 2
+    while asr.loaded() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert asr.loaded() == []
+
+
+# ── /warm ─────────────────────────────────────────────────────────────────────
+
+
+def test_warm_returns_at_once_and_starts_parts(
+    monkeypatch: pytest.MonkeyPatch, whisper: dict[str, FakeWhisper]
+) -> None:
+    golden = json.loads((CONTRACTS / "warm.json").read_text(encoding="utf-8"))
+    pinged: list[dict] = []
+
+    def slow_complete(**kwargs: Any) -> dict:
+        time.sleep(0.2)
+        pinged.append(kwargs)
+        return {"content": "ok"}
+
+    monkeypatch.setattr(edge_api, "complete", slow_complete)
+    with _client() as client:
+        t0 = time.perf_counter()
+        resp = client.post("/v1/pawn/edge/warm", json=golden["request"], headers=AUTH)
+        took = time.perf_counter() - t0
+        assert resp.status_code == 200
+        assert resp.json() == golden["response"]
+        assert took < 0.2
+        deadline = time.monotonic() + 3
+        while (not pinged or "small" not in whisper) and time.monotonic() < deadline:
+            time.sleep(0.02)
+    assert pinged and pinged[0]["max_tokens"] == 1
+    assert "small" in whisper

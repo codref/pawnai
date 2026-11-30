@@ -1,0 +1,141 @@
+# Edge protocol
+
+The desktop `pawnai-assistant` runs its models remote-first: for each
+command it asks pawn-server to understand it, word the reply, transcribe the
+speech and speak, and loads its own local models (a llama.cpp intent model,
+faster-whisper, Piper) only when the server can't answer. On an 8 GB laptop
+this keeps about 1.5 GB of models out of the assistant process.
+
+The `/v1/pawn/edge/*` endpoints are what it calls. They are **stateless**: no
+agent, no memory, no tools, one model call per request. That makes them fast
+enough for a spoken command and safe to retry. Voice turns that need the agent
+still go to `POST /v1/pawn/voice` ([VOICE_PROTOCOL.md](VOICE_PROTOCOL.md)).
+
+All endpoints need the API token (`Authorization: Bearer …`) when `api.token`
+is set. The golden files in [`contracts/edge/`](../contracts/edge) are the
+source of truth. `tests/test_edge_api.py` checks the server against them and
+the assistant replays them in its client tests. After a change, run
+`scripts/sync-contracts.sh` (see VOICE_PROTOCOL.md).
+
+## Model choice
+
+`/intent` and `/phrase` take an optional `model`, a catalog id from
+`GET /v1/pawn/models` (`provider@model`). Pin a small model such as a light
+Gemma for intents, and a larger one for replies if you like. The model used is
+the first of:
+
+1. the request's `model`, when `devices.allow_device_model` is true;
+2. `edge.intent_model` (for `/phrase`: `edge.phrase_model`, then `edge.intent_model`);
+3. `devices.voice_model`;
+4. the background model.
+
+An unknown `model` is a **422** whose `detail` lists the valid ids, so a typo
+on the assistant shows up in `pawn-assistant backends check` instead of
+silently using another model. Every response says which model answered.
+
+```yaml
+edge:
+  intent_model: ollama@gemma3:1b   # small, fast, follows a JSON schema
+  phrase_model: ""                 # empty → intent_model
+  intent_max_tokens: 96
+  asr_model: small                 # tiny | base | small | medium
+  asr_device: auto
+  asr_compute_type: int8
+  asr_idle_minutes: 10             # 0 = keep loaded
+```
+
+Both model ids are also in the portal settings ("Desktop intent model",
+"Desktop reply model").
+
+## Intent: `POST /v1/pawn/edge/intent`
+
+```json
+{"system": "…intent list…", "text": "accendi la luce in cucina",
+ "schema": {"anyOf": […]}, "model": "ollama@gemma3:1b"}
+```
+
+One completion at temperature 0, `max_tokens = edge.intent_max_tokens`, with
+`response_format = {"type": "json_schema", …}` built from `schema`. If the
+provider refuses `response_format`, it retries once without it and relies on
+the prompt. Ollama models get `think: false` so a thinking model doesn't spend
+the budget on a trace.
+
+```json
+{"content": {"intent": "lights_on", "room": "cucina"}, "model": "ollama@gemma3:1b", "ms": 182.4}
+```
+
+`content` is the first JSON object in the reply. When there is none it is the
+raw text, and the client treats it as `unknown`. A failed model call is a
+**502**; the client then falls back to its local model for 20 s.
+
+## Phrase: `POST /v1/pawn/edge/phrase`
+
+```json
+{"messages": [{"role": "system", "content": "…"}, {"role": "user", "content": "…"}],
+ "temperature": 0.8, "top_p": 0.95, "max_tokens": 60, "stop": ["\n"], "model": "…"}
+```
+
+The sampling fields are optional, and unknown fields (such as llama.cpp's
+`repeat_penalty`) are ignored. The reply is an SSE stream of real tokens from
+the provider (litellm `stream=True`):
+
+```
+event: delta
+data: {"text": "Fatto"}
+
+event: delta
+data: {"text": ", luce"}
+
+event: done
+data: {"model": "ollama@gemma3:4b", "ms": 412.0}
+```
+
+A failure is a single `error {message}` event, and the stream then ends. The
+client falls back to its local model only if no `delta` has arrived yet;
+after that, the sentence just ends.
+
+## ASR: `POST /v1/pawn/edge/asr`
+
+Multipart: `file` (16-bit PCM WAV; mono 16 kHz is what the assistant sends,
+anything else is downmixed and resampled), plus optional `language`, `prompt`
+(Whisper's initial prompt) and `model` (`tiny|base|small|medium`, default
+`edge.asr_model`).
+
+```json
+{"text": "accendi la luce in cucina", "ms": 640.2, "model": "faster-whisper/small"}
+```
+
+This is a small faster-whisper model, separate from the server-wide
+transcription engine (Parakeet or large-v3) used for recordings. Commands need
+speed more than accuracy. One model is cached per size, and it unloads after
+`edge.asr_idle_minutes` without use. Decoding uses beam 1 with VAD on. An
+unknown size or a bad WAV is a **422**. The assistant applies its own
+hallucination and prompt-echo filter to `text`.
+
+## Warm-up: `POST /v1/pawn/edge/warm`
+
+```json
+{"parts": ["llm", "tts", "asr"]}  →  {"ok": true, "parts": ["llm", "tts", "asr"]}
+```
+
+The assistant sends this on wake, so cold starts overlap with the user
+talking. It returns at once. In the background, for each part:
+
+- `llm`: sends a 1-token completion on the intent model;
+- `tts`: loads the Kokoro pipeline for `models.tts_language`;
+- `asr`: loads the default edge Whisper model.
+
+`parts` lists what was started. Unknown parts, and parts already warming, are
+left out.
+
+## Speech
+
+There is no edge endpoint for speech. The assistant uses the existing
+`POST /v1/audio/speech` with `response_format: "pcm"` (raw s16le, 24 kHz mono)
+and Kokoro voices; see [TTS.md](TTS.md).
+
+## Older servers
+
+A server without these endpoints answers 404. The assistant treats that like
+an unreachable server: it uses its local models and retries the server every
+60 s.

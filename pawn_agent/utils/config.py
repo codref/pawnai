@@ -497,6 +497,28 @@ class DevicesConfig(BaseModel):
     session_idle_hours: float = 8.0
 
 
+class EdgeConfig(BaseModel):
+    """``edge:`` — stateless model calls for desktop assistants (``/v1/pawn/edge/*``).
+
+    The assistant asks here first and runs its own local models only when the
+    server cannot answer. See docs/EDGE_PROTOCOL.md.
+    """
+
+    # Catalog id (``provider@model``) for intent parsing. Pick a small, fast
+    # model that follows a JSON schema. Empty → devices.voice_model → background.
+    intent_model: Optional[str] = None
+    # Catalog id for streamed reply phrasing. Empty → intent_model chain.
+    phrase_model: Optional[str] = None
+    # Output cap for one intent reply (a small JSON object).
+    intent_max_tokens: int = 96
+    # faster-whisper size for command transcription: tiny | base | small | medium.
+    asr_model: str = "small"
+    asr_device: str = "auto"
+    asr_compute_type: str = "int8"
+    # Unload an idle edge Whisper model after this many minutes (0 = keep).
+    asr_idle_minutes: float = 10.0
+
+
 class CoworkerConfig(BaseModel):
     """``coworker:`` — goal-driven inbox, briefings, and bounded autonomy."""
 
@@ -692,6 +714,7 @@ class AgentConfig(PawnConfig):
     planner: PlannerConfig = Field(default_factory=PlannerConfig)
     portal: PortalConfig = Field(default_factory=PortalConfig)
     devices: DevicesConfig = Field(default_factory=DevicesConfig)
+    edge: EdgeConfig = Field(default_factory=EdgeConfig)
 
     # ── Flat property aliases (old flat-field names used throughout pawn_agent) ─
 

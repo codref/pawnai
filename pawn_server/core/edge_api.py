@@ -1,0 +1,479 @@
+"""Edge API (``/v1/pawn/edge``) — stateless model calls for desktop assistants.
+
+pawn-assistant asks these first and only loads its own local models (llama.cpp
+intent model, faster-whisper) when the server can't answer. No agent, no
+memory, no tools: one request, one model call. See docs/EDGE_PROTOCOL.md.
+
+* ``POST /intent``  ``{system, text, schema, model?}`` → ``{content, model, ms}``
+* ``POST /phrase``  ``{messages, temperature?, top_p?, max_tokens?, stop?, model?}``
+  → SSE ``delta {text}`` … ``done {model, ms}`` | ``error {message}``
+* ``POST /asr``     multipart ``file`` (WAV), ``language?``, ``prompt?``, ``model?``
+  → ``{text, ms, model}``
+* ``POST /warm``    ``{parts: [llm, tts, asr]}`` → ``{ok, parts}`` (returns at once)
+
+Speech stays on ``POST /v1/audio/speech`` (Kokoro, ``response_format=pcm``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import io
+import json
+import logging
+import threading
+import time
+import wave
+from collections.abc import AsyncIterator, Callable
+from typing import Any, Optional
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+logger = logging.getLogger(__name__)
+
+PREFIX = "/v1/pawn/edge"
+ASR_SIZES = ("tiny", "base", "small", "medium")
+WARM_PARTS = ("llm", "tts", "asr")
+_SESSION = "pawn-edge"
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Requests
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+class IntentRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    system: str
+    text: str
+    json_schema: dict[str, Any] = Field(default_factory=dict, alias="schema")
+    model: Optional[str] = None
+
+
+class PhraseMessage(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    role: str
+    content: str
+
+
+class PhraseRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    messages: list[PhraseMessage]
+    temperature: Optional[float] = None
+    top_p: Optional[float] = None
+    max_tokens: Optional[int] = None
+    stop: Optional[list[str]] = None
+    model: Optional[str] = None
+
+
+class WarmRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    parts: list[str] = Field(default_factory=list)
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Model choice
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+def _edge(cfg: Any) -> Any:
+    from pawn_agent.utils.config import EdgeConfig  # noqa: PLC0415
+
+    return getattr(cfg, "edge", None) or EdgeConfig()
+
+
+def resolve_model(cfg: Any, requested: Optional[str], role: str) -> str:
+    """Catalog id for one call: request → ``edge.<role>_model`` → voice → background.
+
+    An unknown requested id is a 422 listing the valid ids, so a typo in the
+    assistant's config shows up instead of silently using another model. The
+    request is ignored (not rejected) when ``devices.allow_device_model`` is off.
+    """
+    from pawn_agent.utils.model_catalog import (  # noqa: PLC0415
+        catalog_entries,
+        catalog_model_or_none,
+        get_background_model,
+        is_catalog_id,
+    )
+
+    text = (requested or "").strip()
+    devices = getattr(cfg, "devices", None)
+    if text:
+        if not is_catalog_id(cfg, text):
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "message": f"unknown model {text!r}",
+                    "models": [entry.id for entry in catalog_entries(cfg)],
+                },
+            )
+        if bool(getattr(devices, "allow_device_model", True)):
+            return text
+    edge = _edge(cfg)
+    chain = [getattr(edge, f"{role}_model", None)]
+    if role == "phrase":
+        chain.append(edge.intent_model)
+    chain.append(getattr(devices, "voice_model", None))
+    for candidate in chain:
+        picked = catalog_model_or_none(cfg, candidate)
+        if picked:
+            return picked
+    return get_background_model(cfg) or ""
+
+
+def _selection(cfg: Any, model_id: str) -> Any:
+    """``ModelSelection`` for *model_id* on a copy (process selection untouched)."""
+    from pawn_agent.utils.model_catalog import (  # noqa: PLC0415
+        active_selection,
+        apply_model_selection,
+    )
+
+    local = copy.copy(cfg)
+    return apply_model_selection(local, model_id) if model_id else active_selection(local)
+
+
+def _call_kwargs(selection: Any) -> dict[str, Any]:
+    from pawn_agent.utils.model_catalog import completion_headers  # noqa: PLC0415
+
+    kwargs: dict[str, Any] = {"model": selection.litellm_model, "api_base": selection.api_base}
+    if selection.api_key:
+        kwargs["api_key"] = selection.api_key
+    headers = completion_headers(selection, _SESSION)
+    if headers:
+        kwargs["extra_headers"] = headers
+    if str(selection.litellm_model).startswith(("ollama/", "ollama_chat/")):
+        # Thinking models (qwen3, …) would spend the whole budget on a trace.
+        kwargs["think"] = False
+    return kwargs
+
+
+def _label(selection: Any, model_id: str) -> str:
+    return model_id or str(getattr(selection, "catalog_id", "") or "")
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# LLM calls (module-level so tests can monkeypatch them)
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+def complete(**kwargs: Any) -> dict[str, Any]:
+    from sallm.llm import complete as _complete  # noqa: PLC0415
+
+    return _complete(**kwargs)
+
+
+async def acompletion(**kwargs: Any) -> Any:
+    import litellm  # noqa: PLC0415
+    from sallm.llm import prepare_completion_kwargs  # noqa: PLC0415
+
+    model = kwargs.pop("model")
+    return await litellm.acompletion(model=model, **prepare_completion_kwargs(model, kwargs))
+
+
+def _schema_rejected(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return "response_format" in text or "json_schema" in text
+
+
+def run_intent(cfg: Any, body: IntentRequest, model_id: str) -> dict[str, Any]:
+    from pawn_server.core.background_llm import parse_json_object  # noqa: PLC0415
+
+    selection = _selection(cfg, model_id)
+    messages = [
+        {"role": "system", "content": body.system},
+        {"role": "user", "content": body.text.strip()[:500]},
+    ]
+    kwargs = _call_kwargs(selection)
+    kwargs.update(temperature=0, max_tokens=int(_edge(cfg).intent_max_tokens))
+    started = time.perf_counter()
+    if body.json_schema:
+        fmt = {
+            "type": "json_schema",
+            "json_schema": {"name": "intent", "schema": body.json_schema, "strict": False},
+        }
+        try:
+            result = complete(messages=messages, response_format=fmt, **kwargs)
+        except Exception as exc:  # noqa: BLE001
+            if not _schema_rejected(exc):
+                raise
+            logger.info("edge intent: %s refused json_schema, retrying plain", selection.catalog_id)
+            result = complete(messages=messages, **kwargs)
+    else:
+        result = complete(messages=messages, **kwargs)
+    raw = str(result.get("content") or "")
+    parsed = parse_json_object(raw)
+    return {
+        "content": parsed if parsed else raw,
+        "model": _label(selection, model_id),
+        "ms": round((time.perf_counter() - started) * 1000.0, 1),
+    }
+
+
+def _sse(event: str, data: dict[str, Any]) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def _delta_text(chunk: Any) -> str:
+    try:
+        choice = chunk.choices[0]
+    except (AttributeError, IndexError, TypeError):
+        return ""
+    delta = getattr(choice, "delta", None)
+    text = getattr(delta, "content", None) if delta is not None else None
+    return text if isinstance(text, str) else ""
+
+
+async def stream_phrase(cfg: Any, body: PhraseRequest, model_id: str) -> AsyncIterator[str]:
+    started = time.perf_counter()
+    try:
+        selection = _selection(cfg, model_id)
+        kwargs = _call_kwargs(selection)
+        for key in ("temperature", "top_p", "max_tokens", "stop"):
+            value = getattr(body, key)
+            if value is not None:
+                kwargs[key] = value
+        messages = [m.model_dump() for m in body.messages]
+        stream = await acompletion(messages=messages, stream=True, **kwargs)
+        async for chunk in stream:
+            text = _delta_text(chunk)
+            if text:
+                yield _sse("delta", {"text": text})
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("edge phrase failed: %s", exc)
+        yield _sse("error", {"message": str(exc) or exc.__class__.__name__})
+        return
+    yield _sse(
+        "done",
+        {
+            "model": _label(selection, model_id),
+            "ms": round((time.perf_counter() - started) * 1000.0, 1),
+        },
+    )
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Command ASR: small faster-whisper models, separate from the server-wide engine
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+def load_whisper(size: str, device: str, compute_type: str) -> Any:
+    from faster_whisper import WhisperModel  # noqa: PLC0415
+
+    logger.info("edge ASR: loading faster-whisper %s (%s, %s)", size, device, compute_type)
+    return WhisperModel(size, device=device, compute_type=compute_type)
+
+
+class EdgeASR:
+    """One cached faster-whisper model per size, unloaded after idling."""
+
+    def __init__(self, loader: Callable[[str, str, str], Any] = load_whisper) -> None:
+        self._loader = loader
+        self._models: dict[str, Any] = {}
+        self._used: dict[str, float] = {}
+        self._locks: dict[str, threading.Lock] = {}
+        self._guard = threading.Lock()
+        self._timers: dict[str, threading.Timer] = {}
+
+    def loaded(self) -> list[str]:
+        return sorted(self._models)
+
+    def _lock(self, size: str) -> threading.Lock:
+        with self._guard:
+            return self._locks.setdefault(size, threading.Lock())
+
+    def model(self, cfg: Any, size: str) -> Any:
+        edge = _edge(cfg)
+        with self._lock(size):
+            model = self._models.get(size)
+            if model is None:
+                model = self._loader(size, edge.asr_device, edge.asr_compute_type)
+                self._models[size] = model
+            self._used[size] = time.monotonic()
+        self._schedule_unload(size, float(edge.asr_idle_minutes) * 60.0)
+        return model
+
+    def _schedule_unload(self, size: str, idle_s: float) -> None:
+        if idle_s <= 0:
+            return
+        with self._guard:
+            old = self._timers.pop(size, None)
+            if old is not None:
+                old.cancel()
+            timer = threading.Timer(idle_s, self._maybe_unload, args=(size, idle_s))
+            timer.daemon = True
+            self._timers[size] = timer
+            timer.start()
+
+    def _maybe_unload(self, size: str, idle_s: float) -> None:
+        with self._lock(size):
+            if time.monotonic() - self._used.get(size, 0.0) < idle_s - 0.5:
+                return
+            if self._models.pop(size, None) is not None:
+                logger.info("edge ASR: unloaded idle faster-whisper %s", size)
+
+    def unload_all(self) -> None:
+        with self._guard:
+            for timer in self._timers.values():
+                timer.cancel()
+            self._timers.clear()
+        self._models.clear()
+
+    def transcribe(
+        self, cfg: Any, size: str, audio: Any, *, language: str = "", prompt: str = ""
+    ) -> str:
+        model = self.model(cfg, size)
+        with self._lock(size):
+            segments, _info = model.transcribe(
+                audio,
+                language=language or None,
+                initial_prompt=prompt or None,
+                beam_size=1,
+                vad_filter=True,
+                condition_on_previous_text=False,
+            )
+            return " ".join(seg.text.strip() for seg in segments).strip()
+
+
+_asr = EdgeASR()
+
+
+def resolve_asr_size(cfg: Any, requested: Optional[str]) -> str:
+    text = (requested or "").strip().lower()
+    if text:
+        if text not in ASR_SIZES:
+            raise HTTPException(
+                status_code=422,
+                detail={"message": f"unknown ASR model {text!r}", "models": list(ASR_SIZES)},
+            )
+        return text
+    size = str(_edge(cfg).asr_model or "small").strip().lower()
+    return size if size in ASR_SIZES else "small"
+
+
+def decode_wav(data: bytes) -> Any:
+    """16-bit PCM WAV → float32 mono at 16 kHz (what faster-whisper expects)."""
+    import numpy as np  # noqa: PLC0415
+
+    try:
+        with wave.open(io.BytesIO(data), "rb") as wav:
+            channels, width, rate = wav.getnchannels(), wav.getsampwidth(), wav.getframerate()
+            frames = wav.readframes(wav.getnframes())
+    except (wave.Error, EOFError) as exc:
+        raise HTTPException(status_code=422, detail=f"bad WAV: {exc}") from exc
+    if width != 2:
+        raise HTTPException(status_code=422, detail="WAV must be 16-bit PCM")
+    audio = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
+    if channels > 1:
+        audio = audio.reshape(-1, channels).mean(axis=1)
+    if rate != 16000 and audio.size:
+        n = int(round(audio.size * 16000 / rate))
+        audio = np.interp(
+            np.linspace(0, audio.size - 1, n), np.arange(audio.size), audio
+        ).astype(np.float32)
+    return audio
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Router
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+def build_router(
+    get_cfg: Callable[..., Any],
+    require_token: Callable[..., Any],
+    get_tts_engine: Optional[Callable[[Any], Any]] = None,
+) -> APIRouter:
+    router = APIRouter(prefix=PREFIX, tags=["edge"], dependencies=[Depends(require_token)])
+    warming: set[str] = set()
+    tasks: set[asyncio.Task] = set()
+
+    @router.post("/intent")
+    async def edge_intent(body: IntentRequest, cfg: Any = Depends(get_cfg)) -> dict:
+        model_id = resolve_model(cfg, body.model, "intent")
+        try:
+            return await asyncio.to_thread(run_intent, cfg, body, model_id)
+        except HTTPException:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("edge intent failed: %s", exc)
+            raise HTTPException(status_code=502, detail=f"intent model failed: {exc}") from exc
+
+    @router.post("/phrase")
+    async def edge_phrase(body: PhraseRequest, cfg: Any = Depends(get_cfg)) -> StreamingResponse:
+        if not body.messages:
+            raise HTTPException(status_code=422, detail="messages is required")
+        model_id = resolve_model(cfg, body.model, "phrase")
+        return StreamingResponse(
+            stream_phrase(cfg, body, model_id),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @router.post("/asr")
+    async def edge_asr(
+        file: UploadFile = File(...),
+        language: str = Form(default=""),
+        prompt: str = Form(default=""),
+        model: str = Form(default=""),
+        cfg: Any = Depends(get_cfg),
+    ) -> dict:
+        size = resolve_asr_size(cfg, model)
+        audio = decode_wav(await file.read())
+        started = time.perf_counter()
+        try:
+            text = await asyncio.to_thread(
+                _asr.transcribe, cfg, size, audio, language=language.strip(), prompt=prompt
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("edge ASR failed: %s", exc)
+            raise HTTPException(status_code=502, detail=f"ASR failed: {exc}") from exc
+        return {
+            "text": text,
+            "ms": round((time.perf_counter() - started) * 1000.0, 1),
+            "model": f"faster-whisper/{size}",
+        }
+
+    def _warm_llm(cfg: Any) -> None:
+        model_id = resolve_model(cfg, None, "intent")
+        kwargs = _call_kwargs(_selection(cfg, model_id))
+        complete(messages=[{"role": "user", "content": "ok"}], max_tokens=1, **kwargs)
+
+    def _warm_tts(cfg: Any) -> None:
+        if get_tts_engine is None:
+            return
+        engine = get_tts_engine(cfg)
+        engine._get_pipeline(engine._resolve_lang(getattr(cfg, "tts_language", "en") or "en"))
+
+    def _warm_asr(cfg: Any) -> None:
+        _asr.model(cfg, resolve_asr_size(cfg, None))
+
+    warmers = {"llm": _warm_llm, "tts": _warm_tts, "asr": _warm_asr}
+
+    async def _run_warm(part: str, cfg: Any) -> None:
+        try:
+            await asyncio.to_thread(warmers[part], cfg)
+        except Exception as exc:  # noqa: BLE001
+            logger.info("edge warm %s failed: %s", part, exc)
+        finally:
+            warming.discard(part)
+
+    @router.post("/warm")
+    async def edge_warm(body: WarmRequest, cfg: Any = Depends(get_cfg)) -> dict:
+        started: list[str] = []
+        for part in dict.fromkeys(p.strip().lower() for p in body.parts):
+            if part not in warmers or part in warming:
+                continue
+            warming.add(part)
+            task = asyncio.get_running_loop().create_task(_run_warm(part, cfg))
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+            started.append(part)
+        return {"ok": True, "parts": started}
+
+    return router

@@ -328,6 +328,21 @@ devices:
   # Live phone tool round trip (keep below sallm's 60 s tool timeout).
   command_timeout_s: 45
 
+edge:
+  # Stateless model calls for desktop assistants (pawn-assistant `backends:`).
+  # The assistant tries these first and loads its own local models only when
+  # the server can't answer. See docs/EDGE_PROTOCOL.md.
+  # Catalog ids (provider@model). Empty → devices.voice_model → background model.
+  # Pick something small and JSON-schema capable for intents (e.g. a light Gemma).
+  intent_model: ""
+  phrase_model: ""          # empty → same chain as intent_model
+  intent_max_tokens: 96
+  # faster-whisper for spoken commands: tiny | base | small | medium.
+  asr_model: small
+  asr_device: auto
+  asr_compute_type: int8
+  asr_idle_minutes: 10      # unload an idle edge Whisper model (0 = keep)
+
 agent_queue:
   # Queue consumed by `pawn-agent listen` / pawn-server queue listener.
   # Credentials and endpoint come from the top-level s3 section.
