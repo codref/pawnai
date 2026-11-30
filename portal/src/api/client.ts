@@ -35,8 +35,13 @@ import {
   type IdeaActionKind,
   type IdeaActionResult,
   type InboxCounts,
+  type InboxItem,
   type ItemAction,
   type ItemActionResult,
+  type ItemBulkAction,
+  type ItemsBulkResult,
+  type MutedSource,
+  type SourceMuteResult,
   type ItemListParams,
   type ItemsDeleteBody,
   type ItemsPage,
@@ -485,6 +490,26 @@ export class HttpApi implements PortalApi {
     return this.json("POST", "/v1/items/delete", body);
   }
 
+  bulkItems(ids: string[], action: ItemBulkAction, arg?: string): Promise<ItemsBulkResult> {
+    return this.json<ItemsBulkResult>("POST", "/v1/items/bulk", { ids, action, arg });
+  }
+
+  async listMutedSources(): Promise<MutedSource[]> {
+    return (await this.json<{ sources: MutedSource[] }>("GET", "/v1/sources/muted")).sources;
+  }
+
+  muteSource(sourceKind: string, sourceRef: string, reason?: string): Promise<SourceMuteResult> {
+    return this.json<SourceMuteResult>("POST", "/v1/sources/mute", {
+      source_kind: sourceKind,
+      source_ref: sourceRef,
+      reason,
+    });
+  }
+
+  unmuteSource(sourceKind: string, sourceRef: string): Promise<SourceMuteResult> {
+    return this.json<SourceMuteResult>("POST", "/v1/sources/unmute", { source_kind: sourceKind, source_ref: sourceRef });
+  }
+
   async listIdeas(status = "inbox"): Promise<Idea[]> {
     return (await this.json<{ ideas: Idea[] }>("GET", `/v1/portal/inbox/ideas${qs({ status })}`)).ideas;
   }
@@ -613,6 +638,10 @@ export class HttpApi implements PortalApi {
 
   plannerRange(from: string, to: string): Promise<PlannerRange> {
     return this.json<PlannerRange>("GET", `/v1/planner/range${qs({ from, to })}`);
+  }
+
+  async createCheck(text: string, date?: string): Promise<InboxItem> {
+    return (await this.json<{ item: InboxItem }>("POST", "/v1/planner/checks", { text, date })).item;
   }
 
   async listPlannerEvents(from = "", to = ""): Promise<PlannerEvent[]> {

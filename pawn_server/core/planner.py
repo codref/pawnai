@@ -1798,6 +1798,17 @@ def _open_items_for_day(cfg: Any, day: str) -> list[dict[str, Any]]:
     return out
 
 
+def _checks_for_day(cfg: Any, day: str) -> list[dict[str, Any]]:
+    """The Day checklist: planned checks, carried-over ones on today, done ones."""
+    try:
+        from pawn_agent.core.coworker import checks  # noqa: PLC0415
+
+        return checks.checks_for_day(cfg.db_dsn, day, today=_today(cfg))
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("checks for %s failed: %s", day, exc)
+        return []
+
+
 def _daily_plan(cfg: Any, day: str, store: Any) -> tuple[str, str]:
     """``## Plan`` text from the coworker daily note, plus that note's path."""
     try:
@@ -1925,6 +1936,7 @@ def _assemble_day(
         "sessions": sessions,
         "blocks": blocks,
         "other_items": other_items,
+        "checks": _checks_for_day(cfg, day_key),
         "suggestions": _suggest_links(events, sessions),
         "plan": plan,
         "plan_path": plan_path,

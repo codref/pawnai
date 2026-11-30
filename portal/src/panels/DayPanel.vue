@@ -29,6 +29,7 @@ import { useInboxStore } from "@/stores/inbox";
 import { useJobsStore } from "@/stores/jobs";
 import { useTabsStore } from "@/stores/tabs";
 import ItemCard from "@/components/ItemCard.vue";
+import DayChecklist from "@/components/DayChecklist.vue";
 import MarkdownView from "@/components/MarkdownView.vue";
 import TimeGrid from "@/components/TimeGrid.vue";
 import EventDrawer from "@/components/EventDrawer.vue";
@@ -627,13 +628,14 @@ onBeforeUnmount(() => {
           >
             {{ ev.title }}
           </button>
-          <div class="rail-head">Open TODOs ({{ todos.length }})</div>
+          <DayChecklist v-if="focused" :date="focused.date" :checks="focused.checks ?? []" @changed="load" />
+          <div class="rail-head">Open items ({{ todos.length }})</div>
           <ItemCard
             v-for="item in todos"
             :key="item.id"
             :item="item"
             :checkbox="false"
-            @action="(action, arg) => inbox.act(item, action, arg)"
+            @action="async (action, arg) => (await inbox.act(item, action, arg)) && load()"
           />
           <div v-if="!todos.length" class="text-caption text-muted q-mb-sm">Nothing open.</div>
           <div class="rail-head">Unlinked sessions ({{ unlinked.length }})</div>

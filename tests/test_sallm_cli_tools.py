@@ -45,6 +45,8 @@ def test_build_pawn_clitools_names() -> None:
         "event_upsert",
         "planner_day",
         "day_plan_update",
+        "check_update",
+        "task_commit",
         "task_update",
         "schedule_propose",
         "knowledge_search",

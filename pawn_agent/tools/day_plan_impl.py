@@ -88,6 +88,15 @@ def format_planner_day(payload: dict[str, Any]) -> str:
         lines.append("_No events or sessions._")
         lines.append("")
 
+    checks = list(payload.get("checks") or [])
+    lines.append("## Checks")
+    if checks:
+        for item in checks:
+            lines.append(_format_check_line(item))
+    else:
+        lines.append("_None._")
+    lines.append("")
+
     other = list(payload.get("other_items") or [])
     lines.append("## Open items (not on timeline)")
     if other:
@@ -124,6 +133,51 @@ def _format_item_line(item: dict[str, Any], *, indent: str = "") -> str:
         meta.append(thread)
     suffix = f" ({', '.join(meta)})" if meta else ""
     return f"{indent}- {kind}{interrupt}: {text}{suffix}"
+
+
+def _format_check_line(item: dict[str, Any]) -> str:
+    text = str(item.get("text") or "").strip() or "(empty)"
+    short = str(item.get("short_id") or "").strip()
+    day = str((item.get("payload") or {}).get("check_day") or "").strip()
+    box = "[x]" if item.get("status") == "done" else "[ ]"
+    meta = [short] if short else []
+    if item.get("carried"):
+        meta.append(f"carried from {day}")
+    source = str(item.get("source_ref") or "").strip()
+    if item.get("source_kind") == "session" and source:
+        meta.append(f"session={source}")
+    suffix = f" ({', '.join(meta)})" if meta else ""
+    return f"- {box} {text}{suffix}"
+
+
+def check_update_impl(
+    cfg: Any,
+    *,
+    item_id: str = "",
+    action: str = "",
+    date: Optional[str] = None,
+    add: str = "",
+) -> str:
+    """Add a check, or tick / move / drop / reopen one (planning chat)."""
+    import asyncio  # noqa: PLC0415
+
+    from pawn_agent.core.coworker import checks  # noqa: PLC0415
+    from pawn_agent.core.coworker.actions import apply_action  # noqa: PLC0415
+
+    if add.strip():
+        day = resolve_day(cfg, date) if date else None
+        item = checks.create_check(cfg, add, day)
+        return f"Check {item['short_id']} added on {checks.check_day_of(item)}."
+    if not item_id:
+        return "Error: give --id (or --add TEXT)."
+    verbs = {"done": "done", "move": "check", "drop": "mute", "reopen": "check"}
+    verb = verbs.get((action or "").strip().lower())
+    if verb is None:
+        return "Error: --action must be done, move, drop or reopen."
+    arg = None
+    if verb == "check":
+        arg = resolve_day(cfg, date) if date else None
+    return asyncio.run(apply_action(cfg, item_id, verb, arg, surface="chat"))
 
 
 def planner_day_impl(

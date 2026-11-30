@@ -267,6 +267,8 @@ _SPEC_KEYS = {
     "threads": list,
     "days": int,
     "expand": bool,
+    # Muted sources, items and subjects are left out unless this is set.
+    "include_muted": bool,
 }
 
 
@@ -697,10 +699,12 @@ def _reject_string_label(cfg: Any, p: dict[str, Any]) -> None:
 class _Assembly:
     """Nodes and edges of one board as they are collected."""
 
-    def __init__(self, cfg: Any, hidden: set[str]) -> None:
+    def __init__(self, cfg: Any, hidden: set[str], *, include_muted: bool = False) -> None:
         self.cfg = cfg
         self.dsn = cfg.db_dsn
         self.hidden = hidden
+        self.include_muted = include_muted
+        self.obs_statuses: tuple[str, ...] = ("live", "muted") if include_muted else ("live",)
         self.nodes: dict[str, dict[str, Any]] = {}
         self.edges: dict[str, dict[str, Any]] = {}
         self.obs_owner: dict[str, str] = {}  # observation id → node id
@@ -743,7 +747,7 @@ class _Assembly:
             else:
                 loose.append(oid)
         for oid, o in bm._observations(self.dsn, loose).items():
-            if o["status"] != "live" or self.full():
+            if o["status"] not in self.obs_statuses or self.full():
                 continue
             nid = f"obs:{oid}"
             self.nodes[nid] = bm.obs_node(o)
@@ -798,7 +802,12 @@ def note_node(n: dict[str, Any], *, proposal: Optional[dict[str, Any]] = None) -
     }
 
 
-def _evidence_obs(dsn: str, subject_ids: list[str], per_subject: int = 25) -> list[str]:
+def _evidence_obs(
+    dsn: str,
+    subject_ids: list[str],
+    per_subject: int = 25,
+    statuses: tuple[str, ...] = ("live",),
+) -> list[str]:
     out: list[str] = []
     if not subject_ids:
         return out
@@ -807,7 +816,7 @@ def _evidence_obs(dsn: str, subject_ids: list[str], per_subject: int = 25) -> li
             rows = db.execute(
                 select(EmLink.observation_id)
                 .join(EmObservation, EmObservation.id == EmLink.observation_id)
-                .where(EmLink.subject_id == sid, EmObservation.status == "live")
+                .where(EmLink.subject_id == sid, EmObservation.status.in_(statuses))
                 .order_by(EmLink.created_at.desc())
                 .limit(per_subject)
             ).all()
@@ -822,20 +831,21 @@ def _children(dsn: str, subject_ids: list[str]) -> list[dict[str, Any]]:
     return [
         s
         for s in subj.list_subjects(dsn)
-        if s.get("parent_id") in ids and s.get("status") not in ("dismissed", "expired")
+        if s.get("parent_id") in ids and s.get("status") not in ("dismissed", "expired", "muted")
     ]
 
 
 def _seed_lens(a: _Assembly, spec: dict[str, Any]) -> None:
     dsn, cfg = a.dsn, a.cfg
     days = int(spec.get("days") or 120)
+    muted = ("muted",) if a.include_muted else ()
     # Subjects named, by kind/status, or near the query.
     sids = list(spec.get("subject_ids") or [])
     if spec.get("subject_kinds") or spec.get("subject_statuses"):
         found = subj.list_subjects(
             dsn,
             kinds=spec.get("subject_kinds") or None,
-            statuses=spec.get("subject_statuses") or subj.OPEN_STATUSES,
+            statuses=spec.get("subject_statuses") or (*subj.OPEN_STATUSES, *muted),
         )
         sids += [s["id"] for s in found[:60]]
     q = (spec.get("q") or "").strip()
@@ -850,12 +860,14 @@ def _seed_lens(a: _Assembly, spec: dict[str, Any]) -> None:
     if sids and bm.emergence_enabled(cfg):
         children = _children(dsn, sids)
         a.add_subject_ids(sids + [c["id"] for c in children])
-        a.add_observations(_evidence_obs(dsn, sids))
+        a.add_observations(_evidence_obs(dsn, sids, statuses=a.obs_statuses))
     # Items by kind / person / source / goal thread.
     item_filters = any(spec.get(k) for k in ("item_kinds", "people", "sources", "threads"))
     if item_filters or spec.get("item_statuses"):
         items = itemdb.list_items(
-            dsn, statuses=spec.get("item_statuses") or list(itemdb.OPEN_STATUSES), limit=400
+            dsn,
+            statuses=spec.get("item_statuses") or [*itemdb.ACTIVE_STATUSES, *muted],
+            limit=400,
         )
         kinds = set(spec.get("item_kinds") or [])
         people = {p.lower() for p in spec.get("people") or []}
@@ -873,7 +885,7 @@ def _seed_lens(a: _Assembly, spec: dict[str, Any]) -> None:
             a.add_item(item)
     # Observations near the query.
     if q_vec is not None and bm.emergence_enabled(cfg):
-        pool = subj.recent_observations(dsn, days=days, limit=3000)
+        pool = subj.recent_observations(dsn, days=days, limit=3000, statuses=a.obs_statuses)
         a.add_observations(
             o["id"]
             for d, o in subj.nearest(q_vec, pool, key="embedding")[:30]
@@ -881,7 +893,9 @@ def _seed_lens(a: _Assembly, spec: dict[str, Any]) -> None:
         )
     if q and q_vec is None:
         # No embeddings: fall back to a text match on Items.
-        for item in itemdb.list_items(dsn, statuses=list(itemdb.OPEN_STATUSES), q=q, limit=60):
+        for item in itemdb.list_items(
+            dsn, statuses=[*itemdb.OPEN_STATUSES, *muted], q=q, limit=60
+        ):
             a.add_item(item)
 
 
@@ -896,8 +910,19 @@ def _seed_question(a: _Assembly, subject_id: str) -> None:
     a.add_observations(_evidence_obs(a.dsn, hyp_ids, per_subject=6))
 
 
-def build(cfg: Any, name: str, *, focus: str = "", limit: int = 150) -> dict[str, Any]:
-    """The graph of one user board, in the shape of :func:`brainmap.build_items_board`."""
+def build(
+    cfg: Any,
+    name: str,
+    *,
+    focus: str = "",
+    limit: int = 150,
+    include_muted: Optional[bool] = None,
+) -> dict[str, Any]:
+    """The graph of one user board, in the shape of :func:`brainmap.build_items_board`.
+
+    Muted material stays off unless the lens spec sets ``include_muted`` or the
+    caller passes *include_muted* (the agent's ``board_read --include-muted``).
+    """
     dsn = cfg.db_dsn
     board = get_board(dsn, name)
     if board["kind"] == "items":
@@ -905,8 +930,10 @@ def build(cfg: Any, name: str, *, focus: str = "", limit: int = 150) -> dict[str
     enabled = bm.emergence_enabled(cfg)
     hidden = set(board["hidden"])
     notes = {n["id"]: n for n in board["notes"]}
-    a = _Assembly(cfg, hidden)
     spec = board["spec"] or {}
+    if include_muted is None:
+        include_muted = bool(spec.get("include_muted"))
+    a = _Assembly(cfg, hidden, include_muted=include_muted)
     if board["kind"] == "lens":
         _seed_lens(a, spec)
     elif board["kind"] == "question" and board["subject_id"]:
@@ -921,7 +948,7 @@ def build(cfg: Any, name: str, *, focus: str = "", limit: int = 150) -> dict[str
     links: list[dict[str, Any]] = []
     suggestions: list[dict[str, Any]] = []
     if enabled:
-        links = bm._links_for(dsn, a.obs_owner)
+        links = bm._links_for(dsn, a.obs_owner, a.obs_statuses)
         if spec.get("expand", True):
             # One hop: what the cards' observations feed.
             a.add_subject_ids(lk["subject_id"] for lk in links)
@@ -930,6 +957,7 @@ def build(cfg: Any, name: str, *, focus: str = "", limit: int = 150) -> dict[str
             k: v
             for k, v in subjects.items()
             if v.get("status") != "dismissed"
+            and (include_muted or v.get("status") != "muted")
             and f"subject:{k}" not in hidden
             and (k in a.subject_ids or spec.get("expand", True))
         }
@@ -1154,10 +1182,19 @@ def _card_line(n: dict[str, Any]) -> str:
 
 
 def snapshot(
-    cfg: Any, name: str, selection: Optional[list[str]] = None, *, limit_chars: int = SNAPSHOT_CHARS
+    cfg: Any,
+    name: str,
+    selection: Optional[list[str]] = None,
+    *,
+    limit_chars: int = SNAPSHOT_CHARS,
+    include_muted: Optional[bool] = None,
 ) -> str:
     """The board as compact text: selection first, then the rest by degree."""
-    graph = build(cfg, name) if name != "items" else bm.build_board(cfg, "items")
+    graph = (
+        build(cfg, name, include_muted=include_muted)
+        if name != "items"
+        else bm.build_board(cfg, "items")
+    )
     meta = graph.get("meta") or {}
     nodes = {n["id"]: n for n in graph["nodes"]}
     degree: dict[str, int] = {k: 0 for k in nodes}

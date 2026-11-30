@@ -281,7 +281,7 @@ Where labels come from:
 
 | Surface | Wanted | Not wanted |
 |---------|--------|------------|
-| Inbox / note `action:` / chat and Matrix verbs | `todo`, `task`, `file` | `delete`, `ignore` (one item) |
+| Inbox / note `action:` / chat and Matrix verbs | `check` (and `todo`), `task`, `file` | `delete`, `ignore` (one item) |
 | Compare notes (`labels import`) | ticked line | unticked line, once the note says `reviewed: true` |
 | `POST /v1/emergence/labels` | `verdict: missed` or `accept` | `verdict: reject` |
 
@@ -307,11 +307,14 @@ Use any of the surfaces. They call the same actions.
 
 | Action | Effect |
 |--------|--------|
-| `todo <id>` | Writes a TaskNotes TODO and clears the item |
+| `check <id> [YYYY-MM-DD\|today\|tomorrow]` | "Make sure this happens": status `planned`, `payload.check_day` (default the next working day). It leaves the inbox and shows on that day's Day checklist, carried over onto today until resolved |
+| `done <id>` | Ticks a check (status `done`, `payload.done_at`) |
+| `todo <id>` | Old name for `check`. It no longer writes a TaskNotes note; a non-date argument (the old project) is ignored |
 | `file <id>` | Appends the item to `Pawn/Threads/{slug}.md` |
-| `task <id>` | Records an open loop on that thread and opens an ask job |
+| `task <id>` | Records an open loop on that thread and marks the item `task`. The portal's Task button opens the guided Task chat instead (see [PORTAL.md](PORTAL.md#inbox)), which creates a tracked commitment or decision |
 | `delete <id>` | Dismisses, suppresses the fingerprint, and deletes the vault note |
 | `ignore <id>` | Dismisses and suppresses the fingerprint (note left in place) |
+| `mute <id>` / `unmute <id>` | "Not important": status `muted`, out of the inbox. Reversible, no fingerprint suppression, label verdict `background` (not trained on) |
 | `later <id> [YYYY-MM-DD]` | Snoozes (Matrix/chat only; not shown in Obsidian) |
 | `approve <id>` / `reject <id>` | A schedule proposal, people update, or research follow-up |
 
@@ -319,7 +322,7 @@ Use any of the surfaces. They call the same actions.
 
 **Obsidian.** The plugin Inbox tab (and **Show inbox**) lists open meeting items from `GET /v1/items`. Toggle **Date** (default) or **Session** grouping: Session mode nests day → originating session → items (`source_ref`). A dismissible “Filtered: …” chip appears when opened from a session card. Each row shows the claim plus a short `context` subtitle (or quote fallback); session-origin rows can open the transcript. **Review** mode highlights one row and supports keyboard triage (`j`/`k`, `d` Done, `x` Delete, `t` TODO, `f` File, `e` expand, Enter open note) with optimistic remove and no jump-to-top. **Select** mode plus **Select all**, then **Delete**, clears noise in bulk. Row actions: **Done**, **Add TODO**, **File to thread** (when threaded), **Delete**; **Ask Pawn** lives under expand. A missing item note shows as an orphan. Expand a row for full context, quote, and source. The same primary actions appear on an open item note. Triage rewrites preserve `source_kind` / `source_ref` frontmatter. The **Ideas** chip lists idea notes (`status: inbox`) with Keep / Goal / Task / Drop. The status bar counts open items (and ideas) and opens the Inbox.
 
-**The item note.** Set `action:` to `todo`, `file`, `task`, `delete`, or `ignore` and let it sync. The vault watcher applies it on its next poll (default 15 seconds). A note already filed, tasked, or dismissed is left alone.
+**The item note.** Set `action:` to `check`, `todo`, `file`, `task`, `mute`, `delete`, or `ignore` and let it sync. The vault watcher applies it on its next poll (default 15 seconds). A note already filed, tasked, planned, done, muted or dismissed is left alone.
 
 **Matrix.** In a DM, send the command as the whole message. In a room, put it after `command_prefix` (default `!pawn`):
 
@@ -337,7 +340,7 @@ Pawn replies with a one-line receipt and does not start a chat turn.
 curl -X POST "$PAWN_URL/v1/items/a1b2c3d4/action" \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"action":"todo"}'
+  -d '{"action":"check","arg":"2026-12-02"}'
 
 curl -X POST "$PAWN_URL/v1/items/delete" \
   -H "Authorization: Bearer $TOKEN" \
@@ -346,6 +349,76 @@ curl -X POST "$PAWN_URL/v1/items/delete" \
 ```
 
 `GET /v1/items` lists open items (`new,notified,snoozed`) with `total`, filters (`kind`, `q`, `statuses`), and pagination (`limit`, `offset`).
+
+### Checks
+
+A check is the answer to "make sure this happens". **Check** on an item (Inbox,
+brainmap, chat `check <id>`) sets status `planned` with a `check_day`. The item
+leaves the Inbox but stays on boards (`ACTIVE_STATUSES` = open + planned). The
+Day tab lists it on that day; if it is still open when the day passes, it is
+carried over onto today until it is ticked (`done`), moved (`check <id> <day>`)
+or dropped (`mute`). A source mute never touches checks.
+
+Free-form checks are items too: `POST /v1/planner/checks` (`{"text", "date"}`)
+creates one with `source_kind: manual`, `kind: check` and no vault note.
+`GET /v1/planner/day` returns `checks` (carried first, then the day's own, then
+done). The planning chat (`day_plan` skill) reads them through `planner_day`
+(`## Checks`) and resolves them with the `check_update` CliTool
+(`--id X --action done|move|drop|reopen [--date]`, or `--add TEXT`), only after
+the user confirms. The morning note gets a `## Checks` section and the
+notification counts open and carried-over checks.
+
+### Tasks
+
+A task is for an item that is too big for a check: you want Pawn to keep
+track of it and remember the context. The portal's **Task** opens a short
+guided chat about the item. Pawn proposes the outcome, owner and deadline from
+what was said and asks you to confirm. Then `task_commit` writes:
+
+- an emergence subject (`commitment`, or `decision` for a decision item) with
+  `origin: user`, the agreed fields (`owner`, `due`, `done_when`, `outcome`,
+  `item_id`), a `task_agreed` subject event, and `origin` links to the item's
+  observations. The `commitments` and `assumptions` night jobs then follow it,
+  and it shows on boards;
+- milestone checks on the days you chose (`payload.subject_id` points back);
+- the item as `task` with `payload.subject_id`, plus an "Open loops" line on
+  its thread note.
+
+The night job `task_proposals` suggests items worth a task (recurring, or on an
+active goal thread) as **Task?** items in the Inbox. Approve or reject them
+(`approve <id>` / `reject <id>` in chat too). An approval from chat only
+records it; the guided chat runs in the portal.
+
+### Mute versus delete
+
+Delete and Ignore say "this extraction is wrong": they suppress the
+fingerprint and record a `reject` label that trains the ranker. Mute says
+"this does not matter". It is reversible and does neither.
+
+**Muting a source** (`POST /v1/sources/mute`, body
+`{"source_kind": "session", "source_ref": "<id>", "reason": "…"}`; the portal's
+**Mute session**) takes a whole conversation out of the attention layers:
+
+- its open items become `muted` (notes rewritten, not deleted);
+- its `live` emergence observations become `muted`, so boards, the brainmap,
+  routing and the night jobs no longer see them;
+- subjects left with no live evidence become `muted`. Subjects with evidence
+  from other sources stay. Goal and user subjects are never muted;
+- re-extraction of a muted source is skipped (`process_source` returns
+  `muted: true`).
+
+The transcript, vault transcript note, People notes, knowledge search and
+chat memory are untouched. No item labels are recorded. `POST
+/v1/sources/unmute` restores exactly what the mute changed (kept in
+`coworker_source_mutes.state`), and `GET /v1/sources/muted` lists muted
+sources. A lens board brings muted material back with `include_muted` (portal: **Muted
+shown**), and the agent with `board_read --include-muted`. The Sessions tab shows
+a **muted** badge and Mute / Unmute in the session menu.
+
+`POST /v1/items/bulk` (`{"ids": [...], "action": "mute"}`) applies `file`,
+`later`, `ignore`, `mute`, `unmute`, `check` or `done` to many items. Bulk
+labels are never used by the accept/reject ranker. Mute labels (bulk too) are
+embedded and train the separate importance model (night job `importance`).
 
 ## Capture an idea
 

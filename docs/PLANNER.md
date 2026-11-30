@@ -81,7 +81,8 @@ The portal Day tab (`#/day`, tool tab `day:main`) is the current surface. The Ob
 
 - **Day / week.** One time grid, 24 hours, overlap layout, a now line on today, and an all-day row. Week columns are Monday–Sunday. Click a column header to open that day.
 - **Editor.** Replaces the agenda while an event is open. Title, date, start and end, attendees, organizer, location, meeting URL, focus and prep minutes, the linked session, prep markdown, and notes. Changes save through `PATCH /v1/planner/events/{id}`, which keeps `## Prep` and snippet blocks.
-- **Agenda.** The day's plan (`## Plan` of `Pawn/Daily/{date}.md`), untimed events, open TODOs, and sessions that are not linked yet.
+- **Agenda.** The day's plan (`## Plan` of `Pawn/Daily/{date}.md`), untimed events, the **Checks** list, open items created that day, and sessions that are not linked yet.
+- **Checks.** Items checked for that day (Inbox **Check**), plus on today the unresolved checks from earlier days ("from 27 Nov"). Tick to mark done, untick to reopen; the menu moves a check to the next working day, next Monday or a picked date, makes it a task (the guided Task chat), or drops it (mute). "+ Add a check…" writes a free-form one (`POST /v1/planner/checks`). See [COWORKER.md](COWORKER.md#checks).
 - **Plan my day.** Opens or reuses a side chat whose origin is that date.
 - **Notes.** A file with `pawn: event` shows **Open in Day**, which focuses that event. The home screen's Today card lists the next three events that have not ended.
 

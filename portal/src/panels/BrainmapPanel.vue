@@ -21,6 +21,16 @@ const store = useBrainmapStore(props.board);
 
 const focus = computed(() => (brainmapRoute.board === props.board ? brainmapRoute.focus : ""));
 const custom = computed(() => props.board !== "items");
+const boardRow = computed(() => boards.byName.get(props.board) ?? null);
+const showMuted = computed(() => Boolean(boardRow.value?.spec?.include_muted));
+
+/** Lens boards leave muted sessions out; this brings them back on purpose. */
+async function toggleMuted(): Promise<void> {
+  const b = boardRow.value;
+  if (!b) return;
+  const updated = await boards.patch(b.name, { spec: { ...(b.spec ?? {}), include_muted: !showMuted.value } });
+  if (updated) await store.load();
+}
 
 function setTitle(title: string): void {
   tabs.setStatus(props.tabId, { title });
@@ -95,6 +105,21 @@ const selectedTitles = computed(() =>
     <div class="board-area">
       <BrainBoard :board="board" :focus="focus" :active="active" @title="setTitle" />
       <q-btn
+        v-if="boardRow?.kind === 'lens'"
+        class="muted-toggle"
+        :class="{ on: showMuted }"
+        dense
+        unelevated
+        no-caps
+        :icon="showMuted ? 'volume_up' : 'volume_off'"
+        :label="showMuted ? 'Muted shown' : 'Muted hidden'"
+        @click="toggleMuted"
+      >
+        <q-tooltip>
+          {{ showMuted ? "Hide muted sessions, items and subjects again" : "Bring muted sessions, items and subjects onto this lens" }}
+        </q-tooltip>
+      </q-btn>
+      <q-btn
         v-if="custom"
         class="chat-toggle"
         dense
@@ -145,6 +170,19 @@ const selectedTitles = computed(() =>
   color: #5ce1ff;
   background: rgba(5, 8, 12, 0.9);
   border: 1px solid rgba(92, 225, 255, 0.4);
+}
+.muted-toggle {
+  position: absolute;
+  right: 12px;
+  bottom: 52px;
+  z-index: 6;
+  color: rgba(220, 230, 240, 0.7);
+  background: rgba(5, 8, 12, 0.9);
+  border: 1px solid rgba(220, 230, 240, 0.25);
+}
+.muted-toggle.on {
+  color: #ffcf5c;
+  border-color: rgba(255, 207, 92, 0.5);
 }
 .resizer {
   width: 5px;

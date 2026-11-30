@@ -12,13 +12,18 @@ from typing import Any, Optional
 
 
 def board_read_impl(
-    cfg: Any, *, board: str, node: str = "", selection: Optional[list[str]] = None
+    cfg: Any,
+    *,
+    board: str,
+    node: str = "",
+    selection: Optional[list[str]] = None,
+    include_muted: bool = False,
 ) -> str:
     from pawn_server.core import boards  # noqa: PLC0415
 
     if node:
         return boards.card_detail(cfg, board, node)
-    return boards.snapshot(cfg, board, selection or [])
+    return boards.snapshot(cfg, board, selection or [], include_muted=include_muted or None)
 
 
 _EVIDENCE = ("item", "obs")

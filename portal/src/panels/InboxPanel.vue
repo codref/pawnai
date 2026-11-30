@@ -15,8 +15,11 @@ import {
   ITEM_KINDS,
   groupByDay,
   groupBySource,
+  isMuted,
   kindTone,
   kindLabel,
+  nextWorkingDay,
+  splitTop,
   verbsFor,
   type Group,
   type ItemsScope,
@@ -39,6 +42,7 @@ const SECTIONS: { id: InboxSection; label: string; icon: string }[] = [
 const SCOPES: { id: ItemsScope; label: string }[] = [
   { id: "open", label: "Open" },
   { id: "closed", label: "Closed" },
+  { id: "muted", label: "Muted" },
   { id: "all", label: "All" },
 ];
 
@@ -65,6 +69,184 @@ watch(
 const groups = computed<Group<InboxItem>[]>(() =>
   inbox.groupBy === "session" ? groupBySource(inbox.items) : groupByDay(inbox.items, (i) => i.created_at),
 );
+interface ViewGroup extends Group<InboxItem> {
+  sourceKind: string;
+  sourceRef: string;
+  /** Shown first; the rest fold into Background while triaging open items. */
+  top: InboxItem[];
+  background: InboxItem[];
+  sourceMuted: boolean;
+}
+
+const folding = computed(() => inbox.groupBy === "session" && inbox.scope === "open");
+const expanded = ref<Set<string>>(new Set());
+
+const viewGroups = computed<ViewGroup[]>(() =>
+  groups.value.map((g) => {
+    const first = g.rows[0];
+    const split = folding.value ? splitTop(g.rows) : { top: g.rows, background: [] as InboxItem[] };
+    return {
+      ...g,
+      sourceKind: first?.source_kind ?? "",
+      sourceRef: first?.source_ref ?? "",
+      ...split,
+      sourceMuted: inbox.mutedSources.some(
+        (m) => m.source_kind === first?.source_kind && m.source_ref === first?.source_ref,
+      ),
+    };
+  }),
+);
+
+function shownRows(g: ViewGroup): InboxItem[] {
+  return expanded.value.has(g.key) ? [...g.top, ...g.background] : g.top;
+}
+
+function toggleBackground(g: ViewGroup): void {
+  const next = new Set(expanded.value);
+  if (next.has(g.key)) next.delete(g.key);
+  else next.add(g.key);
+  expanded.value = next;
+}
+
+/** Cards on screen, in order: what j/k walk through. */
+const visible = computed(() => viewGroups.value.flatMap(shownRows));
+
+async function muteBackground(g: ViewGroup): Promise<void> {
+  await inbox.bulk(
+    g.background.map((i) => i.id),
+    "mute",
+  );
+}
+
+async function muteSourceOf(g: ViewGroup): Promise<void> {
+  if (g.sourceRef) await inbox.muteSource(g.sourceKind, g.sourceRef, g.label);
+}
+
+async function deleteGroup(g: ViewGroup): Promise<void> {
+  const ok = await confirmAction(
+    "Delete all from this source",
+    `Delete the ${g.rows.length} loaded item(s) from “${g.label}”? Their fingerprints are suppressed and they count as wrong extractions. Mute session keeps them quietly instead.`,
+    "Delete all",
+  );
+  if (ok) await inbox.deleteMany(g.rows.map((i) => i.id));
+}
+
+async function bulkSelected(action: "file" | "mute" | "unmute" | "check"): Promise<void> {
+  const ids = selectedIds.value;
+  if (!ids.length) return;
+  selected.value = new Set();
+  await inbox.bulk(ids, action, action === "check" ? nextWorkingDay() : undefined);
+}
+
+// ── keyboard ─────────────────────────────────────────────────────────────
+
+const root = ref<HTMLElement | null>(null);
+const cursor = ref("");
+
+function focusCard(id: string): void {
+  cursor.value = id;
+  itemRoot(id)?.scrollIntoView({ block: "nearest" });
+}
+
+/** Move the cursor off an item that is about to leave the list. */
+function stepPast(rows: InboxItem[], idx: number): void {
+  const next = rows[idx + 1] ?? rows[idx - 1];
+  cursor.value = next ? next.id : "";
+}
+
+function onKey(e: KeyboardEvent): void {
+  if (inbox.section !== "items" || e.ctrlKey || e.metaKey || e.altKey) return;
+  const el = e.target as HTMLElement | null;
+  if (el?.closest("input, textarea, select, [contenteditable='true']")) return;
+  const rows = visible.value;
+  let idx = rows.findIndex((r) => r.id === cursor.value);
+  const item = idx >= 0 ? rows[idx] : null;
+  const move = (d: number) => {
+    if (!rows.length) return;
+    idx = idx < 0 ? (d > 0 ? 0 : rows.length - 1) : Math.max(0, Math.min(rows.length - 1, idx + d));
+    focusCard(rows[idx].id);
+  };
+  switch (e.key) {
+    case "j":
+    case "ArrowDown":
+      move(1);
+      break;
+    case "k":
+    case "ArrowUp":
+      move(-1);
+      break;
+    case "c":
+      if (!item || !verbsFor(item).some((v) => v.action === "check")) return;
+      stepPast(rows, idx);
+      void run(item, "check");
+      break;
+    case "e":
+      if (!item || !verbsFor(item).some((v) => v.action === "file")) return;
+      stepPast(rows, idx);
+      void run(item, "file");
+      break;
+    case "m":
+      if (!item) return;
+      if (!isMuted(item)) stepPast(rows, idx);
+      void run(item, isMuted(item) ? "unmute" : "mute");
+      break;
+    case "M": {
+      if (!item?.source_ref) return;
+      const g = viewGroups.value.find((v) => v.rows.includes(item));
+      const after = rows.find((r, i) => i > idx && r.source_ref !== item.source_ref);
+      cursor.value = after?.id ?? "";
+      if (g) void muteSourceOf(g);
+      break;
+    }
+    case "t":
+      if (!item || !verbsFor(item).some((v) => v.action === "task")) return;
+      void run(item, "task");
+      break;
+    case "#":
+    case "Delete":
+      if (!item) return;
+      void run(item, "delete");
+      break;
+    case "x":
+    case " ":
+      if (!item) return;
+      toggle(item.id, !selected.value.has(item.id));
+      break;
+    case "b": {
+      const g = item ? viewGroups.value.find((v) => v.rows.includes(item)) : null;
+      if (!g || !g.background.length) return;
+      toggleBackground(g);
+      break;
+    }
+    case "o":
+      if (item?.source_kind !== "session" || !item.source_ref) return;
+      openSession(item.source_ref, {}, "items");
+      break;
+    case "z":
+      if (!inbox.undoLast()) return;
+      break;
+    default:
+      return;
+  }
+  e.preventDefault();
+}
+
+const SHORTCUTS = [
+  ["j / k", "next / previous"],
+  ["c", "check on the next working day"],
+  ["e", "keep"],
+  ["m", "mute (again: unmute)"],
+  ["M", "mute the whole session"],
+  ["t", "task (guided chat)"],
+  ["#", "delete"],
+  ["x", "select"],
+  ["b", "show / hide background"],
+  ["o", "open session"],
+  ["z", "undo"],
+];
+
+onMounted(() => root.value?.focus({ preventScroll: true }));
+
 const itemIds = computed(() => inbox.items.map((i) => i.id));
 const selectedIds = computed(() => itemIds.value.filter((id) => selected.value.has(id)));
 const allSelected = computed(() => inbox.items.length > 0 && selectedIds.value.length === inbox.items.length);
@@ -103,15 +285,7 @@ async function run(item: InboxItem, action: ItemAction, arg?: string): Promise<v
     const ok = await confirmAction("Delete item", `Delete “${excerpt(item.text, 80)}”? Its fingerprint is suppressed.`);
     if (!ok) return;
   }
-  if (action === "todo" && arg === undefined) {
-    const project = await promptText("Add TODO", "", {
-      message: "Optional project for the TODO note. Leave empty for none.",
-      label: "Project",
-      allowEmpty: true,
-    });
-    if (project === null) return;
-    arg = project || undefined;
-  }
+  if (action === "check" && arg === undefined) arg = nextWorkingDay();
   await inbox.act(item, action, arg);
 }
 
@@ -249,7 +423,7 @@ const sectionCount = (s: InboxSection) =>
 </script>
 
 <template>
-  <div class="column no-wrap full-height inbox">
+  <div ref="root" class="column no-wrap full-height inbox" tabindex="-1" @keydown="onKey">
     <div class="row items-center no-wrap q-px-md q-py-sm border-b q-gutter-x-xs">
       <SegmentedControl
         :model-value="inbox.section"
@@ -258,6 +432,13 @@ const sectionCount = (s: InboxSection) =>
         @update:model-value="inbox.setSection"
       />
       <q-space />
+      <q-btn v-if="inbox.section === 'items'" flat dense round icon="keyboard" aria-label="Keyboard shortcuts">
+        <q-tooltip anchor="bottom right" self="top right">
+          <div v-for="[k, what] in SHORTCUTS" :key="k" class="row no-wrap q-gutter-x-sm">
+            <kbd class="kbd">{{ k }}</kbd><span>{{ what }}</span>
+          </div>
+        </q-tooltip>
+      </q-btn>
       <q-btn
         flat
         dense
@@ -347,18 +528,62 @@ const sectionCount = (s: InboxSection) =>
           <span class="q-ml-xs">
             {{ selectedIds.length ? `${selectedIds.length} selected` : `${inbox.items.length} of ${inbox.itemsTotal}` }}
           </span>
-          <q-btn
-            v-if="selectedIds.length"
-            flat
-            dense
-            no-caps
-            size="sm"
-            color="negative"
-            icon="delete"
-            label="Delete selected"
-            class="q-ml-sm"
-            @click="deleteSelected"
-          />
+          <template v-if="selectedIds.length">
+            <q-btn
+              v-if="inbox.scope !== 'muted'"
+              flat
+              dense
+              no-caps
+              size="sm"
+              icon="event_available"
+              label="Check"
+              class="q-ml-sm"
+              @click="bulkSelected('check')"
+            >
+              <q-tooltip>On the Day checklist of {{ nextWorkingDay() }}</q-tooltip>
+            </q-btn>
+            <q-btn
+              v-if="inbox.scope !== 'muted'"
+              flat
+              dense
+              no-caps
+              size="sm"
+              icon="inventory_2"
+              label="Keep"
+              @click="bulkSelected('file')"
+            />
+            <q-btn
+              v-if="inbox.scope !== 'muted'"
+              flat
+              dense
+              no-caps
+              size="sm"
+              icon="volume_off"
+              label="Mute"
+              @click="bulkSelected('mute')"
+            />
+            <q-btn
+              v-else
+              flat
+              dense
+              no-caps
+              size="sm"
+              icon="volume_up"
+              label="Unmute"
+              class="q-ml-sm"
+              @click="bulkSelected('unmute')"
+            />
+            <q-btn
+              flat
+              dense
+              no-caps
+              size="sm"
+              color="negative"
+              icon="delete"
+              label="Delete"
+              @click="deleteSelected"
+            />
+          </template>
           <q-space />
           <q-btn
             v-if="inbox.scope === 'open' && inbox.itemsTotal"
@@ -386,20 +611,102 @@ const sectionCount = (s: InboxSection) =>
             <q-icon name="inbox" size="40px" />
             <div class="q-mt-sm">Nothing here. Items appear after diarized sessions when the coworker is on.</div>
           </div>
-          <template v-for="g in groups" :key="g.key">
-            <div class="group-label text-caption text-muted q-mt-sm q-mb-xs">{{ g.label }} · {{ g.rows.length }}</div>
+          <template v-for="g in viewGroups" :key="g.key">
+            <div class="group-head row items-center no-wrap q-mt-sm q-mb-xs">
+              <div class="group-label text-caption text-muted ellipsis col" :title="g.sourceRef || g.label">
+                {{ g.label }} · {{ g.rows.length }}
+              </div>
+              <template v-if="inbox.groupBy === 'session' && g.sourceRef">
+                <q-btn
+                  v-if="g.background.length"
+                  flat
+                  dense
+                  no-caps
+                  size="sm"
+                  icon="filter_list"
+                  :label="`Keep top ${g.top.length}`"
+                  @click="muteBackground(g)"
+                >
+                  <q-tooltip>Mute the {{ g.background.length }} background item(s); the top ones stay open</q-tooltip>
+                </q-btn>
+                <q-btn
+                  v-if="g.sourceMuted"
+                  flat
+                  dense
+                  no-caps
+                  size="sm"
+                  icon="volume_up"
+                  label="Unmute session"
+                  @click="inbox.unmuteSource(g.sourceKind, g.sourceRef, g.label)"
+                />
+                <q-btn
+                  v-else-if="inbox.scope !== 'muted'"
+                  flat
+                  dense
+                  no-caps
+                  size="sm"
+                  icon="volume_off"
+                  label="Mute session"
+                  @click="muteSourceOf(g)"
+                >
+                  <q-tooltip>
+                    Not important: its items, observations and orphaned subjects leave the inbox and boards. Undo or
+                    unmute any time.
+                  </q-tooltip>
+                </q-btn>
+                <q-btn flat dense round size="sm" icon="more_vert" aria-label="More for this source">
+                  <q-menu anchor="bottom right" self="top right">
+                    <q-list dense style="min-width: 200px">
+                      <q-item
+                        v-if="g.sourceKind === 'session'"
+                        v-close-popup
+                        clickable
+                        @click="openSession(g.sourceRef, {}, 'items')"
+                      >
+                        <q-item-section avatar><q-icon name="graphic_eq" size="18px" /></q-item-section>
+                        <q-item-section>Open session</q-item-section>
+                      </q-item>
+                      <q-item v-close-popup clickable @click="inbox.setQuery({ sourceRef: g.sourceRef, scope: 'all' })">
+                        <q-item-section avatar><q-icon name="filter_alt" size="18px" /></q-item-section>
+                        <q-item-section>Every item from this source</q-item-section>
+                      </q-item>
+                      <q-separator />
+                      <q-item v-close-popup clickable class="text-negative" @click="deleteGroup(g)">
+                        <q-item-section avatar><q-icon name="delete_sweep" size="18px" /></q-item-section>
+                        <q-item-section>Delete all from this source</q-item-section>
+                      </q-item>
+                    </q-list>
+                  </q-menu>
+                </q-btn>
+              </template>
+            </div>
             <ItemCard
-              v-for="item in g.rows"
+              v-for="item in shownRows(g)"
               :key="item.id"
               :item="item"
               :selected="selected.has(item.id)"
+              :focused="cursor === item.id"
               :busy="inbox.busy.has(item.id)"
               :source-link="inbox.groupBy !== 'session' && Boolean(item.source_ref)"
               :target="itemTarget(item)"
+              @click="cursor = item.id"
               @toggle="(on) => toggle(item.id, on)"
               @action="(action, arg) => run(item, action, arg)"
               @filter-source="inbox.setQuery({ sourceRef: item.source_ref, scope: 'all' })"
             />
+            <div v-if="g.background.length" class="background-row row items-center q-mb-sm text-caption text-muted">
+              <q-btn
+                flat
+                dense
+                no-caps
+                size="sm"
+                :icon="expanded.has(g.key) ? 'expand_less' : 'expand_more'"
+                :label="expanded.has(g.key) ? 'Hide background' : `Background (${g.background.length})`"
+                @click="toggleBackground(g)"
+              />
+              <q-space />
+              <q-btn flat dense no-caps size="sm" icon="volume_off" label="Mute background" @click="muteBackground(g)" />
+            </div>
           </template>
           <div v-if="inbox.items.length < inbox.itemsTotal" class="text-center q-my-md">
             <q-btn flat no-caps label="Load more" :loading="inbox.loadingItems" @click="inbox.loadItems(true)" />
@@ -592,6 +899,21 @@ const sectionCount = (s: InboxSection) =>
 .group-label {
   text-transform: uppercase;
   letter-spacing: 0.04em;
+}
+.group-head {
+  min-height: 28px;
+}
+.background-row {
+  border-top: 1px dashed var(--pawn-border);
+  padding-top: 2px;
+}
+.inbox:focus {
+  outline: none;
+}
+.kbd {
+  font-family: var(--pawn-mono, monospace);
+  min-width: 42px;
+  display: inline-block;
 }
 .actions :deep(.q-btn) {
   opacity: 0.85;

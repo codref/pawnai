@@ -31,6 +31,8 @@ JOBS = (
     "retros",
     "provocations",
     "prompt_search",
+    "task_proposals",
+    "importance",
 )
 
 
@@ -72,6 +74,14 @@ async def _job(name: str, cfg: Any, store: Any, budget: Budget, today: date) -> 
         return await reflect.retros_due(cfg, store, today=today, budget=budget)
     if name == "provocations":
         return len(provocations.list_recent(cfg, days=1))
+    if name == "task_proposals":
+        from pawn_agent.core.coworker.task_proposals import propose_tasks  # noqa: PLC0415
+
+        return len(propose_tasks(cfg))
+    if name == "importance":
+        from pawn_agent.core.emergence import importance  # noqa: PLC0415
+
+        return importance.train(cfg).get("status")
     if name == "prompt_search":
         results = {}
         for type_name in ("decision", "commitment", "block"):
@@ -119,7 +129,14 @@ async def run_night(
         logger.debug("night run not recorded: %s", exc)
     started = time.monotonic()
     for name in chosen:
-        if budget.exhausted and name not in {"sync", "commitments", "people", "provocations"}:
+        if budget.exhausted and name not in {
+            "sync",
+            "commitments",
+            "people",
+            "provocations",
+            "task_proposals",
+            "importance",
+        }:
             results[name] = "skipped: budget"
             continue
         t0 = time.monotonic()

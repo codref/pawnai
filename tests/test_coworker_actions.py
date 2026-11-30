@@ -99,6 +99,12 @@ def test_parse_coworker_command():
     )
     assert parse_coworker_command("todo abcd1234") == ("todo", "abcd1234", None)
     assert parse_coworker_command("todo abcd1234 Hiring") == ("todo", "abcd1234", "Hiring")
+    assert parse_coworker_command("check abcd1234 2026-12-10") == (
+        "check",
+        "abcd1234",
+        "2026-12-10",
+    )
+    assert parse_coworker_command("done abcd1234") == ("done", "abcd1234", None)
     assert parse_coworker_command("delete abcd1234") == ("delete", "abcd1234", None)
     assert parse_coworker_command("hello") is None
 

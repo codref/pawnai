@@ -126,6 +126,14 @@ async def _embed_and_rank(
     vectors = await asyncio.to_thread(labels.embed_many, cfg, texts)
     for obs, vector in zip(live, vectors):
         obs["embedding"] = vector
+    try:
+        from pawn_agent.core.emergence import importance  # noqa: PLC0415
+
+        imp_model = await asyncio.to_thread(importance.load, cfg)
+        for obs in live:
+            obs["importance_score"] = importance.score(imp_model, obs)
+    except Exception as exc:
+        logger.debug("importance score skipped: %s", exc)
     if not settings["ranker"]:
         return None
     from pawn_agent.core.emergence import ranker  # noqa: PLC0415
@@ -448,6 +456,7 @@ def project_items(observations: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "observation_id": obs.get("id"),
                 "observation_type": obs.get("type"),
                 "rank_score": obs.get("rank_score"),
+                "importance_score": obs.get("importance_score"),
             }
         )
     return merge_statements(items)

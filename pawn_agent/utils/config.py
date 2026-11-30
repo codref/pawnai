@@ -618,6 +618,8 @@ class EmergenceConfig(BaseModel):
             "council",
             "retros",
             "provocations",
+            "task_proposals",
+            "importance",
         ]
     )
     # Morning brief.

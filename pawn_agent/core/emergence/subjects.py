@@ -333,14 +333,15 @@ def recent_observations(
     types: Optional[Iterable[str]] = None,
     with_embedding: bool = True,
     limit: int = 2000,
+    statuses: tuple[str, ...] = ("live",),
 ) -> list[dict[str, Any]]:
-    """Live observations from the last ``days`` (optionally with no link)."""
+    """Live (or *statuses*) observations from the last ``days`` (optionally with no link)."""
     since = now() - timedelta(days=days)
     with _get_session(dsn) as db:
         stmt = (
             select(EmObservation, EmSource)
             .join(EmSource, EmSource.id == EmObservation.source_id, isouter=True)
-            .where(EmObservation.status == "live", EmObservation.created_at >= since)
+            .where(EmObservation.status.in_(statuses), EmObservation.created_at >= since)
         )
         if types:
             stmt = stmt.where(EmObservation.type.in_(list(types)))

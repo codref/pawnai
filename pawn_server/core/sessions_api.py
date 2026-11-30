@@ -264,6 +264,23 @@ def _parse_tags(raw: Any) -> list[str]:
     return []
 
 
+def _muted_sessions(db_dsn: str) -> set[str]:
+    """Session ids the user muted (best effort: empty before migration 0036)."""
+    try:
+        from pawn_agent.utils.db import CoworkerSourceMute  # noqa: PLC0415
+
+        with OrmSession(get_engine(db_dsn)) as db:
+            return set(
+                db.scalars(
+                    select(CoworkerSourceMute.source_ref).where(
+                        CoworkerSourceMute.source_kind == "session"
+                    )
+                ).all()
+            )
+    except Exception:  # noqa: BLE001
+        return set()
+
+
 def _load_analyses(db_dsn: str, session_ids: list[str]) -> dict[str, SessionAnalysis]:
     if not session_ids:
         return {}
@@ -353,6 +370,7 @@ def list_sessions_page(
     maps = _session_maps(cfg.db_dsn, session_ids)
     trained_flags = _speakers_trained_flags(cfg.db_dsn, session_ids)
     analyses = _load_analyses(cfg.db_dsn, session_ids)
+    muted = _muted_sessions(cfg.db_dsn)
 
     enriched: list[dict[str, Any]] = []
     speaker_counts: dict[str, int] = {}
@@ -376,6 +394,7 @@ def list_sessions_page(
         row = {
             "session_id": cand.session_id,
             "title": title,
+            "muted": cand.session_id in muted,
             "updated_at": (
                 cand.updated_at.isoformat()
                 if getattr(cand, "updated_at", None) is not None
@@ -654,6 +673,7 @@ def get_session(cfg: Any, session_id: str) -> dict[str, Any]:
     return {
         "session_id": sid,
         "title": title,
+        "muted": sid in _muted_sessions(cfg.db_dsn),
         "updated_at": updated_at,
         "created_at": created_at,
         "segments": segments,

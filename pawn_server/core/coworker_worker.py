@@ -84,6 +84,20 @@ async def run_briefing(cfg: Any, *, store: Any = None) -> None:
             from pawn_agent.core.emergence.provocations import render_section  # noqa: PLC0415
 
             lines.extend(render_section(provoking))
+        checks = _checks_for(cfg, day)
+        open_checks = [c for c in checks if c.get("status") == "planned"]
+        carried = [c for c in open_checks if c.get("carried")]
+        lines += ["## Checks"]
+        if not open_checks:
+            lines.append("_Nothing to check today._")
+        for check in open_checks:
+            note = (
+                f" _(carried from {check['payload'].get('check_day')})_"
+                if check.get("carried")
+                else ""
+            )
+            lines.append(f"- [ ] {check.get('text')}{note}")
+        lines.append("")
         lines += [f"Unsnoozed: {woken}", "", "## Open loops"]
         if not loops and not stale:
             lines.append("")
@@ -99,6 +113,8 @@ async def run_briefing(cfg: Any, *, store: Any = None) -> None:
             kind="coworker_briefing",
             text=(
                 f"Pawn morning note is ready ({len(loops)} open loops"
+                + (f", {len(open_checks)} checks" if open_checks else "")
+                + (f" ({len(carried)} carried over)" if carried else "")
                 + (f", {len(provoking)} provocations" if provoking else "")
                 + ")."
             ),
@@ -108,6 +124,17 @@ async def run_briefing(cfg: Any, *, store: Any = None) -> None:
     except Exception as exc:
         update_agent_run(cfg.db_dsn, run_id, "failed", error=str(exc))
         raise
+
+
+def _checks_for(cfg: Any, day: str) -> list[dict[str, Any]]:
+    """Today's checklist (never raises)."""
+    try:
+        from pawn_agent.core.coworker.checks import checks_for_day  # noqa: PLC0415
+
+        return checks_for_day(cfg.db_dsn, day, today=day)
+    except Exception as exc:
+        logger.warning("checks unavailable: %s", exc)
+        return []
 
 
 def _provocations_for(cfg: Any, day: str) -> list[dict[str, Any]]:
@@ -275,5 +302,8 @@ def _brief(result: Any) -> Any:
     if result is None or isinstance(result, (bool, int, float)):
         return result
     if isinstance(result, dict):
-        return {str(k): (v if isinstance(v, (bool, int, float)) else str(v)[:200]) for k, v in result.items()}
+        return {
+            str(k): (v if isinstance(v, (bool, int, float)) else str(v)[:200])
+            for k, v in result.items()
+        }
     return str(result)[:200]

@@ -17,7 +17,7 @@ import {
   type InboxItem,
 } from "./types";
 
-const OPEN_ITEM = ["new", "notified", "snoozed"];
+const OPEN_ITEM = ["new", "notified", "snoozed", "planned"];
 const LAYOUT_KEY = "pawn.mock.brainmap.layout";
 
 interface MockSubject extends EmergenceSubject {
@@ -303,7 +303,7 @@ export class MockBrainmap {
           due: item.due,
           note_key: item.note_key,
         },
-        actions: ["todo", "file", "task", "later", "ignore", "delete"],
+        actions: ["check", "file", "task", "later", "mute", "ignore", "delete"],
       });
       if (item.owner) {
         const pid = `person:${item.owner.toLowerCase()}`;

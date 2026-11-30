@@ -176,6 +176,16 @@ function onTranscriptScroll(): void {
 }
 
 /** Detail, transcript, items and analysis. Never touches the player. */
+async function toggleMute(): Promise<void> {
+  const d = detail.value;
+  if (!d) return;
+  const label = d.title || d.session_id;
+  const ok = d.muted
+    ? await inbox.unmuteSource("session", d.session_id, label)
+    : await inbox.muteSource("session", d.session_id, label);
+  if (ok) await reload();
+}
+
 async function reload(): Promise<void> {
   error.value = "";
   try {
@@ -481,6 +491,7 @@ onBeforeUnmount(() => {
         <div class="text-caption text-muted row items-center q-gutter-x-sm">
           <span>{{ when(detail?.created_at) }}</span>
           <span>{{ formatTalk(detail?.duration_seconds ?? duration) }}</span>
+          <StatusBadge v-if="detail?.muted" kind="neutral" icon="volume_off" label="muted" />
           <StatusBadge v-if="detail?.processing" kind="info" busy label="processing" />
           <StatusBadge v-else-if="detail?.needs_speakers" kind="warn" label="needs training" />
           <StatusBadge v-else-if="detail?.speakers_trained" kind="ok" label="trained" />
@@ -525,6 +536,13 @@ onBeforeUnmount(() => {
             </q-item>
             <q-item v-close-popup clickable @click="copyLink">
               <q-item-section>Copy link</q-item-section>
+            </q-item>
+            <q-separator />
+            <q-item v-close-popup clickable @click="toggleMute">
+              <q-item-section>{{ detail?.muted ? "Unmute session" : "Mute session" }}</q-item-section>
+              <q-tooltip v-if="!detail?.muted" anchor="center left" self="center right">
+                Not important: its items, observations and orphaned subjects leave the Inbox and boards
+              </q-tooltip>
             </q-item>
           </q-list>
         </q-menu>

@@ -69,8 +69,9 @@ const direction = computed(() => {
 });
 
 const ITEM_VERBS: { verb: string; icon: string; label: string }[] = [
-  { verb: "todo", icon: "check_box", label: "Add TODO" },
-  { verb: "file", icon: "folder", label: "File" },
+  { verb: "check", icon: "event_available", label: "Check" },
+  { verb: "todo", icon: "event_available", label: "Check" },
+  { verb: "file", icon: "folder", label: "Keep" },
   { verb: "task", icon: "task_alt", label: "Task" },
 ];
 

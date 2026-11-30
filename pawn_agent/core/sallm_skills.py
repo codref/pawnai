@@ -383,6 +383,12 @@ DAY_PLAN = Skill(
         "visible). Then optionally refresh ## Plan. Do not only rewrite "
         "## Plan — that will not fill the Day grid. Re-call planner_day to "
         "confirm the timeline.\n"
+        "Checks: planner_day lists '## Checks' — things the user wants to "
+        "make sure happen (from Inbox Check, or added here). Go through the "
+        "open ones (carried-over first): ask what happened, then "
+        "check_update --id X --action done, move (--date), or drop. Add new "
+        "ones with check_update --add only when the user asks to keep an eye "
+        "on something. Never tick a check the user has not confirmed.\n"
         "Keep ## Plan sparse: priorities, meeting callouts, what to defer. "
         "Propose TaskNotes with tasknotes_propose only when the user asks; "
         "do not silently commit tasks.\n"
@@ -395,6 +401,7 @@ DAY_PLAN = Skill(
     ),
     tools=(
         "planner_day",
+        "check_update",
         "day_plan_update",
         "event_upsert",
         "note_read",
@@ -591,6 +598,42 @@ BOARD = Skill(
 )
 
 
+ITEM_TASK = Skill(
+    name="item_task",
+    description=(
+        "Turn a coworker item into a tracked task (a commitment or decision Pawn "
+        "keeps watching). Use whenever the message carries an Item section from "
+        "the portal's Task button."
+    ),
+    prompt=(
+        "Active skill: item_task.\n"
+        "The Item section is the item being turned into a task. Your job is a short "
+        "guided decision, not a lecture.\n"
+        "1) Read what is there (quote, context, linked subjects). If the source is a "
+        "session, session_transcript can confirm who said what; do not dump it.\n"
+        "2) Ask at most three short questions, all in one message: the outcome wanted, "
+        "who owns it, and by when / what 'done' looks like. Propose an answer for each "
+        "from the context so the user can just say yes or correct one.\n"
+        "3) When the user confirms (or answers), call task_commit once with --item, "
+        "--title (an imperative, <= 10 words), --outcome, --owner, --due, --done-when, "
+        "and --milestone YYYY-MM-DD:text for each check the user wants on a day "
+        "(planner_day helps pick days). Never commit before the user agrees.\n"
+        "4) Reply with one line: what is now tracked and which checks were added.\n"
+        "If the user says it is not worth a task, say so and suggest Keep or Mute "
+        "instead; do not commit."
+    ),
+    tools=(
+        "task_commit",
+        "session_transcript",
+        "note_search",
+        "knowledge_search",
+        "board_read",
+        "planner_day",
+        "people_show",
+    ),
+)
+
+
 def build_pawn_skills() -> SkillRegistry:
     """Return the pawn skill registry (converse is registered explicitly)."""
     return SkillRegistry(
@@ -608,5 +651,6 @@ def build_pawn_skills() -> SkillRegistry:
             VAULT_TASKS,
             PHONE,
             BOARD,
+            ITEM_TASK,
         ]
     )

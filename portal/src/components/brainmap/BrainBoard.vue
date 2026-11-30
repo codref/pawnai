@@ -594,7 +594,7 @@ async function submitLasso(): Promise<void> {
 }
 
 // ── card verbs ────────────────────────────────────────────────────────────
-const ITEM_VERBS = new Set(["todo", "file", "task", "later", "ignore", "delete", "approve", "reject"]);
+const ITEM_VERBS = new Set(["check", "todo", "file", "task", "later", "mute", "ignore", "delete", "approve", "reject"]);
 
 async function onVerb(node: BrainNode, verb: string): Promise<void> {
   if (node.meta.proposal_id && (verb === "accept" || verb === "dismiss")) {

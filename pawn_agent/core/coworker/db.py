@@ -150,6 +150,8 @@ def get_item(dsn: str, item_id: str) -> Optional[dict[str, Any]]:
 
 
 OPEN_STATUSES = ("new", "notified", "snoozed")
+# Still being worked on, so still on boards: open plus checks on a day plan.
+ACTIVE_STATUSES = OPEN_STATUSES + ("planned",)
 
 
 def _items_filters(
@@ -309,7 +311,7 @@ def unsnooze_due(dsn: str, now: Optional[datetime] = None) -> int:
 def list_open_items(dsn: str) -> list[dict[str, Any]]:
     return list_items(
         dsn,
-        statuses=["new", "notified", "snoozed", "task"],
+        statuses=[*ACTIVE_STATUSES, "task"],
         limit=500,
     )
 

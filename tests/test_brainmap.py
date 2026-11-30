@@ -132,7 +132,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         bm.itemdb, "get_item", lambda dsn, iid: next((i for i in items if i["id"] == iid), None)
     )
     monkeypatch.setattr(
-        bm, "_links_for", lambda dsn, ids: [lk for lk in links if lk["observation_id"] in set(ids)]
+        bm,
+        "_links_for",
+        lambda dsn, ids, statuses=("live",): [
+            lk for lk in links if lk["observation_id"] in set(ids)
+        ],
     )
     monkeypatch.setattr(
         bm,
@@ -190,7 +194,7 @@ def test_items_board_shape(world: SimpleNamespace) -> None:
     }
     assert edges["derived:item:it1->person:mira"]["cuttable"] is False
     item1 = next(n for n in g["nodes"] if n["id"] == "item:it1")
-    assert item1["meta"]["observation_id"] == "o1" and "todo" in item1["actions"]
+    assert item1["meta"]["observation_id"] == "o1" and "check" in item1["actions"]
     assert g["emergence_enabled"] is True
 
 

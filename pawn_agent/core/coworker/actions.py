@@ -17,23 +17,37 @@ from pawn_agent.core.coworker.notes import (
 )
 from pawn_agent.utils.config import AgentConfig
 from pawn_core.goals import slugify
-from pawn_core.vault import dump_frontmatter
 from pawn_core.vault_config import vault_store_from_config
 
 logger = logging.getLogger(__name__)
 
 _COMMAND_RE = re.compile(
-    r"^(file|task|later|ignore|approve|reject|todo|delete)\s+(\S+)(?:\s+(.+))?$",
+    r"^(file|task|later|ignore|mute|unmute|check|done|approve|reject|todo|delete)\s+(\S+)(?:\s+(.+))?$",
     re.IGNORECASE,
 )
 
-ACTIONS = frozenset({"file", "task", "later", "ignore", "approve", "reject", "todo", "delete"})
+ACTIONS = frozenset(
+    {
+        "file",
+        "task",
+        "later",
+        "ignore",
+        "mute",
+        "unmute",
+        "check",
+        "done",
+        "approve",
+        "reject",
+        "todo",
+        "delete",
+    }
+)
 
 _UNSAFE = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 
 
 def parse_coworker_command(text: str) -> Optional[tuple[str, str, Optional[str]]]:
-    """Parse ``file|task|later|ignore|approve|reject|todo|delete <id> [arg]``."""
+    """Parse ``<action> <id> [arg]`` for any action in ``ACTIONS``."""
     match = _COMMAND_RE.match((text or "").strip())
     if not match:
         return None
@@ -129,66 +143,6 @@ def _task_stem(title: str) -> str:
     return cleaned or "task"
 
 
-def _todo_folder(cfg: AgentConfig) -> str:
-    root = (cfg.vault.agent_root or "Pawn").strip().strip("/") or "Pawn"
-    external = (cfg.tasknotes.external_tasks_dir or "TaskNotes/Tasks").strip().strip("/")
-    if external.startswith(root + "/"):
-        return external
-    return f"{root}/{external}"
-
-
-def _write_todo_note(
-    store: Any,
-    cfg: AgentConfig,
-    item: dict[str, Any],
-    *,
-    project: str = "",
-) -> Optional[str]:
-    """Create a TaskNotes note for *item*. Returns the vault key.
-
-    When *project* is set, ensure a project stub and kanban board, and link the
-    task via ``project`` / ``projects``.
-    """
-    if store is None:
-        return None
-    title = " ".join((item.get("text") or "Follow up").split())
-    folder = _todo_folder(cfg)
-    stem = _task_stem(title)
-    path = f"{folder}/{stem}.md"
-    n = 2
-    while True:
-        try:
-            store.read(path)
-        except Exception:
-            break
-        path = f"{folder}/{stem} {n}.md"
-        n += 1
-    source = item.get("note_key") or ""
-    link = f"[[{source[:-3]}]]" if source.endswith(".md") else (f"[[{source}]]" if source else "")
-    body = (item.get("text") or "").strip()
-    meta: dict[str, Any] = {
-        "tags": ["task"],
-        "title": title,
-        "status": "open",
-        "priority": "normal",
-    }
-    project_name = " ".join((project or "").split())
-    if project_name:
-        from pawn_agent.tools.tasknotes_impl import ensure_project_and_board  # noqa: PLC0415
-
-        project_stem = ensure_project_and_board(cfg, store, project_name)
-        meta["project"] = project_name
-        if project_stem:
-            meta["projects"] = [f"[[{project_stem}]]"]
-    parts = []
-    if link:
-        parts.append(f"Source: {link}")
-        parts.append("")
-    parts.append(body)
-    store.write(path, dump_frontmatter(meta, "\n".join(parts) + "\n"))
-    return path
-
-
 async def apply_action(
     cfg: AgentConfig,
     item_id: str,
@@ -211,9 +165,23 @@ async def apply_action(
     if item is None:
         return f"No item {item_id}."
     receipt = await _apply(cfg, item, action, arg, registry=registry, store=store)
-    from pawn_agent.core.emergence.labels import record_item_label  # noqa: PLC0415
+    from pawn_agent.core.emergence.labels import (  # noqa: PLC0415
+        drop_item_label,
+        record_item_label,
+    )
 
-    await asyncio.to_thread(record_item_label, cfg, item, action, surface=surface)
+    if action == "unmute":
+        await asyncio.to_thread(drop_item_label, cfg, item, ("background",))
+    else:
+        await asyncio.to_thread(
+            record_item_label,
+            cfg,
+            item,
+            action,
+            surface=surface,
+            # Bulk mutes (Keep top, Mute background) are the importance signal.
+            embed=surface != "bulk" or action == "mute",
+        )
     return receipt
 
 
@@ -240,27 +208,35 @@ async def _apply(
 
     if action == "task":
         _append(vault, cfg, item.get("thread") or "Inbox", "Open loops", item.get("text") or "")
-        if registry is not None:
-            await _spawn_task(cfg, item, registry)
         updated = itemdb.update_item(cfg.db_dsn, item["id"], status="task")
         _rewrite_note(vault, updated or item, status="task")
         return f"Task captured for {item['short_id']}."
 
-    if action == "todo":
-        project = " ".join((arg or "").split())
-        path = _write_todo_note(vault, cfg, item, project=project)
-        payload = dict(item.get("payload") or {})
-        if path:
-            payload["todo_path"] = path
-        if project:
-            payload["todo_project"] = project
-        updated = itemdb.update_item(cfg.db_dsn, item["id"], status="task", payload=payload or None)
-        _rewrite_note(vault, updated or item, status="task")
-        if path and project:
-            return f"TODO {path} ({project}) for {item['short_id']}."
-        if path:
-            return f"TODO {path} for {item['short_id']}."
-        return f"TODO recorded for {item['short_id']} (no vault)."
+    if action in ("check", "todo"):
+        # ``todo`` is the old verb: a TODO is now a check on the Day checklist.
+        # A non-date argument (the old TODO project) falls back to the next
+        # working day.
+        from pawn_agent.core.coworker import checks  # noqa: PLC0415
+
+        day = checks.parse_check_day(cfg, arg)
+        updated = itemdb.update_item(
+            cfg.db_dsn,
+            item["id"],
+            status=checks.PLANNED,
+            snooze_until=None,
+            payload=checks.planned_payload(item, day),
+        )
+        _rewrite_note(vault, updated or item, status=checks.PLANNED)
+        return f"Check {item['short_id']} on {day}."
+
+    if action == "done":
+        from pawn_agent.core.coworker import checks  # noqa: PLC0415
+
+        updated = itemdb.update_item(
+            cfg.db_dsn, item["id"], status=checks.DONE, payload=checks.done_payload(item)
+        )
+        _rewrite_note(vault, updated or item, status=checks.DONE)
+        return f"Done {item['short_id']}."
 
     if action == "later":
         until = _parse_until(arg)
@@ -274,6 +250,18 @@ async def _apply(
         _rewrite_note(vault, updated or item, status="dismissed")
         return f"Ignored {item['short_id']}."
 
+    if action == "mute":
+        updated = itemdb.update_item(cfg.db_dsn, item["id"], status="muted", snooze_until=None)
+        _rewrite_note(vault, updated or item, status="muted")
+        return f"Muted {item['short_id']}."
+
+    if action == "unmute":
+        if item.get("status") != "muted":
+            return f"{item['short_id']} is not muted."
+        updated = itemdb.update_item(cfg.db_dsn, item["id"], status="new")
+        _rewrite_note(vault, updated or item, status="new")
+        return f"Unmuted {item['short_id']}."
+
     if action == "delete":
         return _delete_item_record(cfg, item, vault, label=False)
 
@@ -284,6 +272,11 @@ async def _apply(
         updated = itemdb.update_item(cfg.db_dsn, item["id"], status="filed")
         _rewrite_note(vault, updated or item, status="filed")
         return f"Ran research for {item['short_id']}."
+
+    if action in {"approve", "reject"} and item.get("kind") == "task_proposal":
+        from pawn_agent.core.coworker import task_proposals  # noqa: PLC0415
+
+        return task_proposals.resolve(cfg, item, action)
 
     if action == "approve" and item.get("kind") == "people_update":
         return await _approve_people_update(cfg, item, vault)
@@ -455,20 +448,6 @@ async def _approve_people_update(cfg: AgentConfig, item: dict[str, Any], vault: 
     return f"Applied people update {item['short_id']} ({len(keys)} note(s))."
 
 
-async def _spawn_task(cfg: AgentConfig, item: dict[str, Any], registry: Any) -> None:
-    from pawn_server.core.jobs import create_ask_job  # noqa: PLC0415
-
-    instruction = item.get("text") or "Follow up"
-    await create_ask_job(
-        cfg,
-        registry=registry,
-        job_id=item["id"],
-        instruction=instruction,
-        note_path=item.get("note_key"),
-        conversation=f"coworker:{item['short_id']}",
-    )
-
-
 def _resolve_proposal(cfg: AgentConfig, item: dict[str, Any], action: str, vault: Any) -> str:
     payload = item.get("payload") or {}
     proposal_id = str(payload.get("proposal_id") or "")
@@ -490,3 +469,32 @@ def _resolve_proposal(cfg: AgentConfig, item: dict[str, Any], action: str, vault
     updated = itemdb.update_item(cfg.db_dsn, item["id"], status=status)
     _rewrite_note(vault, updated or item, status=status)
     return receipt
+
+
+BULK_ACTIONS = frozenset({"file", "later", "ignore", "mute", "unmute", "check", "done"})
+
+
+async def apply_bulk(
+    cfg: AgentConfig,
+    ids: list[str],
+    action: str,
+    arg: Optional[str] = None,
+    *,
+    registry: Any = None,
+    store: Any = None,
+) -> dict[str, Any]:
+    """Apply one reversible triage action to many items (surface ``bulk``).
+
+    Bulk labels are recorded without embeddings and never trained on.
+    """
+    action = (action or "").strip().lower()
+    if action not in BULK_ACTIONS:
+        raise ValueError(f"bulk action must be one of {', '.join(sorted(BULK_ACTIONS))}")
+    receipts: list[str] = []
+    for item_id in ids:
+        receipts.append(
+            await apply_action(
+                cfg, item_id, action, arg, registry=registry, store=store, surface="bulk"
+            )
+        )
+    return {"count": len(receipts), "receipts": receipts}

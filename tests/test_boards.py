@@ -89,7 +89,9 @@ def test_lens_board_from_query_and_subjects(
 ) -> None:
     monkeypatch.setattr(boards.labels, "embed_many", lambda c, texts: [[1.0, 0.0]] * len(texts))
     monkeypatch.setattr(boards.subj, "recent_observations", lambda dsn, **kw: [])
-    monkeypatch.setattr(boards, "_evidence_obs", lambda dsn, ids, per_subject=25: ["o1"])
+    monkeypatch.setattr(
+        boards, "_evidence_obs", lambda dsn, ids, per_subject=25, statuses=("live",): ["o1"]
+    )
     b = boards.create_board(cfg, title="Acme", kind="lens", spec={"q": "acme launch", "junk": 1})
     assert b["spec"] == {"q": "acme launch"}
     ids = _ids(boards.build(cfg, b["name"]))

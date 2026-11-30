@@ -28,10 +28,14 @@ KIND_TYPES: dict[str, str] = {kind: type_ for type_, kind in ITEM_KINDS.items()}
 # Triage action → verdict. ``later`` is not a verdict.
 ACTION_VERDICTS: dict[str, str] = {
     "todo": "accept",
+    "check": "accept",
     "task": "accept",
     "file": "accept",
     "delete": "reject",
     "ignore": "reject",
+    # "Not important" rather than "wrong": kept for a later importance score,
+    # never part of TRAINING_VERDICTS.
+    "mute": "background",
 }
 
 # ``missed`` (the user marked a passage Pawn should have extracted) counts as
@@ -150,6 +154,23 @@ def record_item_label(
         )
     except Exception as exc:
         logger.warning("could not record label for item %s: %s", item.get("id"), exc)
+
+
+def drop_item_label(cfg: Any, item: dict[str, Any], verdicts: tuple[str, ...]) -> None:
+    """Remove the item's label when its verdict is one of *verdicts* (undo)."""
+    if not labels_enabled(cfg):
+        return
+    try:
+        with _get_session(cfg.db_dsn) as db:
+            row = db.scalar(
+                select(EmLabel).where(
+                    EmLabel.target_kind == "item", EmLabel.target_id == str(item["id"])
+                )
+            )
+            if row is not None and row.verdict in verdicts:
+                db.delete(row)
+    except Exception as exc:
+        logger.warning("could not drop label for item %s: %s", item.get("id"), exc)
 
 
 def record_api_label(cfg: Any, body: dict[str, Any]) -> dict[str, Any]:

@@ -196,6 +196,8 @@ def _item_payload(item: dict[str, Any]) -> Optional[dict[str, Any]]:
         payload["quote_score"] = float(item["quote_score"])
     if item.get("rank_score") is not None:
         payload["rank_score"] = float(item["rank_score"])
+    if item.get("importance_score") is not None:
+        payload["importance_score"] = float(item["importance_score"])
     if item.get("observation_id"):
         payload["observation_id"] = str(item["observation_id"])
         payload["observation_type"] = str(item.get("observation_type") or "")
@@ -227,6 +229,16 @@ async def process_source(
     source_link: str = "",
 ) -> dict[str, Any]:
     """Extract, score, file, and maybe notify for one source."""
+    from pawn_agent.core.coworker.mute import is_muted  # noqa: PLC0415
+
+    try:
+        muted = is_muted(cfg.db_dsn, source_kind, source_ref)
+    except Exception as exc:  # table missing before migration 0036
+        logger.debug("source mute check skipped: %s", exc)
+        muted = False
+    if muted:
+        logger.info("coworker: %s %s is muted, extraction skipped", source_kind, source_ref)
+        return {"source_ref": source_ref, "items": 0, "interrupts": 0, "muted": True}
     if store is None:
         from pawn_core.vault_config import vault_store_from_config  # noqa: PLC0415
 

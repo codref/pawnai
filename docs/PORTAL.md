@@ -65,7 +65,11 @@ File tags are written to the note's frontmatter `tags:` when the note is writabl
 
 The Inbox tab replaces the plugin's Inbox and has three chips:
 
-- **Items.** Coworker items from `/v1/items`: filter by scope, kind and text, group by day or by session, and triage with TODO, File, Task, Later, Ignore and Delete, or Approve and Reject for proposals. Multi-select delete and "Delete all open" are available. Items can be annotated, and "Ask about this" grounds the side chat on the item's text, quote, reason and note.
+- **Items.** Coworker items from `/v1/items`: filter by scope (Open, Closed, Muted, All), kind and text, and triage with Check (onto the Day checklist of the next working day; the arrow picks Today, Next Monday or a date), Keep (file to the thread), Task, Mute, and in the menu Later, Ignore and Delete, or Approve and Reject for proposals. Items can be annotated, and "Ask about this" grounds the side chat on the item's text, quote, reason and note.
+  - **By source** (the default) groups items under their session title (`source_title` on `/v1/items`). In the Open scope each group shows its top two items by importance (interrupt, ranker score, kind, recurrence, quote match; `lib/inbox.ts` `splitTop`). The rest fold into **Background (n)**. Group buttons: **Keep top 2** / **Mute background** (bulk mute of the folded items), **Mute session** (a source mute, see [COWORKER.md](COWORKER.md#mute-versus-delete)), and a menu with Open session, Every item from this source and Delete all from this source. In the Muted scope a muted source shows **Unmute session**.
+  - **Task** opens a guided side chat (`origin.kind = item_task`, docked to the side). Its first message is sent for you, and Pawn answers with at most three questions (outcome, owner, by when) and proposed answers. Every turn carries the item (`pawn_agent/core/coworker/tasks.py` `item_snapshot`) and runs with `ItemTaskProfile` and the `item_task` skill; once you agree, the `task_commit` tool creates an emergence commitment or decision linked to the item's evidence, adds milestone checks on the Day tab, and marks the item `task`. Pressing Task again reopens the same chat. **Task?** items are night-job suggestions (`task_proposals`): Approve opens the same chat on the original item.
+  - Mute, bulk mute and session mute are reversible and show an **Undo** toast; delete keeps its confirm dialog. Multi-select offers Check, Keep, Mute (Unmute in the Muted scope) and Delete. Planned and done checks show under Closed.
+  - Keyboard (the keyboard icon lists them): `j`/`k` move, `c` check, `e` keep, `m` mute or unmute, `M` mute the whole session, `t` task, `#` delete, `x` select, `b` show or hide background, `o` open session, `z` undo the last mute.
 - **Ideas.** `Ideas/*.md` notes with `status: inbox` (`GET/POST /v1/portal/inbox/ideas`). Keep sets `status: later`. Goal parks a thread in `Goals.md`. Task writes a TaskNotes note. Drop sets `status: dropped`. A quick-capture box writes a new idea.
 - **Captures.** Research inbox atoms under `capture.inbox_dir` (`GET /v1/portal/inbox/captures`), filed or ignored through `POST /v1/captures/file`.
 
@@ -75,13 +79,13 @@ An item whose `source_kind` is `session` has **Open session**. That opens the se
 
 ## Sessions
 
-The Sessions tab lists recordings (`GET /v1/sessions`): search, date range, speaker facets, and a needs-speakers filter. The header badge is the unfiltered needs-speakers count. Opening a row shows the session tab: a range-capable player (signed audio URLs), the merged transcript, the analysis, open items, and the speakers rail (enroll, relabel, ignore, reidentify, reprocess). Right-click a speaker facet to open that person in the gallery.
+The Sessions tab lists recordings (`GET /v1/sessions`): search, date range, speaker facets, and a needs-speakers filter. A muted session shows a **muted** badge (`muted` on the row); the session tab's menu has **Mute session** / **Unmute session**. The header badge is the unfiltered needs-speakers count. Opening a row shows the session tab: a range-capable player (signed audio URLs), the merged transcript, the analysis, open items, and the speakers rail (enroll, relabel, ignore, reidentify, reprocess). Right-click a speaker facet to open that person in the gallery.
 
 Audio: `/v1/sessions/{id}/audio/{index}` streams each recording file with HTTP Range (FLAC, WAV, Ogg/Opus, WebM, MP3, M4A; files without an extension are sniffed). Chunked recordings play as one timeline: each file's global offset comes from `session_state.file_offsets`, filled at transcribe time, or on first use by reading the FLAC STREAMINFO / WAV header from S3. When a header can't be read, the offset is estimated from segment times and the player shows `≈ timing`. Backfill old sessions with `pawn-server portal repair-file-offsets --all` (add `--force` to re-probe). Signed audio links expire after 6 h. An expired link gets `403`, not `401`, so it never counts toward the auth-fail auto-ban, and the player re-signs it and resumes where it was.
 
 ## Day
 
-The Day tab is the planner (`GET /v1/planner/day` and `GET /v1/planner/range`). Day and week share one time grid. Drag moves or resizes an event; a linked session is a badge on the event, not a second block. The editor saves title, time, attendees, focus, the linked session and notes. **Plan my day** opens a side chat for that date (`origin.kind = day`). A vault note with `pawn: event` shows **Open in Day** in the file tab. The Obsidian Day tab is the legacy surface; see [PLANNER.md](PLANNER.md).
+The Day tab is the planner (`GET /v1/planner/day` and `GET /v1/planner/range`). Day and week share one time grid. Drag moves or resizes an event; a linked session is a badge on the event, not a second block. The editor saves title, time, attendees, focus, the linked session and notes. **Plan my day** opens a side chat for that date (`origin.kind = day`). The agenda's **Checks** list (`components/DayChecklist.vue`) shows that day's checks and, on today, carried-over ones; see [PLANNER.md](PLANNER.md). A vault note with `pawn: event` shows **Open in Day** in the file tab. The Obsidian Day tab is the legacy surface; see [PLANNER.md](PLANNER.md).
 
 ## Speakers
 
@@ -130,7 +134,7 @@ You can make your own boards, like chats. They live in the chat sidebar's **Boar
 | Kind | What is on it |
 |---|---|
 | **Blank** (`manual`) | Only what you pin, plus one hop of what those cards feed |
-| **Lens** (`lens`) | A saved query (`spec`: `q`, `people`, `subject_ids`, `subject_kinds`, `item_kinds`, `sources`, `threads`, `days`), re-run on every load |
+| **Lens** (`lens`) | A saved query (`spec`: `q`, `people`, `subject_ids`, `subject_kinds`, `item_kinds`, `sources`, `threads`, `days`, `include_muted`), re-run on every load. Muted sessions, items and subjects stay out unless `include_muted` is on (New board dialog, or the **Muted hidden / shown** button on the board) |
 | **Question** (`question`) | An `em_subjects` question the night shift works on (below) |
 
 Other ways to start one:

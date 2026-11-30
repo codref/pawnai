@@ -45,6 +45,11 @@ import {
   type ItemListParams,
   type ItemsDeleteBody,
   type ItemsPage,
+  type PlannerCheck,
+  type ItemBulkAction,
+  type ItemsBulkResult,
+  type MutedSource,
+  type SourceMuteResult,
   type SettingField,
   type SettingsPayload,
   type SettingsStatus,
@@ -1561,15 +1566,24 @@ export class MockApi implements PortalApi {
     const next: Record<ItemAction, string> = {
       file: "filed",
       task: "task",
-      todo: "task",
+      todo: "planned",
       later: "snoozed",
       ignore: "dismissed",
+      mute: "muted",
+      unmute: "new",
+      check: "planned",
+      done: "done",
       approve: "filed",
       reject: "dismissed",
       delete: "dismissed",
     };
     item.status = next[action];
     if (action === "later") item.snooze_until = arg || minutesAgo(-60 * 24);
+    if (action === "check" || action === "todo") {
+      item.status = "planned";
+      item.payload = { ...item.payload, check_day: arg && /^\d{4}-\d{2}-\d{2}$/.test(arg) ? arg : dayStamp(1) };
+    }
+    if (action === "done") item.payload = { ...item.payload, done_at: nowIso() };
     item.updated_at = nowIso();
     if (item.note_key) this.publish([item.note_key], "agent");
     const verb = action === "later" ? `Snoozed ${item.short_id}` : `${action[0].toUpperCase()}${action.slice(1)} ${item.short_id}`;
@@ -1586,6 +1600,53 @@ export class MockApi implements PortalApi {
     }
     this.publish(["Pawn/Items/"], "agent");
     return { deleted: ids.length, receipts: ids.map((id) => `Deleted ${id}.`) };
+  }
+
+  private mutes = new Map<string, MutedSource & { ids: string[] }>();
+
+  async bulkItems(ids: string[], action: ItemBulkAction, arg?: string): Promise<ItemsBulkResult> {
+    const receipts: string[] = [];
+    for (const id of ids) receipts.push((await this.itemAction(id, action, arg)).receipt);
+    return { count: receipts.length, receipts };
+  }
+
+  async listMutedSources(): Promise<MutedSource[]> {
+    return [...this.mutes.values()].map(({ ids: _ids, ...m }) => m);
+  }
+
+  async muteSource(sourceKind: string, sourceRef: string, reason = ""): Promise<SourceMuteResult> {
+    const key = `${sourceKind}:${sourceRef}`;
+    const prev = this.mutes.get(key);
+    const ids = this.items
+      .filter((i) => i.source_kind === sourceKind && i.source_ref === sourceRef && OPEN_ITEM.includes(i.status))
+      .map((i) => i.id);
+    for (const it of this.items) if (ids.includes(it.id)) it.status = "muted";
+    const all = [...(prev?.ids ?? []), ...ids];
+    const entry = {
+      source_kind: sourceKind,
+      source_ref: sourceRef,
+      reason,
+      items: all.length,
+      observations: all.length,
+      subjects: 0,
+      created_at: prev?.created_at ?? nowIso(),
+      ids: all,
+    };
+    this.mutes.set(key, entry);
+    this.publish(["Pawn/Items/"], "agent");
+    const { ids: _ids, ...source } = entry;
+    return { receipt: `Muted ${sourceRef}: ${ids.length} item(s).`, source };
+  }
+
+  async unmuteSource(sourceKind: string, sourceRef: string): Promise<SourceMuteResult> {
+    const key = `${sourceKind}:${sourceRef}`;
+    const entry = this.mutes.get(key);
+    if (!entry) throw new HttpError(404, `${sourceRef} is not muted`);
+    for (const it of this.items) if (entry.ids.includes(it.id) && it.status === "muted") it.status = "new";
+    this.mutes.delete(key);
+    this.publish(["Pawn/Items/"], "agent");
+    const { ids: _ids, ...source } = entry;
+    return { receipt: `Unmuted ${sourceRef}.`, source };
   }
 
   async listIdeas(status = "inbox"): Promise<Idea[]> {
@@ -2119,6 +2180,39 @@ export class MockApi implements PortalApi {
     return this.wav;
   }
 
+  private checksFor(day: string): PlannerCheck[] {
+    const today = dayStamp(0);
+    const dayOf = (i: InboxItem) => String(i.payload?.check_day ?? "");
+    const planned = this.items.filter((i) => i.status === "planned" && dayOf(i));
+    const carried = day === today ? planned.filter((i) => dayOf(i) < day) : [];
+    const own = planned.filter((i) => dayOf(i) === day);
+    const done = this.items.filter((i) => i.status === "done" && dayOf(i) === day);
+    return [
+      ...carried.sort((a, b) => dayOf(a).localeCompare(dayOf(b))).map((i) => ({ ...i, carried: true })),
+      ...[...own, ...done].map((i) => ({ ...i, carried: false })),
+    ];
+  }
+
+  async createCheck(text: string, date?: string): Promise<InboxItem> {
+    const body = text.replace(/\s+/g, " ").trim();
+    if (!body) throw new HttpError(422, "a check needs text");
+    const n = this.items.length + 1;
+    const item: InboxItem = {
+      ...seedItem(1000 + n, "check", body),
+      id: `chk${n}`,
+      short_id: `c${n}`,
+      source_kind: "manual",
+      source_ref: "planner",
+      note_key: null,
+      status: "planned",
+      payload: { check_day: date || dayStamp(0) },
+      created_at: nowIso(),
+      updated_at: nowIso(),
+    };
+    this.items.push(item);
+    return { ...item };
+  }
+
   private buildDay(date: string): PlannerDay {
     const day = date || dayStamp(0);
     const events = this.plannerEvents.filter((e) => (e.day || localDay(e.start)) === day);
@@ -2153,6 +2247,7 @@ export class MockApi implements PortalApi {
       sessions,
       blocks,
       other_items: this.items.filter((i) => OPEN_ITEM.includes(i.status) && !meetingRefs.has(i.source_ref)),
+      checks: this.checksFor(day),
       suggestions: events
         .filter((e) => !e.session_id)
         .slice(0, 3)

@@ -16,6 +16,7 @@ const title = ref("");
 const query = ref("");
 const people = ref("");
 const question = ref("");
+const includeMuted = ref(false);
 const busy = ref(false);
 
 const KINDS: { value: Kind; label: string; hint: string; icon: string }[] = [
@@ -46,6 +47,7 @@ async function submit(): Promise<void> {
         .split(",")
         .map((p) => p.trim())
         .filter(Boolean),
+      include_muted: includeMuted.value || undefined,
     };
   }
   if (kind.value === "question") body.question = question.value.trim();
@@ -54,6 +56,7 @@ async function submit(): Promise<void> {
   if (b) {
     open.value = false;
     title.value = query.value = people.value = question.value = "";
+    includeMuted.value = false;
     openBrainmap(b.name);
   }
 }
@@ -97,6 +100,7 @@ async function submit(): Promise<void> {
           <template v-if="kind === 'lens'">
             <q-input v-model="query" outlined dense label="Look for" placeholder="vendor contract renewal" @keydown.enter="submit" />
             <q-input v-model="people" outlined dense label="People (comma separated, optional)" @keydown.enter="submit" />
+            <q-toggle v-model="includeMuted" dense label="Include muted sessions (off: what you muted stays out)" />
           </template>
         </div>
       </q-card-section>

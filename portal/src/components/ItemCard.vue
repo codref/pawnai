@@ -4,7 +4,19 @@ import type { InboxItem, ItemAction } from "@/api";
 import { openBrainmap, openFile, openSession } from "@/router";
 import { relativeTime, fullTime } from "@/lib/time";
 import { vTarget, type Target } from "@/lib/targets";
-import { isOpen, isProposal, kindLabel, kindTone, sourceLabel, verbsFor, type Verb } from "@/lib/inbox";
+import {
+  dayFromNow,
+  isMuted,
+  isOpen,
+  isProposal,
+  kindLabel,
+  kindTone,
+  nextMonday,
+  nextWorkingDay,
+  sourceLabel,
+  verbsFor,
+  type Verb,
+} from "@/lib/inbox";
 import StatusBadge from "@/components/StatusBadge.vue";
 
 const props = withDefaults(
@@ -16,9 +28,19 @@ const props = withDefaults(
     /** Hide "Open session" when the card is already inside that session. */
     sessionLink?: boolean;
     busy?: boolean;
+    /** Keyboard cursor (Inbox j/k). */
+    focused?: boolean;
     target?: Target | null;
   }>(),
-  { selected: false, checkbox: true, sourceLink: false, sessionLink: true, busy: false, target: null },
+  {
+    selected: false,
+    checkbox: true,
+    sourceLink: false,
+    sessionLink: true,
+    busy: false,
+    focused: false,
+    target: null,
+  },
 );
 
 const emit = defineEmits<{
@@ -35,7 +57,7 @@ function isoDay(offsetDays: number): string {
 }
 
 function inlineVerbs(item: InboxItem): Verb[] {
-  return verbsFor(item).filter((v) => v.action !== "delete" && v.action !== "later");
+  return verbsFor(item).filter((v) => !["delete", "later", "ignore", "check"].includes(v.action));
 }
 
 function act(action: ItemAction, arg?: string): void {
@@ -48,7 +70,7 @@ function act(action: ItemAction, arg?: string): void {
     v-target="target"
     :data-item="item.id"
     class="item-card pawn-tile row no-wrap q-mb-sm"
-    :class="{ closed: !isOpen(item), interrupt: item.interrupt }"
+    :class="{ closed: !isOpen(item), muted: isMuted(item), interrupt: item.interrupt, focused }"
     :style="{ '--tile-tone': item.interrupt ? 'var(--pawn-danger)' : kindTone(item.kind) }"
   >
     <q-checkbox
@@ -100,6 +122,42 @@ function act(action: ItemAction, arg?: string): void {
         </q-btn>
         <q-space />
         <template v-if="isOpen(item)">
+          <q-btn-dropdown
+            v-if="!isProposal(item)"
+            split
+            flat
+            dense
+            no-caps
+            size="sm"
+            icon="event_available"
+            label="Check"
+            :loading="busy"
+            @click="act('check', nextWorkingDay())"
+          >
+            <q-list dense style="min-width: 180px">
+              <q-item-label header class="q-py-xs">Make sure it happens — on the Day checklist of…</q-item-label>
+              <q-item v-close-popup clickable @click="act('check', dayFromNow(0))">
+                <q-item-section>Today</q-item-section>
+              </q-item>
+              <q-item v-close-popup clickable @click="act('check', nextWorkingDay())">
+                <q-item-section>Next working day</q-item-section>
+                <q-item-section side class="text-caption">{{ nextWorkingDay() }}</q-item-section>
+              </q-item>
+              <q-item v-close-popup clickable @click="act('check', nextMonday())">
+                <q-item-section>Next Monday</q-item-section>
+              </q-item>
+              <q-separator />
+              <q-date
+                minimal
+                flat
+                mask="YYYY-MM-DD"
+                :model-value="nextWorkingDay()"
+                :options="(d: string) => d >= dayFromNow(0).replace(/-/g, '/')"
+                @update:model-value="(d: string) => act('check', d)"
+              />
+            </q-list>
+            <q-tooltip>Check on {{ nextWorkingDay() }} (arrow: pick a day)</q-tooltip>
+          </q-btn-dropdown>
           <q-btn
             v-for="v in inlineVerbs(item)"
             :key="v.action"
@@ -134,6 +192,20 @@ function act(action: ItemAction, arg?: string): void {
             </q-menu>
           </q-btn>
         </template>
+        <span v-else-if="item.status === 'planned'" class="text-caption text-muted">
+          check on {{ String(item.payload?.check_day ?? "") }}
+        </span>
+        <q-btn
+          v-else-if="isMuted(item)"
+          flat
+          dense
+          no-caps
+          size="sm"
+          icon="volume_up"
+          label="Unmute"
+          :loading="busy"
+          @click="act('unmute')"
+        />
         <q-btn
           flat
           dense
@@ -172,6 +244,13 @@ function act(action: ItemAction, arg?: string): void {
 }
 .item-card.closed {
   opacity: 0.7;
+}
+.item-card.muted {
+  opacity: 0.55;
+}
+.item-card.focused {
+  outline: 2px solid var(--q-primary);
+  outline-offset: 1px;
 }
 .item-card.interrupt {
   border-left: 3px solid var(--q-negative);

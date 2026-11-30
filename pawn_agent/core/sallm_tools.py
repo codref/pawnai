@@ -263,9 +263,30 @@ def build_pawn_clitools() -> dict[str, CliTool]:
             name="planner_day",
             argv=_cli_argv("planner_day.py"),
             summary=(
-                "Merged day timeline: events, sessions, open items. "
+                "Merged day timeline: events, sessions, checks, open items. "
                 "Optional: --date YYYY-MM-DD (default today in coworker.timezone). "
                 "Use before proposing a day plan."
+            ),
+        ),
+        "task_commit": CliTool(
+            name="task_commit",
+            argv=_cli_argv("task_commit.py"),
+            summary=(
+                "Commit a coworker item as a tracked task (an emergence commitment or "
+                "decision linked to its evidence). Required: --item ID --title. "
+                "Optional: --outcome, --owner, --due, --done-when, --kind "
+                "commitment|decision, --milestone YYYY-MM-DD:text (repeatable; each "
+                "becomes a Day check). Only after the user agreed in chat."
+            ),
+        ),
+        "check_update": CliTool(
+            name="check_update",
+            argv=_cli_argv("check_update.py"),
+            summary=(
+                "Day checklist (planner_day '## Checks'). "
+                "--add TEXT [--date YYYY-MM-DD] creates a check; "
+                "--id SHORT --action done|move|drop|reopen [--date] changes one "
+                "(move/reopen default to the next working day; drop mutes it)."
             ),
         ),
         "day_plan_update": CliTool(
@@ -463,7 +484,9 @@ def build_pawn_clitools() -> dict[str, CliTool]:
             summary=(
                 "Read a brainmap board as text: its cards (ids item:…, subject:…, obs:…, "
                 "note:…) and strings. Required: --board ID. Optional: --node ID for one "
-                "card's full evidence. The board chat already gets a snapshot each turn."
+                "card's full evidence; --include-muted also shows muted sessions, items "
+                "and subjects (only when the user asks about muted material). The board "
+                "chat already gets a snapshot each turn."
             ),
         ),
         "board_propose": CliTool(

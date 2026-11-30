@@ -41,7 +41,7 @@ LINK_ROLES = ("mentions", "evidence_for", "evidence_against", "updates", "resolv
 HUB_KINDS = ("thread", "question", "decision", "commitment", "prediction", "hypothesis")
 SUGGEST_KINDS = ("thread", "question", "decision", "commitment", "prediction")
 PROPOSAL_KINDS = ("proposal", "people_update", "schedule_proposal")
-ITEM_VERBS = ["todo", "file", "task", "later", "ignore", "delete"]
+ITEM_VERBS = ["check", "file", "task", "later", "mute", "ignore", "delete"]
 PROPOSAL_VERBS = ["approve", "reject", "delete"]
 HEALTH = {"holds": "ok", "weakened": "weak", "broken": "broken"}
 MAX_SUGGESTIONS = 40
@@ -89,7 +89,7 @@ def _item_obs_ids(item: dict[str, Any]) -> list[str]:
 
 def item_node(item: dict[str, Any]) -> dict[str, Any]:
     payload = item.get("payload") or {}
-    is_open = item.get("status") in itemdb.OPEN_STATUSES
+    is_open = item.get("status") in itemdb.ACTIVE_STATUSES
     if not is_open:
         actions: list[str] = []
     elif item.get("kind") in PROPOSAL_KINDS:
@@ -136,7 +136,7 @@ def subject_actions(s: dict[str, Any], enabled: bool = True) -> list[str]:
     if not enabled:
         return []
     status, kind = s.get("status"), s.get("kind")
-    if status in ("dismissed", "expired"):
+    if status in ("dismissed", "expired", "muted"):
         return []
     if status == "proposed":
         return ["accept", "dismiss"]
@@ -232,8 +232,10 @@ def _by(linked_by: str) -> str:
 # ── queries ──────────────────────────────────────────────────────────────────
 
 
-def _links_for(dsn: str, obs_ids: Iterable[str]) -> list[dict[str, Any]]:
-    """Links from live observations in *obs_ids*."""
+def _links_for(
+    dsn: str, obs_ids: Iterable[str], statuses: tuple[str, ...] = ("live",)
+) -> list[dict[str, Any]]:
+    """Links from live (or *statuses*) observations in *obs_ids*."""
     ids = list(set(obs_ids))
     if not ids:
         return []
@@ -241,7 +243,7 @@ def _links_for(dsn: str, obs_ids: Iterable[str]) -> list[dict[str, Any]]:
         rows = db.execute(
             select(EmLink, EmObservation.status)
             .join(EmObservation, EmObservation.id == EmLink.observation_id)
-            .where(EmLink.observation_id.in_(ids), EmObservation.status == "live")
+            .where(EmLink.observation_id.in_(ids), EmObservation.status.in_(statuses))
         ).all()
         return [
             {
@@ -378,7 +380,7 @@ def build_items_board(
     limit = min(max(1, limit), 400)
     kind_filter = set(kinds or [])
     items = itemdb.list_items(
-        dsn, statuses=statuses or list(itemdb.OPEN_STATUSES), limit=limit + 1 + len(kind_filter)
+        dsn, statuses=statuses or list(itemdb.ACTIVE_STATUSES), limit=limit + 1 + len(kind_filter)
     )
     if kind_filter:
         items = [i for i in items if i.get("kind") in kind_filter]
@@ -415,7 +417,9 @@ def build_items_board(
         subjects = _subjects_by_id(
             dsn, [lk["subject_id"] for lk in links] + [s["id"] for s in goal_subjects]
         )
-        subjects = {k: v for k, v in subjects.items() if v.get("status") != "dismissed"}
+        subjects = {
+            k: v for k, v in subjects.items() if v.get("status") not in ("dismissed", "muted")
+        }
         counts = _evidence_counts(dsn, subjects)
         for s in subjects.values():
             n = subject_node(s, evidence_count=counts.get(s["id"], 0), enabled=enabled)

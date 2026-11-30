@@ -323,6 +323,35 @@ class ItemsDeleteRequest(BaseModel):
     q: Optional[str] = None
 
 
+class ItemsBulkRequest(BaseModel):
+    """POST /v1/items/bulk — one reversible action on many items."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    ids: list[str]
+    action: str
+    arg: Optional[str] = None
+
+
+class SourceMuteRequest(BaseModel):
+    """POST /v1/sources/mute|unmute — a whole session or note."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    source_kind: str = "session"
+    source_ref: str
+    reason: Optional[str] = None
+
+
+class PlannerCheckRequest(BaseModel):
+    """POST /v1/planner/checks — a free-form check on a day."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    text: str
+    date: Optional[str] = None
+
+
 class ContextNote(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -2359,10 +2388,29 @@ async def items_list(
             source_kind=sk,
             source_ref=sr,
         )
+        _with_source_titles(cfg.db_dsn, rows)
         return rows, total
 
     rows, total = await asyncio.to_thread(_load)
     return {"items": rows, "total": total}
+
+
+def _with_source_titles(dsn: str, rows: list[dict[str, Any]]) -> None:
+    """Add ``source_title`` (latest analysis title) to session items, in place."""
+    ids = sorted({r["source_ref"] for r in rows if r.get("source_kind") == "session"})
+    if not ids:
+        return
+    try:
+        from pawn_server.core.sessions_api import _load_analyses  # noqa: PLC0415
+
+        analyses = _load_analyses(dsn, ids)
+    except Exception as exc:
+        logger.debug("item source titles skipped: %s", exc)
+        return
+    for r in rows:
+        a = analyses.get(r.get("source_ref") or "") if r.get("source_kind") == "session" else None
+        if a is not None and getattr(a, "title", None):
+            r["source_title"] = str(a.title)
 
 
 @app.post("/v1/items/delete", dependencies=[Depends(_require_token)])
@@ -2395,13 +2443,73 @@ async def items_delete(
     return result
 
 
+@app.post("/v1/planner/checks", dependencies=[Depends(_require_token)], status_code=201)
+async def planner_check_create(body: PlannerCheckRequest, cfg: Any = Depends(_get_cfg)) -> dict:
+    """Add a check to a day (default today). Tick / move / drop it through
+    ``POST /v1/items/{id}/action`` with ``done`` / ``check <date>`` / ``mute``."""
+    from pawn_agent.core.coworker.checks import create_check  # noqa: PLC0415
+
+    try:
+        item = await asyncio.to_thread(create_check, cfg, body.text, body.date)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"item": item}
+
+
+@app.post("/v1/items/bulk", dependencies=[Depends(_require_token)])
+async def items_bulk(body: ItemsBulkRequest, cfg: Any = Depends(_get_cfg)) -> dict:
+    """Apply file, later, ignore, mute or unmute to many items (labels: bulk)."""
+    from pawn_agent.core.coworker.actions import apply_bulk  # noqa: PLC0415
+
+    if not body.ids:
+        raise HTTPException(status_code=400, detail="Provide ids")
+    try:
+        return await apply_bulk(cfg, body.ids, body.action, body.arg, registry=_sallm_registry)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/v1/sources/muted", dependencies=[Depends(_require_token)])
+async def sources_muted(cfg: Any = Depends(_get_cfg)) -> dict:
+    """Muted sources, newest first."""
+    from pawn_agent.core.coworker.mute import list_muted  # noqa: PLC0415
+
+    return {"sources": await asyncio.to_thread(list_muted, cfg.db_dsn)}
+
+
+@app.post("/v1/sources/mute", dependencies=[Depends(_require_token)])
+async def source_mute(body: SourceMuteRequest, cfg: Any = Depends(_get_cfg)) -> dict:
+    """Mute a source: its items, observations and orphaned subjects go quiet."""
+    from pawn_agent.core.coworker.mute import mute_source  # noqa: PLC0415
+
+    ref = body.source_ref.strip()
+    if not ref:
+        raise HTTPException(status_code=400, detail="source_ref is required")
+    out = await asyncio.to_thread(
+        mute_source, cfg, body.source_kind.strip() or "session", ref, reason=body.reason or ""
+    )
+    return {"receipt": f"Muted {ref}: {out['items']} item(s).", "source": out}
+
+
+@app.post("/v1/sources/unmute", dependencies=[Depends(_require_token)])
+async def source_unmute(body: SourceMuteRequest, cfg: Any = Depends(_get_cfg)) -> dict:
+    """Reverse a source mute."""
+    from pawn_agent.core.coworker.mute import unmute_source  # noqa: PLC0415
+
+    ref = body.source_ref.strip()
+    out = await asyncio.to_thread(unmute_source, cfg, body.source_kind.strip() or "session", ref)
+    if out is None:
+        raise HTTPException(status_code=404, detail=f"{ref} is not muted")
+    return {"receipt": f"Unmuted {ref}.", "source": out}
+
+
 @app.post("/v1/items/{item_id}/action", dependencies=[Depends(_require_token)])
 async def item_action(
     item_id: str,
     body: ItemActionRequest,
     cfg: Any = Depends(_get_cfg),
 ) -> dict:
-    """Apply file, task, todo, delete, later, ignore, approve, or reject to one item."""
+    """Apply file, task, todo, delete, later, ignore, mute, unmute, approve, or reject."""
     from pawn_agent.core.coworker import db as itemdb  # noqa: PLC0415
     from pawn_agent.core.coworker.actions import apply_action, delete_items  # noqa: PLC0415
 
@@ -2447,7 +2555,14 @@ async def emergence_label(
 def _public_subject(row: dict) -> dict:
     out = {k: v for k, v in row.items() if k != "centroid" and not k.startswith("_")}
     out["fields"] = {k: v for k, v in (row.get("fields") or {}).items() if not k.startswith("_")}
-    for key in ("last_evidence_at", "state_at", "checked_at", "review_at", "created_at", "updated_at"):
+    for key in (
+        "last_evidence_at",
+        "state_at",
+        "checked_at",
+        "review_at",
+        "created_at",
+        "updated_at",
+    ):
         if out.get(key) is not None and hasattr(out[key], "isoformat"):
             out[key] = out[key].isoformat()
     return out
@@ -2508,13 +2623,17 @@ async def emergence_subject_status(
     from pawn_agent.core.emergence.threads import USER_STATUSES  # noqa: PLC0415
 
     if body.status not in USER_STATUSES:
-        raise HTTPException(status_code=400, detail=f"status must be one of {sorted(USER_STATUSES)}")
+        raise HTTPException(
+            status_code=400, detail=f"status must be one of {sorted(USER_STATUSES)}"
+        )
     from pawn_agent.core.emergence.labels import record_subject_label  # noqa: PLC0415
 
     before = await asyncio.to_thread(subj.get_subject, cfg.db_dsn, subject_id)
     if before is None:
         raise HTTPException(status_code=404, detail="no such subject")
-    row = await asyncio.to_thread(subj.set_status, cfg.db_dsn, subject_id, body.status, reason="api")
+    row = await asyncio.to_thread(
+        subj.set_status, cfg.db_dsn, subject_id, body.status, reason="api"
+    )
     if row is None:
         raise HTTPException(status_code=404, detail="no such subject")
     if before["status"] != body.status:
@@ -2563,8 +2682,11 @@ async def emergence_night(
     return {"started": body.jobs or "all"}
 
 
-@app.post("/v1/emergence/subjects/{subject_id}/council", status_code=202,
-          dependencies=[Depends(_require_token)])
+@app.post(
+    "/v1/emergence/subjects/{subject_id}/council",
+    status_code=202,
+    dependencies=[Depends(_require_token)],
+)
 async def emergence_council(
     subject_id: str, background: BackgroundTasks, cfg: Any = Depends(_get_cfg)
 ) -> dict:
@@ -2684,8 +2806,12 @@ def pawn_chat_stream(
     source: str = "obsidian",
     board: Optional[str] = None,
     board_selection: Optional[list[str]] = None,
+    item_task: Optional[str] = None,
 ) -> AsyncIterator[str]:
     """Validate *body* and return the SSE generator for one chat turn.
+
+    With *item_task* (an item id; the portal's guided Task chat), every turn
+    carries the item snapshot and runs with :class:`ItemTaskProfile`.
 
     With *board* (a board chat), every turn carries the board snapshot (the
     *board_selection* first), runs with :class:`BoardProfile`, and the ghosts
@@ -2814,6 +2940,17 @@ def pawn_chat_stream(
                 board_sections.append(("Board", snap))
             except Exception as exc:  # the turn still runs without the snapshot
                 logger.warning("board snapshot failed for %s: %s", board, exc)
+        elif item_task:
+            from pawn_agent.core.coworker.tasks import item_snapshot  # noqa: PLC0415
+            from pawn_agent.core.item_task_profile import ItemTaskProfile  # noqa: PLC0415
+
+            profile = ItemTaskProfile(item_task)
+            try:
+                board_sections.append(
+                    ("Item", await asyncio.to_thread(item_snapshot, cfg, item_task))
+                )
+            except Exception as exc:  # the turn still runs without the snapshot
+                logger.warning("item snapshot failed for %s: %s", item_task, exc)
         if resolved.rewritten:
             prompt = agent_message
         else:

@@ -423,6 +423,7 @@ onMounted(() => {
               <span class="text-caption text-muted clock">{{ clock(row.created_at) }} · {{ formatTalk(row.duration_seconds ?? 0) }}</span>
               <SpeakerChip v-for="name in (row.speakers ?? []).slice(0, 4)" :key="name" :name="name" :size="18" class="spk" />
               <span v-if="(row.speakers?.length ?? 0) > 4" class="text-caption text-muted">+{{ (row.speakers?.length ?? 0) - 4 }}</span>
+              <StatusBadge v-if="row.muted" kind="neutral" icon="volume_off" label="muted" />
               <StatusBadge v-if="row.items_open" kind="info" :label="`${row.items_open} items`" />
               <StatusBadge v-if="row.needs_speakers" kind="warn" label="needs training" />
               <StatusBadge v-else-if="row.speakers_trained" kind="ok" label="trained" />

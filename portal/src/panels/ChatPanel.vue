@@ -15,6 +15,7 @@ import { toWorkspace } from "@/lib/workspace";
 import { useBrainmapStore } from "@/stores/brainmap";
 import { useBoardsStore } from "@/stores/boards";
 import { openBrainmap } from "@/router";
+import { TASK_PROMPT } from "@/lib/actions";
 import MarkdownView from "@/components/MarkdownView.vue";
 import AnnotationLayer from "@/components/AnnotationLayer.vue";
 import ChatComposer from "@/components/ChatComposer.vue";
@@ -384,6 +385,7 @@ function openOrigin(): void {
   } else if (o.kind === "file") openFile(o.ref);
   else if (o.kind === "clip") openClip(o.ref);
   else if (o.kind === "chat") openChat(o.ref);
+  else if (o.kind === "item" || o.kind === "item_task") openBrainmap("items", `item:${o.ref}`);
   // Asked from an annotation: jump to its highlight too.
   if (o.annotation_id) annotations.requestFocus(o.annotation_id);
 }
@@ -431,6 +433,10 @@ onMounted(async () => {
   input.value?.focus();
   if (props.initialPrompt && !messages.value.length) {
     draft.value = props.initialPrompt;
+    void send();
+  } else if (chat.value?.origin?.kind === "item_task" && !messages.value.length) {
+    // Guided Task: Pawn opens with its questions.
+    draft.value = TASK_PROMPT;
     void send();
   }
 });
@@ -502,8 +508,14 @@ onBeforeUnmount(() => {
       </div>
 
       <div v-if="origin && origin.kind && origin.kind !== 'board'" class="origin-bar row items-center no-wrap q-px-md q-py-xs border-b">
-        <q-icon :name="origin.kind === 'file' ? 'find_in_page' : 'question_answer'" size="16px" class="text-muted q-mr-sm" />
-        <span class="text-caption text-muted q-mr-xs">{{ origin.promoted ? "From" : "Asked about" }}</span>
+        <q-icon
+          :name="origin.kind === 'file' ? 'find_in_page' : origin.kind === 'item_task' ? 'task_alt' : 'question_answer'"
+          size="16px"
+          class="text-muted q-mr-sm"
+        />
+        <span class="text-caption text-muted q-mr-xs">
+          {{ origin.promoted ? "From" : origin.kind === "item_task" ? "Task from" : "Asked about" }}
+        </span>
         <span class="col ellipsis-1 text-caption origin-quote cursor-pointer" @click="openOrigin">
           {{ origin.quote ? `“${origin.quote}”` : origin.ref }}
           <q-tooltip>Open the source</q-tooltip>

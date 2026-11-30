@@ -208,6 +208,19 @@ class CoworkerSuppression(_Base):
     created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
 
+class CoworkerSourceMute(_Base):
+    """A source (session, note) the user muted: it stops feeding the inbox,
+    boards and night jobs. ``state`` records what the mute changed."""
+
+    __tablename__ = "coworker_source_mutes"
+
+    source_kind: Mapped[str] = mapped_column(String, primary_key=True)
+    source_ref: Mapped[str] = mapped_column(String, primary_key=True)
+    reason: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    state: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
 class VaultNoteState(_Base):
     """Etag ledger so the vault scanner does not reprocess quiet notes."""
 
@@ -251,7 +264,9 @@ class Device(_Base):
     created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     last_seen: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     # phone (UnifiedPush wake-ups) | desktop (SSE command stream). See docs/ASSISTANTS.md.
-    kind: Mapped[str] = mapped_column(String, nullable=False, default="phone", server_default="phone")
+    kind: Mapped[str] = mapped_column(
+        String, nullable=False, default="phone", server_default="phone"
+    )
     platform: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     # Last reported presence: {state: active|idle|away, headset?, on_call?, last_wake_at?}.
     presence: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)

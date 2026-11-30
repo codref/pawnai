@@ -1402,7 +1402,12 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
         selection = body.selection
         notes = [n.model_dump() for n in body.context]
         board = board_for_origin(origin)
-        if count == 0 and origin and not board:
+        item_task = (
+            str(origin.get("ref") or "") or None
+            if origin and origin.get("kind") == "item_task"
+            else None
+        )
+        if count == 0 and origin and not board and not item_task:
             # First turn of a side chat: ground it in what it was spawned from.
             quote, origin_notes = await asyncio.to_thread(_origin_context, origin, cfg)
             selection = selection or quote
@@ -1447,6 +1452,7 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
             source="portal",
             board=board,
             board_selection=list(body.board_selection),
+            item_task=item_task,
         )
         return StreamingResponse(stream, media_type="text/event-stream")
 

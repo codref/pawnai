@@ -7,7 +7,7 @@ from typing import Any
 from pawn_core.goals import slugify
 from pawn_core.vault import dump_frontmatter, parse_frontmatter
 
-TERMINAL_STATUSES = frozenset({"filed", "task", "dismissed"})
+TERMINAL_STATUSES = frozenset({"filed", "task", "dismissed", "muted", "planned", "done"})
 
 
 def _meta_str(value: Any) -> str:

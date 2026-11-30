@@ -428,6 +428,8 @@ export interface InboxItem {
   payload: Record<string, unknown>;
   created_at: string | null;
   updated_at: string | null;
+  /** Session title (latest analysis), when the source is a titled session. */
+  source_title?: string | null;
 }
 
 export interface ItemListParams {
@@ -446,7 +448,43 @@ export interface ItemsPage {
   total: number;
 }
 
-export type ItemAction = "file" | "task" | "todo" | "later" | "ignore" | "approve" | "reject" | "delete";
+export type ItemAction =
+  | "file"
+  | "task"
+  | "todo"
+  | "later"
+  | "ignore"
+  | "mute"
+  | "unmute"
+  | "check"
+  | "done"
+  | "approve"
+  | "reject"
+  | "delete";
+
+/** Reversible actions `/v1/items/bulk` accepts. */
+export type ItemBulkAction = "file" | "later" | "ignore" | "mute" | "unmute" | "check" | "done";
+
+export interface ItemsBulkResult {
+  count: number;
+  receipts: string[];
+}
+
+/** A muted source (`/v1/sources/muted`); counts are what the mute changed. */
+export interface MutedSource {
+  source_kind: string;
+  source_ref: string;
+  reason: string;
+  items: number;
+  observations: number;
+  subjects: number;
+  created_at: string | null;
+}
+
+export interface SourceMuteResult {
+  receipt: string;
+  source: MutedSource;
+}
 
 export interface ItemActionResult {
   receipt: string;
@@ -720,6 +758,8 @@ export interface SessionEventLink {
 export interface SessionSummary {
   session_id: string;
   title: string;
+  /** Muted: out of the Inbox, boards and night jobs until unmuted. */
+  muted?: boolean;
   updated_at?: string | null;
   created_at?: string | null;
   /** Wall-clock recording span. created_at is the segment insert time. */
@@ -964,12 +1004,23 @@ export interface PlannerBlock {
   items?: InboxItem[];
 }
 
+/**
+ * A Day checklist entry: an item with status `planned` (or `done`) and
+ * `payload.check_day`. `carried` marks an unresolved check from an earlier day
+ * shown on today.
+ */
+export interface PlannerCheck extends InboxItem {
+  carried: boolean;
+}
+
 export interface PlannerDay {
   date: string;
   events: PlannerEvent[];
   sessions: SessionSummary[];
   blocks: PlannerBlock[];
   other_items: InboxItem[];
+  /** Missing on servers before the checklist. */
+  checks?: PlannerCheck[];
   suggestions: PlannerSuggestion[];
   plan?: string;
   plan_path?: string | null;
@@ -1317,6 +1368,8 @@ export interface BoardSpec {
   threads?: string[];
   days?: number;
   expand?: boolean;
+  /** Also show muted sessions, items and subjects (off by default). */
+  include_muted?: boolean;
 }
 
 export interface BoardNote {
@@ -1597,6 +1650,10 @@ export interface PortalApi {
   listItems(params?: ItemListParams): Promise<ItemsPage>;
   itemAction(id: string, action: ItemAction, arg?: string): Promise<ItemActionResult>;
   deleteItems(body: ItemsDeleteBody): Promise<{ deleted: number; receipts: string[] }>;
+  bulkItems(ids: string[], action: ItemBulkAction, arg?: string): Promise<ItemsBulkResult>;
+  listMutedSources(): Promise<MutedSource[]>;
+  muteSource(sourceKind: string, sourceRef: string, reason?: string): Promise<SourceMuteResult>;
+  unmuteSource(sourceKind: string, sourceRef: string): Promise<SourceMuteResult>;
   listIdeas(status?: string): Promise<Idea[]>;
   captureIdea(line: string): Promise<string>;
   ideaAction(path: string, action: IdeaActionKind, title?: string): Promise<IdeaActionResult>;
@@ -1630,6 +1687,8 @@ export interface PortalApi {
 
   plannerDay(date?: string): Promise<PlannerDay>;
   plannerRange(from: string, to: string): Promise<PlannerRange>;
+  /** A free-form check on *date* (default today). */
+  createCheck(text: string, date?: string): Promise<InboxItem>;
   listPlannerEvents(from?: string, to?: string): Promise<PlannerEvent[]>;
   upsertPlannerEvent(body: PlannerEventCreate): Promise<PlannerEvent>;
   patchPlannerEvent(id: string, body: PlannerEventPatch): Promise<PlannerEvent>;
