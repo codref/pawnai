@@ -87,6 +87,24 @@ FIELDS: list[SettingField] = [
         "Catalog ids tried in order when the voice model fails before answering.",
         extra={"items": "model"},
     ),
+    SettingField(
+        "edge.intent_model",
+        "Desktop intent model",
+        "models",
+        "model",
+        "Model desktop assistants use to understand commands (JSON output, called on "
+        "every command). Pick a small, fast one. Empty uses the voice model.",
+        nullable=True,
+    ),
+    SettingField(
+        "edge.phrase_model",
+        "Desktop reply model",
+        "models",
+        "model",
+        "Model desktop assistants use to word short spoken replies. Empty uses the "
+        "desktop intent model.",
+        nullable=True,
+    ),
     # ── assistants ──
     SettingField(
         "devices.allow_device_model",
