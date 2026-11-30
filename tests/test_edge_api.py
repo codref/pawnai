@@ -24,7 +24,13 @@ from pawn_server.core import api_server, edge_api
 
 CONTRACTS = Path(__file__).resolve().parents[1] / "contracts" / "edge"
 AUTH = {"Authorization": "Bearer tok"}
-CATALOG = ["ollama@gemma3:1b", "ollama@gemma3:4b", "openai@gpt-4o-mini"]
+CATALOG = [
+    "ollama@gemma3:1b",
+    "ollama@gemma3:4b",
+    "openai@gpt-4o-mini",
+    "openrouter@deepseek/deepseek-v4.1-flash",
+    "openrouter@z-ai/glm-5.3-flash",
+]
 
 
 def parse_sse(text: str) -> list[tuple[str, dict]]:
@@ -78,8 +84,8 @@ def catalog(monkeypatch: pytest.MonkeyPatch) -> None:
         provider, _, name = model_id.partition("@")
         return SimpleNamespace(
             catalog_id=model_id,
-            litellm_model=f"{provider}/{name}",
-            api_base=None,
+            litellm_model=f"{'openai' if provider == 'openrouter' else provider}/{name}",
+            api_base="https://openrouter.ai/api/v1" if provider == "openrouter" else None,
             api_key=None,
             user_agent=None,
         )
@@ -152,7 +158,29 @@ def test_intent_retries_without_schema_when_refused(monkeypatch: pytest.MonkeyPa
     resp = _client().post("/v1/pawn/edge/intent", json=body, headers=AUTH)
     assert resp.status_code == 200
     assert resp.json()["content"] == {"intent": "unknown"}
-    assert len(calls) == 2 and "think" not in calls[0]
+    assert len(calls) == 2 and "think" not in calls[0]  # plain OpenAI: leave reasoning alone
+
+
+@pytest.mark.parametrize(
+    ("model", "think"),
+    [
+        ("ollama@gemma3:1b", False),
+        ("openrouter@deepseek/deepseek-v4.1-flash", False),  # → reasoning.effort none
+        ("openrouter@z-ai/glm-5.3-flash", "low"),  # GLM refuses to switch it off
+        ("openai@gpt-4o-mini", None),
+    ],
+)
+def test_reasoning_is_switched_off(monkeypatch: pytest.MonkeyPatch, model: str, think: Any) -> None:
+    seen: list[dict] = []
+
+    def fake_complete(**kwargs: Any) -> dict:
+        seen.append(kwargs)
+        return {"content": '{"intent": "unknown"}'}
+
+    monkeypatch.setattr(edge_api, "complete", fake_complete)
+    body = {"system": "s", "text": "t", "schema": {}, "model": model}
+    assert _client().post("/v1/pawn/edge/intent", json=body, headers=AUTH).status_code == 200
+    assert seen[0].get("think", None) == think
 
 
 def test_intent_unknown_model_is_422() -> None:
@@ -233,6 +261,25 @@ def test_phrase_error_event(monkeypatch: pytest.MonkeyPatch) -> None:
     resp = _client().post("/v1/pawn/edge/phrase", json=body, headers=AUTH)
     assert resp.status_code == 200
     assert parse_sse(resp.text) == golden
+
+
+def test_phrase_without_text_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    golden = parse_sse((CONTRACTS / "phrase_empty.sse").read_text(encoding="utf-8"))
+    seen: list[dict] = []
+
+    async def fake_acompletion(**kwargs: Any) -> Any:
+        seen.append(kwargs)
+
+        async def gen():
+            yield _chunk("")  # a reasoning model that spent max_tokens thinking
+
+        return gen()
+
+    monkeypatch.setattr(edge_api, "acompletion", fake_acompletion)
+    body = {"messages": [{"role": "user", "content": "ok"}], "model": "ollama@gemma3:4b"}
+    resp = _client().post("/v1/pawn/edge/phrase", json=body, headers=AUTH)
+    assert parse_sse(resp.text) == golden
+    assert seen[0]["think"] is False
 
 
 def test_phrase_needs_messages() -> None:
@@ -363,5 +410,9 @@ def test_warm_returns_at_once_and_starts_parts(
         deadline = time.monotonic() + 3
         while (not pinged or "small" not in whisper) and time.monotonic() < deadline:
             time.sleep(0.02)
-    assert pinged and pinged[0]["max_tokens"] == 1
+        while len(pinged) < 2 and time.monotonic() < deadline:
+            time.sleep(0.02)
+    # Each model the client named is loaded, so its first real call is warm.
+    assert sorted(c["model"] for c in pinged) == ["ollama/gemma3:1b", "ollama/gemma3:4b"]
+    assert all(c["max_tokens"] == 1 for c in pinged)
     assert "small" in whisper

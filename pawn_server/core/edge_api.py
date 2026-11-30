@@ -9,7 +9,7 @@ memory, no tools: one request, one model call. See docs/EDGE_PROTOCOL.md.
   → SSE ``delta {text}`` … ``done {model, ms}`` | ``error {message}``
 * ``POST /asr``     multipart ``file`` (WAV), ``language?``, ``prompt?``, ``model?``
   → ``{text, ms, model}``
-* ``POST /warm``    ``{parts: [llm, tts, asr]}`` → ``{ok, parts}`` (returns at once)
+* ``POST /warm``    ``{parts: [llm, tts, asr], models?, asr_model?}`` → ``{ok, parts}`` (returns at once)
 
 Speech stays on ``POST /v1/audio/speech`` (Kokoro, ``response_format=pcm``).
 """
@@ -75,6 +75,11 @@ class WarmRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     parts: list[str] = Field(default_factory=list)
+    # Catalog ids the client will call (its intent and phrase picks). Empty →
+    # the server's own intent model. Unknown ids are skipped.
+    models: list[str] = Field(default_factory=list)
+    # Whisper size for ``asr``; empty → edge.asr_model.
+    asr_model: Optional[str] = None
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -138,6 +143,28 @@ def _selection(cfg: Any, model_id: str) -> Any:
     return apply_model_selection(local, model_id) if model_id else active_selection(local)
 
 
+def _reasoning_off(selection: Any) -> Any:
+    """``think`` value that turns the reasoning trace off, or None to leave it.
+
+    Edge calls have tiny budgets (an intent JSON, one spoken sentence): a model
+    that reasons by default spends all of ``max_tokens`` on the trace and
+    returns no text. Ollama gets ``think: false`` (on ``/api/chat``, the only
+    Ollama route that honours it); OpenRouter gets ``reasoning.effort: none``,
+    or ``low`` for models that refuse to switch it off (GLM).
+    """
+    from pawn_agent.utils.model_catalog import (  # noqa: PLC0415
+        _is_openrouter,
+        reasoning_mandatory,
+    )
+
+    model = str(selection.litellm_model or "")
+    if model.startswith(("ollama/", "ollama_chat/")):
+        return False
+    if _is_openrouter(selection.api_base):
+        return "low" if reasoning_mandatory(model or selection.catalog_id) else False
+    return None
+
+
 def _call_kwargs(selection: Any) -> dict[str, Any]:
     from pawn_agent.utils.model_catalog import completion_headers  # noqa: PLC0415
 
@@ -147,9 +174,9 @@ def _call_kwargs(selection: Any) -> dict[str, Any]:
     headers = completion_headers(selection, _SESSION)
     if headers:
         kwargs["extra_headers"] = headers
-    if str(selection.litellm_model).startswith(("ollama/", "ollama_chat/")):
-        # Thinking models (qwen3, …) would spend the whole budget on a trace.
-        kwargs["think"] = False
+    think = _reasoning_off(selection)
+    if think is not None:
+        kwargs["think"] = think
     return kwargs
 
 
@@ -170,9 +197,11 @@ def complete(**kwargs: Any) -> dict[str, Any]:
 
 async def acompletion(**kwargs: Any) -> Any:
     import litellm  # noqa: PLC0415
-    from sallm.llm import prepare_completion_kwargs  # noqa: PLC0415
+    from sallm.llm import _ollama_chat_model, prepare_completion_kwargs  # noqa: PLC0415
 
     model = kwargs.pop("model")
+    if "think" in kwargs:
+        model = _ollama_chat_model(model)  # what sallm.llm.complete does too
     return await litellm.acompletion(model=model, **prepare_completion_kwargs(model, kwargs))
 
 
@@ -240,10 +269,17 @@ async def stream_phrase(cfg: Any, body: PhraseRequest, model_id: str) -> AsyncIt
                 kwargs[key] = value
         messages = [m.model_dump() for m in body.messages]
         stream = await acompletion(messages=messages, stream=True, **kwargs)
+        produced = False
         async for chunk in stream:
             text = _delta_text(chunk)
             if text:
+                produced = True
                 yield _sse("delta", {"text": text})
+        if not produced:
+            # Usually a reasoning trace that ate max_tokens. An error (not an
+            # empty ``done``) lets the client fall back to its local model.
+            yield _sse("error", {"message": f"{_label(selection, model_id)} returned no text"})
+            return
     except Exception as exc:  # noqa: BLE001
         logger.warning("edge phrase failed: %s", exc)
         yield _sse("error", {"message": str(exc) or exc.__class__.__name__})
@@ -439,25 +475,40 @@ def build_router(
             "model": f"faster-whisper/{size}",
         }
 
-    def _warm_llm(cfg: Any) -> None:
-        model_id = resolve_model(cfg, None, "intent")
-        kwargs = _call_kwargs(_selection(cfg, model_id))
-        complete(messages=[{"role": "user", "content": "ok"}], max_tokens=1, **kwargs)
+    def _warm_llm(cfg: Any, body: WarmRequest) -> None:
+        picked: list[str] = []
+        for raw in body.models or [""]:
+            try:
+                model_id = resolve_model(cfg, raw or None, "intent")
+            except HTTPException:
+                logger.info("edge warm: skipping unknown model %r", raw)
+                continue
+            if model_id not in picked:
+                picked.append(model_id)
+        for model_id in picked:
+            # One token loads the model (Ollama keeps it resident for keep_alive).
+            kwargs = _call_kwargs(_selection(cfg, model_id))
+            complete(messages=[{"role": "user", "content": "ok"}], max_tokens=1, **kwargs)
+            logger.info("edge warm: %s ready", model_id or "(background)")
 
-    def _warm_tts(cfg: Any) -> None:
+    def _warm_tts(cfg: Any, _body: WarmRequest) -> None:
         if get_tts_engine is None:
             return
         engine = get_tts_engine(cfg)
         engine._get_pipeline(engine._resolve_lang(getattr(cfg, "tts_language", "en") or "en"))
 
-    def _warm_asr(cfg: Any) -> None:
-        _asr.model(cfg, resolve_asr_size(cfg, None))
+    def _warm_asr(cfg: Any, body: WarmRequest) -> None:
+        try:
+            size = resolve_asr_size(cfg, body.asr_model)
+        except HTTPException:
+            size = resolve_asr_size(cfg, None)
+        _asr.model(cfg, size)
 
     warmers = {"llm": _warm_llm, "tts": _warm_tts, "asr": _warm_asr}
 
-    async def _run_warm(part: str, cfg: Any) -> None:
+    async def _run_warm(part: str, cfg: Any, body: WarmRequest) -> None:
         try:
-            await asyncio.to_thread(warmers[part], cfg)
+            await asyncio.to_thread(warmers[part], cfg, body)
         except Exception as exc:  # noqa: BLE001
             logger.info("edge warm %s failed: %s", part, exc)
         finally:
@@ -470,7 +521,7 @@ def build_router(
             if part not in warmers or part in warming:
                 continue
             warming.add(part)
-            task = asyncio.get_running_loop().create_task(_run_warm(part, cfg))
+            task = asyncio.get_running_loop().create_task(_run_warm(part, cfg, body))
             tasks.add(task)
             task.add_done_callback(tasks.discard)
             started.append(part)
