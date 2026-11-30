@@ -3139,7 +3139,10 @@ async def pawn_voice(body: PawnVoiceRequest, cfg: Any = Depends(_get_cfg)) -> St
     if not message:
         raise HTTPException(status_code=422, detail="message is required")
     lang = (body.lang or "it").strip().lower()[:5] or "it"
-    voice = VoiceProfile(access=parse_access(body.access), lang=lang)
+    voice_devices = getattr(cfg, "devices", None)
+    max_sentences = max(1, int(getattr(voice_devices, "voice_max_sentences", 6) or 6))
+    max_chars = max(80, int(getattr(voice_devices, "voice_max_chars", 800) or 800))
+    voice = VoiceProfile(access=parse_access(body.access), lang=lang, max_sentences=max_sentences)
     loop = asyncio.get_running_loop()
     _schedule_idle_reset(loop, cfg.api_model_idle_timeout_minutes * 60)
     keepalive = float(getattr(cfg.api, "stream_keepalive_seconds", 10.0))
@@ -3252,7 +3255,10 @@ async def pawn_voice(body: PawnVoiceRequest, cfg: Any = Depends(_get_cfg)) -> St
             elif event == "result":
                 run_id = data.run_id
                 speech, screen, controls = split_voice_reply(
-                    voice_answer_body(data.response or ""), lang[:2]
+                    voice_answer_body(data.response or ""),
+                    lang[:2],
+                    max_sentences=max_sentences,
+                    max_chars=max_chars,
                 )
                 answer: dict[str, Any] = {
                     "content": speech,

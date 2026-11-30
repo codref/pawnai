@@ -55,7 +55,7 @@ them.
 | event | data | client action |
 |---|---|---|
 | `progress` | `{kind, text}` | Optional status line ("Ran planner_day"). Never speak it. |
-| `answer` | `{content, access, controls[], display?}` | `content` is spoken (at most about 3 sentences). `display` is Markdown for the screen only, never spoken. |
+| `answer` | `{content, access, controls[], display?}` | `content` is spoken: at most `devices.voice_max_sentences` (default 6) / `voice_max_chars` (800). `display` is Markdown for the screen only, never spoken. When the answer was longer than that, `content` stops at a sentence and ends with "Il resto è sullo schermo." and `display` holds the complete text: show it. |
 | `error` | `{message}` | Say a short failure line. The turn has no answer. |
 | `done` | `{conversation, run_id?, access?, model?}` | Always last. `run_id` matches `agent_runs`. `model` is the catalog id that answered. |
 

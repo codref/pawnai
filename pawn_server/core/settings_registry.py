@@ -123,6 +123,24 @@ FIELDS: list[SettingField] = [
         min=0,
     ),
     SettingField(
+        "devices.voice_max_sentences",
+        "Spoken answer sentences",
+        "assistants",
+        "int",
+        "Most sentences an assistant says aloud per answer. Anything longer is shown in "
+        "full on the assistant's screen instead of being cut.",
+        min=1,
+        apply="new_chats",
+    ),
+    SettingField(
+        "devices.voice_max_chars",
+        "Spoken answer characters",
+        "assistants",
+        "int",
+        "Character cap on the spoken part of an answer (the rest goes to the screen).",
+        min=80,
+    ),
+    SettingField(
         "devices.mirror_voice_to_portal",
         "Mirror voice to portal",
         "assistants",

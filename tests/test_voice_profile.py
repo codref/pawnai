@@ -76,7 +76,7 @@ def test_to_speech_text_flattens_markdown() -> None:
         "## Sessioni\n\n- **Riunione Acme** del 3 marzo\n- `standup` [link](http://x.y)\n\n"
         "Vuoi il riassunto? Posso anche altro. E altro ancora. E basta."
     )
-    out = to_speech_text(raw)
+    out = to_speech_text(raw, max_sentences=3)
     assert "#" not in out and "*" not in out and "`" not in out and "http" not in out
     assert out.startswith("Sessioni. Riunione Acme del 3 marzo. standup link.")
     assert out.count(".") + out.count("?") <= 4
@@ -187,3 +187,38 @@ def test_voice_endpoint_nudges_once_when_only_tools_ran(
     assert answer["content"] == "Hai tre sessioni, l'ultima è la demo con Sean."
     assert answer["display"] == "- sean-demo-1124: 1h 02m"
     assert "[tool]" not in answer["content"]
+
+
+def test_long_answer_goes_to_screen_instead_of_being_cut() -> None:
+    from pawn_agent.core.voice_profile import split_voice_reply
+
+    body = " ".join(f"Frase numero {i}." for i in range(1, 10)) + " [[SCREEN]]\n- dettaglio"
+    speech, screen, _ = split_voice_reply(body, "it", max_sentences=3)
+    assert speech == "Frase numero 1. Frase numero 2. Frase numero 3. Il resto è sullo schermo."
+    assert screen.startswith("Frase numero 1.") and "Frase numero 9." in screen
+    assert screen.endswith("- dettaglio")
+
+
+def test_char_budget_cuts_at_sentence_boundary() -> None:
+    from pawn_agent.core.voice_profile import fit_speech
+
+    text = "Prima frase abbastanza lunga. " + "Seconda frase " * 20 + "."
+    speech, cut = fit_speech(text, max_sentences=6, max_chars=120)
+    assert speech == "Prima frase abbastanza lunga." and cut
+    assert fit_speech("Breve.", max_chars=120) == ("Breve.", False)
+
+
+def test_short_answer_is_untouched() -> None:
+    from pawn_agent.core.voice_profile import split_voice_reply
+
+    assert split_voice_reply("Sono le nove. Hai la riunione alle dieci.", "it") == (
+        "Sono le nove. Hai la riunione alle dieci.",
+        "",
+        [],
+    )
+
+
+def test_voice_prompt_budget_follows_setting() -> None:
+    extra = VoiceProfile(max_sentences=4).system_extra()
+    assert "up to about 4 sentences" in extra and "dimmi di più" in extra
+    assert VoiceProfile(max_sentences=4).fingerprint() != VoiceProfile().fingerprint()

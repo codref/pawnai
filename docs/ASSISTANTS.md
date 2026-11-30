@@ -45,6 +45,8 @@ devices:
   voice_fallback_models: [ollama@gemma4:4b] # tried when the voice model fails
   allow_device_model: true       # honour the model an assistant picked
   session_idle_hours: 8          # a device's rolling voice session rolls over after this
+  voice_max_sentences: 6         # spoken per answer; the full text goes to the screen
+  voice_max_chars: 800           # character cap on the spoken part
   access_request_timeout_s: 60   # time the phone has to approve
   access_max_minutes: 30         # longest full-access grant
   wake_dir: ""                   # default {state_dir}/wake

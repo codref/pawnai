@@ -495,6 +495,10 @@ class DevicesConfig(BaseModel):
     allow_device_model: bool = True
     # A device's voice session idle longer than this rolls over to a new one.
     session_idle_hours: float = 8.0
+    # Spoken-answer budget per voice turn. Longer answers are not cut off: the
+    # speech stops at a sentence boundary and the full text goes to the screen.
+    voice_max_sentences: int = 6
+    voice_max_chars: int = 800
 
 
 class EdgeConfig(BaseModel):
