@@ -24,14 +24,21 @@ Access = Literal["chat", "full"]
 
 _LANG_NAMES = {"it": "Italian", "en": "English"}
 
+# Spoken-answer budget (devices.voice_max_sentences / voice_max_chars). What does not
+# fit is never dropped: split_voice_reply moves it to the screen.
+DEFAULT_MAX_SENTENCES = 6
+DEFAULT_MAX_CHARS = 800
+
 
 @dataclass(frozen=True)
 class VoiceProfile:
     access: Access = "chat"
     lang: str = "it"
+    # Spoken-answer budget (devices.voice_max_sentences); the rest goes to the screen.
+    max_sentences: int = DEFAULT_MAX_SENTENCES
 
     def fingerprint(self) -> tuple:
-        return ("voice", self.access, self.lang)
+        return ("voice", self.access, self.lang, self.max_sentences)
 
     def system_extra(self) -> str:
         lang = _LANG_NAMES.get(self.lang, self.lang)
@@ -39,19 +46,22 @@ class VoiceProfile:
             "VOICE MODE: your answer is spoken aloud by a home voice assistant. Voice comes first: "
             "the user is listening, maybe not looking at a screen.",
             f"- Reply in {lang} unless the user clearly speaks another language.",
-            "- Say the answer itself in one or two short sentences (under 40 words), the way a "
-            "person would say it. Never use lists, tables, markdown, emoji, code, file paths or URLs "
-            "in the spoken part.",
+            "- Talk the way a person would in a conversation: usually one to three sentences. When "
+            "the user asks you to explain, tell, compare or go deeper, say as much as the answer "
+            f"needs, up to about {self.max_sentences} sentences. Never use lists, tables, markdown, "
+            "emoji, code, file paths or URLs in the spoken part.",
+            "- If the user says \"tell me more\", \"go on\", \"dimmi di più\" or \"continua\", "
+            "carry on from where you stopped without repeating yourself.",
             "- Tool results are for you to read, not to recite: interpret them and say what they "
             "mean. Never read out ids, slugs, segment counts, durations lists, timestamps or raw "
             "numbers; round and summarise (\"about an hour\", \"three sessions this week\").",
             "- After using tools you must always end with a spoken answer, never with tool output.",
             "- Say numbers, dates and times the way a person would say them aloud.",
             "- Ask at most one short question, only if you really need it.",
-            "- If there are details worth seeing (names, a list, figures, a longer analysis), you may "
-            "add them AFTER a line containing only [[SCREEN]], as short markdown for the phone's "
-            "screen. The spoken part before it must still answer on its own; you may say the "
-            "details are on the screen. Never put the answer only on the screen.",
+            "- If there are details worth seeing (names, a list, figures, steps, a longer analysis), "
+            "add the complete version AFTER a line containing only [[SCREEN]], as markdown for the "
+            "device's screen. The spoken part before it must still answer on its own; you may say "
+            "the details are on the screen. Never put the answer only on the screen.",
         ]
         if self.access == "chat":
             lines.append(
@@ -61,8 +71,8 @@ class VoiceProfile:
             )
         else:
             lines.append(
-                "- Full access is unlocked: you may use tools. Summarise results in one or "
-                "two spoken sentences; never read out raw listings."
+                "- Full access is unlocked: you may use tools. Summarise results in a few "
+                "spoken sentences; never read out raw listings (they belong on the screen)."
             )
         lines.append(
             "- The voice device obeys two control tags. End your reply with [[END]] when the "
@@ -103,6 +113,7 @@ VOICE_NUDGE = {
     "aloud, interpreting the tool results you already have. Put any details after [[SCREEN]].",
 }
 _ON_SCREEN = {"it": "Ti ho messo i dettagli sullo schermo.", "en": "I've put the details on the screen."}
+_REST_ON_SCREEN = {"it": "Il resto è sullo schermo.", "en": "The rest is on the screen."}
 
 
 def voice_answer_body(response: str) -> str:
@@ -119,19 +130,31 @@ def voice_answer_body(response: str) -> str:
     return "\n".join(ln for ln in text.splitlines() if not ln.startswith("[tool]")).strip()
 
 
-def split_voice_reply(body: str, lang: str = "it") -> tuple[str, str, list[str]]:
+def split_voice_reply(
+    body: str,
+    lang: str = "it",
+    *,
+    max_sentences: int = DEFAULT_MAX_SENTENCES,
+    max_chars: int = DEFAULT_MAX_CHARS,
+) -> tuple[str, str, list[str]]:
     """Split an answer into (speech, screen markdown, controls).
 
-    The speech is flattened by :func:`to_speech_text`; the screen part is what came after
-    ``[[SCREEN]]``. Control tags are honoured wherever they appear.
+    The speech is flattened by :func:`fit_speech`; the screen part is what came after
+    ``[[SCREEN]]``. Nothing is thrown away: when the spoken part is over budget, the
+    speech stops at a sentence boundary and says the rest is on the screen, and the
+    complete spoken text is put on the screen ahead of any ``[[SCREEN]]`` part.
+    Control tags are honoured wherever they appear.
     """
     m = _SCREEN_RE.search(body or "")
     spoken, screen = (body[: m.start()], body[m.end():]) if m else (body or "", "")
     spoken, c1 = extract_controls(spoken)
     screen, c2 = extract_controls(screen)
     controls = list(dict.fromkeys(c1 + c2))
-    speech = to_speech_text(spoken)
+    speech, cut = fit_speech(spoken, max_sentences=max_sentences, max_chars=max_chars)
     screen = screen.strip()
+    if cut:
+        screen = spoken.strip() + (f"\n\n{screen}" if screen else "")
+        speech = f"{speech} {_REST_ON_SCREEN.get(lang, _REST_ON_SCREEN['en'])}".strip()
     if not speech and screen:
         speech = _ON_SCREEN.get(lang, _ON_SCREEN["en"])
     return speech, screen, controls
@@ -159,8 +182,35 @@ _EMPH_RE = re.compile(r"(\*\*|__|\*|_|~~)(?=\S)(.+?)(?<=\S)\1")
 _SENT_RE = re.compile(r"(?<=[.!?…])\s+")
 
 
-def to_speech_text(text: str, *, max_sentences: int = 3, max_chars: int = 400) -> str:
+def to_speech_text(
+    text: str, *, max_sentences: int = DEFAULT_MAX_SENTENCES, max_chars: int = DEFAULT_MAX_CHARS
+) -> str:
     """Flatten markdown-ish agent output into a short speakable string."""
+    return fit_speech(text, max_sentences=max_sentences, max_chars=max_chars)[0]
+
+
+def fit_speech(
+    text: str, *, max_sentences: int = DEFAULT_MAX_SENTENCES, max_chars: int = DEFAULT_MAX_CHARS
+) -> tuple[str, bool]:
+    """Flatten ``text`` for speech and fit it to the budget; True when something was left out.
+
+    Cuts at sentence boundaries; only a single over-long first sentence is cut mid-way.
+    """
+    sentences = _speech_sentences(text)
+    out: list[str] = []
+    for sentence in sentences[: max(1, max_sentences)]:
+        if out and len(" ".join([*out, sentence])) > max_chars:
+            break
+        out.append(sentence)
+    spoken = " ".join(out)
+    cut = len(out) < len(sentences)
+    if len(spoken) > max_chars:
+        spoken = spoken[:max_chars].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+        cut = True
+    return spoken, cut
+
+
+def _speech_sentences(text: str) -> list[str]:
     s = text or ""
     s = _FENCE_RE.sub(" ", s)
     s = _WIKI_LINK_RE.sub(r"\1", s)
@@ -175,9 +225,4 @@ def to_speech_text(text: str, *, max_sentences: int = 3, max_chars: int = 400) -
     lines = [ln.strip() for ln in s.splitlines() if ln.strip()]
     lines = [ln if ln[-1] in ".!?…:;," else ln + "." for ln in lines]
     s = re.sub(r"\s+", " ", " ".join(lines)).strip()
-    sentences = [p for p in _SENT_RE.split(s) if p]
-    out = " ".join(sentences[:max_sentences])
-    if len(out) > max_chars:
-        cut = out[:max_chars].rsplit(" ", 1)[0].rstrip(",;:")
-        out = cut + "…"
-    return out
+    return [p for p in _SENT_RE.split(s) if p]
