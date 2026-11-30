@@ -1,9 +1,24 @@
 // User boards in the sidebar: list, create, rename, tag, file, archive,
 // delete. The graph of one board lives in its brainmap store.
-import { defineStore } from "pinia";
+import { defineStore, getActivePinia } from "pinia";
 import { computed, ref } from "vue";
+import { Notify } from "quasar";
 import { api, type Board, type BoardCreate, type BoardPatch } from "@/api";
 import { notifyError } from "@/lib/errors";
+import { pinnable } from "@/lib/brainmap/graph";
+import { openBrainmap } from "@/router";
+import { useBrainmapStore } from "@/stores/brainmap";
+
+/** What the board picker sends: the cards, and optionally their strings. */
+export interface BoardPick {
+  ids: string[];
+  /** The cards plus what they are tied to; offered as "bring its strings". */
+  web?: string[];
+  /** Board the cards come from (it is reloaded; on Items they are filed away). */
+  from?: string;
+  /** Prefill for "new board". */
+  title?: string;
+}
 
 export const useBoardsStore = defineStore("boards", () => {
   const boards = ref<Board[]>([]);
@@ -16,6 +31,21 @@ export const useBoardsStore = defineStore("boards", () => {
   /** User boards, newest first (the built-in Items board is listed apart). */
   const userBoards = computed(() => boards.value.filter((b) => b.kind !== "items"));
   const pinned = computed(() => userBoards.value.filter((b) => b.pinned));
+  /** Node id → user boards that pin it (an item there is filed off the Items board). */
+  const pinnedIn = computed(() => {
+    const out = new Map<string, Board[]>();
+    for (const b of userBoards.value) {
+      for (const p of b.pins) if (!b.hidden.includes(p)) out.set(p, [...(out.get(p) ?? []), b]);
+    }
+    return out;
+  });
+  /** Boards to offer first as drop targets: pinned, then most recent. */
+  const dropTargets = computed(() => [
+    ...pinned.value,
+    ...userBoards.value.filter((b) => !b.pinned && !b.archived),
+  ]);
+  /** The open "send to board" dialog (BoardPicker, mounted once in App). */
+  const picker = ref<BoardPick | null>(null);
 
   async function refresh(): Promise<void> {
     try {
@@ -90,6 +120,58 @@ export const useBoardsStore = defineStore("boards", () => {
     }
   }
 
+  function openPicker(pick: BoardPick): void {
+    const ids = pick.ids.filter(pinnable);
+    if (!ids.length) return;
+    if (!loaded.value) void refresh();
+    picker.value = { ...pick, ids };
+  }
+
+  /** Reload the open brainmap stores that a pin changed. */
+  function reloadGraphs(names: (string | undefined)[]): void {
+    if (!getActivePinia()) return;
+    for (const n of new Set(names)) {
+      if (!n) continue;
+      const s = useBrainmapStore(n);
+      if (s.loaded) void s.load();
+    }
+  }
+
+  /** Pin cards onto a board (existing name) or a new one (title). */
+  async function sendToBoard(
+    target: { name?: string; title?: string },
+    ids: string[],
+    from?: string,
+  ): Promise<Board | null> {
+    const clean = ids.filter(pinnable);
+    if (!clean.length) return null;
+    let b: Board | null = null;
+    if (target.name) {
+      if (target.name === from) return null;
+      try {
+        b = await api().pinToBoard(target.name, clean);
+        upsert(b);
+      } catch (e) {
+        notifyError(e, "Could not pin to the board");
+        return null;
+      }
+    } else if (target.title?.trim()) {
+      b = await create({ title: target.title.trim(), kind: "manual", nodes: clean });
+      if (!b) return null;
+    } else return null;
+    const items = clean.filter((i) => i.startsWith("item:")).length;
+    reloadGraphs([from, b.name, items ? "items" : undefined]);
+    const what = items && items === clean.length ? `${items} item(s)` : `${clean.length} card(s)`;
+    const board = b;
+    Notify.create({
+      message: `Sent ${what} to “${board.title}”${items ? " (filed off the Items board)" : ""}.`,
+      position: "bottom-right",
+      timeout: 3000,
+      actions: [{ label: "Open", color: "accent", handler: () => openBrainmap(board.name) }],
+    });
+    return b;
+  }
+
   function takePrompt(name: string): string {
     const p = pendingPrompt.value[name] ?? "";
     if (p) {
@@ -114,6 +196,11 @@ export const useBoardsStore = defineStore("boards", () => {
     patch,
     remove,
     pin,
+    pinnedIn,
+    dropTargets,
+    picker,
+    openPicker,
+    sendToBoard,
     takePrompt,
   };
 });

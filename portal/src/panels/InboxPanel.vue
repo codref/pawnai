@@ -27,11 +27,13 @@ import {
 import AnnotationLayer from "@/components/AnnotationLayer.vue";
 import StatusBadge from "@/components/StatusBadge.vue";
 import ItemCard from "@/components/ItemCard.vue";
+import { useBoardsStore } from "@/stores/boards";
 import SegmentedControl from "@/components/SegmentedControl.vue";
 import type { SegmentOption } from "@/lib/segment";
 
 const props = defineProps<{ tabId: string }>();
 const inbox = useInboxStore();
+const boards = useBoardsStore();
 const tabs = useTabsStore();
 
 const SECTIONS: { id: InboxSection; label: string; icon: string }[] = [
@@ -328,6 +330,7 @@ function itemLocal(item: InboxItem): LocalAction[] {
   }
   if (item.note_key) out.push({ label: "Open note", icon: "description", run: () => openFile(item.note_key!, { pin: true }) });
   out.push({ label: "Show on brainmap", icon: "hub", run: () => openBrainmap("items", `item:${item.id}`) });
+  out.push({ label: "Send to a board…", icon: "move_to_inbox", run: () => boards.openPicker({ ids: [`item:${item.id}`] }) });
   if (item.source_ref) {
     out.push({
       label: "Show items from this source",
@@ -530,6 +533,18 @@ const sectionCount = (s: InboxSection) =>
           </span>
           <template v-if="selectedIds.length">
             <q-btn
+              flat
+              dense
+              no-caps
+              size="sm"
+              icon="move_to_inbox"
+              label="To board"
+              class="q-ml-sm"
+              @click="boards.openPicker({ ids: selectedIds.map((i) => `item:${i}`) })"
+            >
+              <q-tooltip>Send the selected items to a board</q-tooltip>
+            </q-btn>
+            <q-btn
               v-if="inbox.scope !== 'muted'"
               flat
               dense
@@ -685,6 +700,7 @@ const sectionCount = (s: InboxSection) =>
               :key="item.id"
               :item="item"
               :selected="selected.has(item.id)"
+              :drag-ids="selected.has(item.id) ? selectedIds : null"
               :focused="cursor === item.id"
               :busy="inbox.busy.has(item.id)"
               :source-link="inbox.groupBy !== 'session' && Boolean(item.source_ref)"

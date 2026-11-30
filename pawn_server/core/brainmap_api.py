@@ -78,6 +78,7 @@ def build_router(get_cfg: Callable[..., Any], require_token: Callable[..., Any])
         kinds: Optional[str] = None,
         focus: str = "",
         limit: int = 150,
+        show_filed: bool = False,
         cfg: Any = Depends(get_cfg),
     ) -> dict:
         return await _call(
@@ -88,6 +89,7 @@ def build_router(get_cfg: Callable[..., Any], require_token: Callable[..., Any])
             kinds=_split(kinds),
             focus=focus,
             limit=limit,
+            show_filed=show_filed,
         )
 
     @router.get("/{board}/spill/{subject_id}")

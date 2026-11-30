@@ -2802,9 +2802,10 @@ export class MockApi implements PortalApi {
 
   // ── brainmaps ───────────────────────────────────────────────────────────
 
-  async brainmap(board: string, _params: BrainGraphParams = {}): Promise<BrainGraph> {
+  async brainmap(board: string, params: BrainGraphParams = {}): Promise<BrainGraph> {
     await sleep(120);
-    return board === "items" ? this.brain.graph() : this.boards.graph(board);
+    if (board !== "items") return this.boards.graph(board);
+    return fileItems(this.brain.graph(), this.boards.list(false), params);
   }
 
   async brainmapSpill(_board: string, subjectId: string): Promise<{ nodes: BrainNode[]; edges: BrainEdge[] }> {
@@ -2948,4 +2949,28 @@ export class MockApi implements PortalApi {
     this.writeKey(key, `# Agent output\n\nWritten at ${nowIso()}.\n`);
     this.publish([key], "agent", uid());
   }
+}
+
+/** Items board: items pinned to a live user board are filed there and leave it. */
+function fileItems(g: BrainGraph, boards: Board[], params: BrainGraphParams): BrainGraph {
+  const filed = new Map<string, { name: string; title: string }[]>();
+  for (const b of boards) {
+    if (b.kind === "items") continue;
+    for (const p of b.pins) {
+      if (p.startsWith("item:") && !b.hidden.includes(p)) filed.set(p, [...(filed.get(p) ?? []), { name: b.name, title: b.title }]);
+    }
+  }
+  const nodes = g.nodes.map((n) => (filed.has(n.id) ? { ...n, meta: { ...n.meta, boards: filed.get(n.id) } } : n));
+  const meta = { name: "items", title: "Items", kind: "items" as const, filed_count: 0, show_filed: !!params.show_filed };
+  meta.filed_count = nodes.filter((n) => filed.has(n.id)).length;
+  if (params.show_filed || !filed.size) return { ...g, nodes, meta };
+  let keep = nodes.filter((n) => !filed.has(n.id) || n.id === params.focus);
+  let ids = new Set(keep.map((n) => n.id));
+  let edges = g.edges.filter((e) => ids.has(e.from) && ids.has(e.to));
+  const tied = new Set(edges.flatMap((e) => [e.from, e.to]));
+  keep = keep.filter((n) => (n.kind !== "person" && n.kind !== "session") || tied.has(n.id));
+  ids = new Set(keep.map((n) => n.id));
+  edges = edges.filter((e) => ids.has(e.from) && ids.has(e.to));
+  const suggestions = g.suggestions.filter((x) => ids.has(x.from) && ids.has(x.to));
+  return { ...g, nodes: keep, edges, suggestions, meta };
 }

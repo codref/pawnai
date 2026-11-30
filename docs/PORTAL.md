@@ -117,7 +117,7 @@ The code is in two parts:
 - **UI** (`portal/src/components/brainmap/`): the board, cards, strings, dossier and queue.
 
 API, under `/v1/portal/brainmaps/{board}`:
-- `GET` returns the graph (`statuses`, `kinds`, `focus`, `limit`)
+- `GET` returns the graph (`statuses`, `kinds`, `focus`, `limit`; on `items` also `show_filed`)
 - `GET …/spill/{subject_id}`
 - `POST …/strings` `{from, to, role}`
 - `DELETE …/strings/{edge_id}`
@@ -143,7 +143,11 @@ Other ways to start one:
 - **Search on a board** → More → *Board from search results*.
 - **Chat header** → *Board from this chat*: the chat becomes the board's chat and its first turn asks Pawn to propose the cards it is about.
 
-On a user board, `P` (or the selection bar) pins the selection to another board, **Take off the board** hides a card, and note cards can be tied to any card (a string to a note only says what it is about; it needs no emergence).
+**Sending cards to a board.** On any board (the Items board too), `P`, the card's **Send to a board** verb, the dossier's *Pin to a board…* or the selection bar opens one picker. By default it brings the card's strings along: the subjects, people and tapes it is tied to (`webFor` in `lib/brainmap/graph.ts`), never its sibling items. A quicker way is to drag a card: a tray of boards (pinned first, then most recent, plus *New board…*) appears at the bottom, and so do the sidebar's board rows. Drop the card on one and it springs back while it, or the whole selection if it is selected, goes there with its strings. From the Inbox, the **Send to a board** button on an item (click it, or drag it onto a sidebar board), the context menu, and **To board** on a multi-selection do the same. An item lists the boards it is on.
+
+**Filed items.** An open item pinned to a live (not archived) user board is *filed*: it leaves the Items board, and so do the people, tapes and subjects that only it tied to. Filter → *Items sent to boards (N)* (`?show_filed=true`) shows them again with a **FILED** stamp. Flying to a filed item (`focus`) still shows it. Take it off that board, or archive the board, and it is back on Items. Nothing is stored for this: it comes from the boards' `pins` (`boards.filed_item_ids`).
+
+On a user board, **Take off the board** hides a card, and note cards can be tied to any card (a string to a note only says what it is about; it needs no emergence).
 
 **Board chat.** A user board docks its chat on the right (`C` toggles it; the width is remembered). Click or shift-click cards to select them: the selection strip shows what the next message asks about. Every turn, not only the first, carries a snapshot of the board (selected cards first, then the rest by degree, capped at about 8,000 characters) and runs with the `board` skill under `BoardProfile`. Pawn never changes the board: `board_propose` writes ghost **strings**, **note cards**, **groups** (a new thread over some cards) and **pins**, which appear dashed on the board and in the queue. Accepting goes through the same tie / lasso / pin code as a gesture, so it becomes a training label with surface `board_chat`; burning a string is a `link` reject. The answer lists how many ghosts it left (`context.board_proposals`). `board_read --node ID` gives the model one card's evidence.
 

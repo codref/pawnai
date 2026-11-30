@@ -75,10 +75,17 @@ const ITEM_VERBS: { verb: string; icon: string; label: string }[] = [
   { verb: "task", icon: "task_alt", label: "Task" },
 ];
 
+/** Real cards can go to another board; ghosts, notes, scraps, people and tapes ride along. */
+const sendable = computed(
+  () => !props.node.proposed && !["note", "scrap", "person", "session"].includes(props.node.kind),
+);
+const filedOn = computed(() => (props.node.meta.boards ?? []).map((b) => b.title).join(", "));
+
 const verbs = computed(() => {
   const a = new Set(props.node.actions);
   const out: { verb: string; icon: string; label: string; hot?: boolean }[] = [];
   if (a.has("accept")) out.push({ verb: "accept", icon: "verified", label: "Accept" });
+  if (sendable.value) out.push({ verb: "pin_to", icon: "move_to_inbox", label: "Send to a board (drag it onto one, or P)" });
   for (const v of ITEM_VERBS) if (a.has(v.verb)) out.push(v);
   if (a.has("spill")) out.push({ verb: "spill", icon: "unfold_more_double", label: "Pull the thread" });
   if (a.has("remove")) out.push({ verb: "remove", icon: "remove_circle_outline", label: "Take off the board" });
@@ -136,6 +143,7 @@ const time = computed(() => {
       <div class="hdr">
         <span class="stamp">{{ stamp }}</span>
         <span v-if="node.meta.new" class="chip new">NEW</span>
+        <span v-if="filedOn" class="chip filed">FILED<q-tooltip>On {{ filedOn }}</q-tooltip></span>
         <span v-if="node.meta.proposal_id" class="chip ghost">{{ node.origin === "night" ? "NIGHT SHIFT" : "PAWN PROPOSES" }}</span>
         <span v-if="direction" class="chip" :class="direction.toLowerCase()">{{ direction }}</span>
         <span class="sp" />
@@ -334,6 +342,10 @@ const time = computed(() => {
 .chip.new {
   background: rgba(255, 210, 63, 0.2);
   color: #ffe27a;
+}
+.chip.filed {
+  background: rgba(168, 255, 120, 0.16);
+  color: #c4ff9e;
 }
 .chip.ghost {
   background: rgba(92, 225, 255, 0.14);

@@ -20,6 +20,7 @@ import FilesSidebar from "@/components/FilesSidebar.vue";
 import ResizeHandle from "@/components/ResizeHandle.vue";
 import TokenDialog from "@/components/TokenDialog.vue";
 import QuickDropDialog from "@/components/QuickDropDialog.vue";
+import BoardPicker from "@/components/BoardPicker.vue";
 import Workspace from "@/components/Workspace.vue";
 
 const auth = useAuthStore();
@@ -235,5 +236,6 @@ function signOut(): void {
     <ContextMenu v-if="ready" />
     <TokenDialog v-if="!MOCK_ENABLED && auth.needsToken" :submit="onToken" />
     <QuickDropDialog v-if="ready" />
+    <BoardPicker v-if="ready" />
   </q-layout>
 </template>

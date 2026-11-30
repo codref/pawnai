@@ -22,7 +22,7 @@ import { useBrainmapStore } from "@/stores/brainmap";
 import { useBoardsStore } from "@/stores/boards";
 import { openBrainmap } from "@/router";
 import { boardDef, kindMeta, KIND_FILTERS } from "@/lib/brainmap/boards";
-import { neighbourhood, searchGraph, isDone } from "@/lib/brainmap/graph";
+import { neighbourhood, pinnable, searchGraph, isDone, webFor } from "@/lib/brainmap/graph";
 import type { TieRole } from "@/lib/brainmap/rules";
 import {
   bounds,
@@ -341,7 +341,18 @@ function focusFromProp(): void {
 // ── pointer gestures ──────────────────────────────────────────────────────
 type Drag =
   | { type: "pan"; sx: number; sy: number; vx: number; vy: number; moved: boolean }
-  | { type: "card"; id: string; sx: number; sy: number; ox: number; oy: number; moved: boolean }
+  | {
+      type: "card";
+      id: string;
+      sx: number;
+      sy: number;
+      ox: number;
+      oy: number;
+      moved: boolean;
+      wasPinned: boolean;
+      /** Board under the pointer (tray chip or sidebar row): dropping sends the card there. */
+      drop: string | null;
+    }
   | { type: "tie"; from: string; to: Pt; target: string | null; ok: boolean | null; reason: string }
   | { type: "lasso"; poly: Pt[] };
 const drag = ref<Drag | null>(null);
@@ -364,7 +375,17 @@ function onPointerDown(ev: PointerEvent): void {
     } else {
       const b = sim?.byId.get(id);
       if (!b) return;
-      drag.value = { type: "card", id, sx: ev.clientX, sy: ev.clientY, ox: b.x, oy: b.y, moved: false };
+      drag.value = {
+        type: "card",
+        id,
+        sx: ev.clientX,
+        sy: ev.clientY,
+        ox: b.x,
+        oy: b.y,
+        moved: false,
+        wasPinned: !!b.pinned,
+        drop: null,
+      };
     }
   } else if (ev.shiftKey && ev.button === 0) {
     drag.value = { type: "lasso", poly: [toWorld(ev.clientX, ev.clientY)] };
@@ -402,6 +423,9 @@ function onPointerMove(ev: PointerEvent): void {
       b.y = d.oy + dy;
       b.pinned = true;
       reheat(sim, 0.12);
+      const hit = document.elementFromPoint(ev.clientX, ev.clientY)?.closest<HTMLElement>("[data-board-drop]");
+      const target = hit?.dataset.boardDrop ?? null;
+      d.drop = target && target !== props.board && pinnable(d.id) ? target : null;
     }
   } else if (d.type === "tie") {
     d.to = toWorld(ev.clientX, ev.clientY);
@@ -441,6 +465,15 @@ function onPointerUp(ev: PointerEvent): void {
     if (!d.moved) {
       if (ev.shiftKey) toggleSelected(d.id);
       else select(d.id);
+    } else if (d.drop) {
+      // Dropped on a board: the card springs back here and goes there.
+      const b = sim?.byId.get(d.id);
+      if (b) {
+        b.x = d.ox;
+        b.y = d.oy;
+        b.pinned = d.wasPinned;
+      }
+      dropOnBoard(d.drop, d.id);
     } else {
       layoutDirty = true;
       pluckEdgesOf(d.id, 18);
@@ -686,28 +719,29 @@ function queueSkip(): void {
 }
 
 // ── boards: pin elsewhere, new since last look ────────────────────────────
-const pinDialog = ref<{ ids: string[]; target: string | null; title: string } | null>(null);
-const pinTargets = computed(() =>
-  boardsStore.userBoards.filter((b) => b.name !== props.board).map((b) => ({ label: b.title, value: b.name })),
-);
-
+/** Send cards (and, by default, their strings) to another board. */
 function pinTo(ids: string[]): void {
-  const clean = ids.filter((i) => !i.startsWith("prop:") && !i.startsWith("note:"));
-  if (!clean.length) return;
-  if (!boardsStore.loaded) void boardsStore.refresh();
-  pinDialog.value = { ids: clean, target: null, title: "" };
+  const sel = ids.filter(pinnable);
+  if (!sel.length) return;
+  boardsStore.openPicker({ ids: sel, web: webFor(store.visible, sel), from: props.board });
 }
 
-async function submitPin(): Promise<void> {
-  const d = pinDialog.value;
-  if (!d) return;
-  pinDialog.value = null;
-  if (d.target) {
-    if (await boardsStore.pin(d.target, d.ids)) {
-      const t = boardsStore.byName.get(d.target)?.title ?? "the board";
-      Notify.create({ message: `Pinned ${d.ids.length} card(s) to “${t}”.`, position: "bottom-right", timeout: 2000 });
-    }
-  } else if (d.title.trim()) await spinOff(d.ids, d.title);
+/** Board tray: while a card is dragged, user boards to drop it on. */
+const NEW_BOARD = "__new__";
+const trayBoards = computed(() => boardsStore.dropTargets.filter((b) => b.name !== props.board).slice(0, 8));
+const trayOpen = computed(() => drag.value?.type === "card" && drag.value.moved);
+const trayHot = computed(() => (drag.value?.type === "card" ? drag.value.drop : null));
+
+function dropOnBoard(target: string, cardId: string): void {
+  const ids = store.selection.has(cardId) ? [...store.selection] : [cardId];
+  if (target === NEW_BOARD) {
+    pinTo(ids);
+    return;
+  }
+  void boardsStore.sendToBoard({ name: target }, webFor(store.visible, ids.filter(pinnable)), props.board).then((b) => {
+    if (b && store.selection.has(cardId)) store.setSelection([]);
+    if (b && selectedId.value && ids.includes(selectedId.value) && !store.custom) select(null);
+  });
 }
 
 const newCount = computed(() => store.newIds.size);
@@ -749,8 +783,8 @@ function onKey(ev: KeyboardEvent): void {
       roleMenu.value = null;
     } else if (scissors.value) scissors.value = false;
     else select(null);
-  } else if (k === "p" && store.selection.size) {
-    pinTo([...store.selection]);
+  } else if (k === "p" && (store.selection.size || selectedId.value)) {
+    pinTo(store.selection.size ? [...store.selection] : [selectedId.value!]);
   } else return;
   ev.preventDefault();
 }
@@ -844,6 +878,7 @@ watch(
 let ro: ResizeObserver | null = null;
 onMounted(() => {
   store.attach(props.focus);
+  if (!boardsStore.loaded) void boardsStore.refresh();
   document.addEventListener("visibilitychange", onVisibility);
   ro = new ResizeObserver(([entry]) => {
     size.w = entry.contentRect.width;
@@ -987,6 +1022,10 @@ const chipStyle = (p: Pt) => ({ left: `${toScreen(p).x}px`, top: `${toScreen(p).
               <q-item-section side><q-checkbox dense dark size="xs" :model-value="store.showDone" /></q-item-section>
               <q-item-section>Closed cards</q-item-section>
             </q-item>
+            <q-item v-if="!store.custom" clickable @click="store.setShowFiled(!store.showFiled)">
+              <q-item-section side><q-checkbox dense dark size="xs" :model-value="store.showFiled" /></q-item-section>
+              <q-item-section>Items sent to boards ({{ store.meta?.filed_count ?? 0 }})</q-item-section>
+            </q-item>
           </q-list>
         </q-menu>
       </q-btn>
@@ -1024,7 +1063,7 @@ const chipStyle = (p: Pt) => ({ left: `${toScreen(p).x}px`, top: `${toScreen(p).
               <q-item-section avatar><q-icon name="push_pin" /></q-item-section>
               <q-item-section>Pin selection to a board…</q-item-section>
             </q-item>
-            <q-item v-if="search.trim() && matches.size" v-close-popup clickable @click="pinDialog = { ids: [...matches], target: null, title: search.trim() }">
+            <q-item v-if="search.trim() && matches.size" v-close-popup clickable @click="boardsStore.openPicker({ ids: [...matches], title: search.trim(), from: board })">
               <q-item-section avatar><q-icon name="dashboard_customize" /></q-item-section>
               <q-item-section>Board from search results ({{ matches.size }})</q-item-section>
             </q-item>
@@ -1055,6 +1094,20 @@ const chipStyle = (p: Pt) => ({ left: `${toScreen(p).x}px`, top: `${toScreen(p).
       <button type="button" @click="pinTo([...store.selection])">Pin to a board (P)</button>
       <button v-if="store.custom" type="button" @click="store.removeCards([...store.selection])">Take off</button>
       <button type="button" @click="select(null)">Clear</button>
+    </div>
+
+    <div v-if="trayOpen" class="bm-tray">
+      <span class="tray-label">DROP ON A BOARD →</span>
+      <div
+        v-for="b in trayBoards"
+        :key="b.name"
+        class="tray-chip"
+        :class="{ hot: trayHot === b.name }"
+        :data-board-drop="b.name"
+      >
+        {{ b.title }}
+      </div>
+      <div class="tray-chip new" :class="{ hot: trayHot === NEW_BOARD }" :data-board-drop="NEW_BOARD">+ New board…</div>
     </div>
 
     <div v-if="store.loaded && !store.visible.nodes.length" class="bm-empty">
@@ -1181,48 +1234,6 @@ const chipStyle = (p: Pt) => ({ left: `${toScreen(p).x}px`, top: `${toScreen(p).
       </q-card>
     </q-dialog>
 
-    <q-dialog :model-value="!!pinDialog" @update:model-value="(v) => !v && (pinDialog = null)">
-      <q-card v-if="pinDialog" dark class="bm-dialog">
-        <q-card-section>
-          <div class="chip-title">PIN · {{ pinDialog.ids.length }} CARD(S)</div>
-          <div class="text-h6 q-mt-xs">Put these on a board</div>
-        </q-card-section>
-        <q-card-section class="q-pt-none">
-          <q-select
-            v-model="pinDialog.target"
-            dark
-            outlined
-            dense
-            clearable
-            emit-value
-            map-options
-            :options="pinTargets"
-            label="Existing board"
-          />
-          <div class="text-caption q-my-sm" style="color: #8fa3b8">or start a new one</div>
-          <q-input
-            v-model="pinDialog.title"
-            dark
-            outlined
-            dense
-            label="New board name"
-            :disable="!!pinDialog.target"
-            @keydown.enter="submitPin"
-          />
-        </q-card-section>
-        <q-card-actions align="right">
-          <q-btn flat no-caps label="Cancel" @click="pinDialog = null" />
-          <q-btn
-            unelevated
-            no-caps
-            class="neon"
-            :label="pinDialog.target ? 'Pin' : 'New board'"
-            :disable="!pinDialog.target && !pinDialog.title.trim()"
-            @click="submitPin"
-          />
-        </q-card-actions>
-      </q-card>
-    </q-dialog>
   </div>
 </template>
 
@@ -1408,6 +1419,46 @@ const chipStyle = (p: Pt) => ({ left: `${toScreen(p).x}px`, top: `${toScreen(p).
   border: 1px solid rgba(92, 225, 255, 0.4);
   padding: 0 6px;
   cursor: pointer;
+}
+.bm-tray {
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  align-items: center;
+  max-width: calc(100% - 32px);
+  padding: 8px 12px;
+  font: 11px var(--pawn-mono);
+  letter-spacing: 0.06em;
+  color: #cfe9f5;
+  background: rgba(5, 8, 12, 0.92);
+  border: 1px dashed rgba(92, 225, 255, 0.5);
+}
+.bm-tray .tray-label {
+  color: #8fa3b8;
+}
+.bm-tray .tray-chip {
+  padding: 6px 10px;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 1px solid rgba(92, 225, 255, 0.4);
+  color: #9feeff;
+  transition: background 80ms, transform 80ms;
+}
+.bm-tray .tray-chip.new {
+  border-style: dashed;
+}
+.bm-tray .tray-chip.hot {
+  background: rgba(92, 225, 255, 0.25);
+  color: #fff;
+  transform: scale(1.08);
 }
 .bm-selbar {
   position: absolute;

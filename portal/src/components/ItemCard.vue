@@ -18,6 +18,9 @@ import {
   type Verb,
 } from "@/lib/inbox";
 import StatusBadge from "@/components/StatusBadge.vue";
+import { computed } from "vue";
+import { useBoardsStore } from "@/stores/boards";
+import { DND_NODES, setDragLabel } from "@/lib/dnd";
 
 const props = withDefaults(
   defineProps<{
@@ -31,6 +34,8 @@ const props = withDefaults(
     /** Keyboard cursor (Inbox j/k). */
     focused?: boolean;
     target?: Target | null;
+    /** Item ids a drag carries (the whole selection when this card is in it). */
+    dragIds?: string[] | null;
   }>(),
   {
     selected: false,
@@ -40,8 +45,29 @@ const props = withDefaults(
     busy: false,
     focused: false,
     target: null,
+    dragIds: null,
   },
 );
+
+const boards = useBoardsStore();
+const onBoards = computed(() => boards.pinnedIn.get(`item:${props.item.id}`) ?? []);
+
+function nodeIds(): string[] {
+  const ids = props.dragIds?.length ? props.dragIds : [props.item.id];
+  return ids.map((i) => `item:${i}`);
+}
+
+function onDragStart(ev: DragEvent): void {
+  const ids = nodeIds();
+  ev.dataTransfer?.setData(DND_NODES, JSON.stringify({ ids }));
+  ev.dataTransfer?.setData("text/plain", props.item.text);
+  if (ev.dataTransfer) ev.dataTransfer.effectAllowed = "link";
+  setDragLabel(ev, ids.length > 1 ? `${ids.length} items → board` : props.item.text);
+}
+
+function sendToBoard(): void {
+  boards.openPicker({ ids: nodeIds() });
+}
 
 const emit = defineEmits<{
   toggle: [on: boolean];
@@ -120,7 +146,35 @@ function act(action: ItemAction, arg?: string): void {
         >
           <q-tooltip>Show every item from this source</q-tooltip>
         </q-btn>
+        <q-btn
+          v-for="b in onBoards"
+          :key="b.name"
+          flat
+          dense
+          no-caps
+          size="sm"
+          icon="dashboard"
+          class="text-muted"
+          :label="b.title"
+          @click="openBrainmap(b.name, `item:${item.id}`)"
+        >
+          <q-tooltip>On this board (filed off the Items board)</q-tooltip>
+        </q-btn>
         <q-space />
+        <q-btn
+          flat
+          dense
+          round
+          size="sm"
+          icon="move_to_inbox"
+          class="board-handle"
+          aria-label="Send to a board"
+          draggable="true"
+          @dragstart="onDragStart"
+          @click="sendToBoard"
+        >
+          <q-tooltip>Send to a board · or drag this onto a board in the sidebar</q-tooltip>
+        </q-btn>
         <template v-if="isOpen(item)">
           <q-btn-dropdown
             v-if="!isProposal(item)"
@@ -236,6 +290,9 @@ function act(action: ItemAction, arg?: string): void {
 </template>
 
 <style scoped>
+.board-handle {
+  cursor: grab;
+}
 .item-card {
   border: 1px solid var(--pawn-border);
   border-radius: 8px;

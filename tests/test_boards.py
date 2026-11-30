@@ -306,3 +306,32 @@ def test_board_propose_tool_validates_ids_and_tags_run(
     pinned = board_propose_impl(cfg, board=b["name"], kind="pin", nodes=["item:it2", "item:it1"])
     assert "proposed pin item:it2" in pinned and "item:it1 is already on the board" in pinned
     assert "SELECTED" in board_read_impl(cfg, board=b["name"], selection=["item:it1"])
+
+
+def test_pinned_items_leave_the_items_board(
+    cfg: SimpleNamespace, world: SimpleNamespace  # noqa: F811
+) -> None:
+    before = bm.build_board(cfg, "items")
+    assert {"item:it1", "person:mira"} <= _ids(before)
+    assert before["meta"]["filed_count"] == 0
+
+    b = boards.create_board(cfg, title="Acme", nodes=["item:it1", "subject:t1"])
+    after = bm.build_board(cfg, "items")
+    ids = _ids(after)
+    # Filed: the item and its owner (only it tied to Mira) are gone.
+    assert "item:it1" not in ids and "person:mira" not in ids
+    assert "item:it2" in ids
+    assert after["meta"]["filed_count"] == 1
+    assert boards.filed_item_ids(cfg.db_dsn) == {"it1": [{"name": b["name"], "title": "Acme"}]}
+
+    shown = bm.build_board(cfg, "items", show_filed=True)
+    node = next(n for n in shown["nodes"] if n["id"] == "item:it1")
+    assert node["meta"]["boards"] == [{"name": b["name"], "title": "Acme"}]
+    # Flying to a filed item (Inbox → Show on brainmap) still finds it.
+    assert "item:it1" in _ids(bm.build_board(cfg, "items", focus="item:it1"))
+
+    boards.patch_board(cfg.db_dsn, b["name"], archived=True)
+    assert "item:it1" in _ids(bm.build_board(cfg, "items"))
+    boards.patch_board(cfg.db_dsn, b["name"], archived=False)
+    boards.remove_nodes(cfg.db_dsn, b["name"], ["item:it1"])
+    assert "item:it1" in _ids(bm.build_board(cfg, "items"))

@@ -154,6 +154,23 @@ def list_boards(dsn: str, *, archived: bool = False) -> list[dict[str, Any]]:
     return out
 
 
+def filed_item_ids(dsn: str) -> dict[str, list[dict[str, str]]]:
+    """Item id → the live user boards that pin it (those items leave the Items board)."""
+    m = _models()
+    out: dict[str, list[dict[str, str]]] = {}
+    with _session(dsn) as db:
+        rows = db.scalars(
+            select(m.PortalBoard).where(
+                m.PortalBoard.kind != "items", m.PortalBoard.archived.is_(False)
+            )
+        ).all()
+        for r in rows:
+            for pin in r.pins or []:
+                if pin.startswith("item:") and pin not in (r.hidden or []):
+                    out.setdefault(pin[5:], []).append({"name": r.name, "title": r.title or r.name})
+    return out
+
+
 def _ts(value: Optional[str]) -> float:
     t = _parse_time(value)
     return t.timestamp() if t else 0.0

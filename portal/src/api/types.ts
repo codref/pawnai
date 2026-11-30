@@ -1289,6 +1289,8 @@ export interface BrainNodeMeta {
   evidence_count?: number;
   note_key?: string | null;
   by_when?: string | null;
+  /** Items board: the user boards this item was sent to (it is filed there). */
+  boards?: { name: string; title: string }[];
   [key: string]: unknown;
 }
 
@@ -1338,6 +1340,9 @@ export interface BrainGraphMeta {
   subject_id?: string | null;
   seen_at?: string | null;
   spec?: BoardSpec;
+  /** Items board: open items pinned to a user board (hidden unless show_filed). */
+  filed_count?: number;
+  show_filed?: boolean;
 }
 
 export interface BrainGraph {
@@ -1439,6 +1444,8 @@ export interface BrainGraphParams {
   kinds?: string;
   focus?: string;
   limit?: number;
+  /** Items board: also show items already sent to a user board. */
+  show_filed?: boolean;
 }
 
 export interface BrainPos {

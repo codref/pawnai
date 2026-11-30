@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // One user board in the sidebar: open it, rename, tag, pin, file, archive, delete.
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import type { Board, FolderNode } from "@/api";
 import { useBoardsStore } from "@/stores/boards";
 import { useChatsStore } from "@/stores/chats";
@@ -8,6 +8,7 @@ import { useTabsStore } from "@/stores/tabs";
 import { closeRef, openBrainmap } from "@/router";
 import { confirmAction, promptTags, promptText } from "@/lib/dialogs";
 import { relativeTime } from "@/lib/time";
+import { DND_NODES, draggedNodes, hasType, leftElement } from "@/lib/dnd";
 
 const props = defineProps<{ board: Board; dense?: boolean }>();
 const boards = useBoardsStore();
@@ -26,6 +27,30 @@ const flatFolders = computed(() => {
   return out;
 });
 const active = computed(() => tabs.active?.kind === "brainmap" && tabs.active.ref === props.board.name);
+
+// Drop target: Inbox items (HTML5 drag) and brainmap cards (pointer drag reads data-board-drop).
+const dropHot = ref(false);
+const droppable = computed(() => props.board.kind !== "items");
+
+function onDragOver(ev: DragEvent): void {
+  if (!droppable.value || !hasType(ev, DND_NODES)) return;
+  ev.preventDefault();
+  if (ev.dataTransfer) ev.dataTransfer.dropEffect = "link";
+  dropHot.value = true;
+}
+
+function onDragLeave(ev: DragEvent): void {
+  if (leftElement(ev)) dropHot.value = false;
+}
+
+async function onDrop(ev: DragEvent): Promise<void> {
+  dropHot.value = false;
+  const nodes = draggedNodes(ev);
+  if (!droppable.value || !nodes) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  await boards.sendToBoard({ name: props.board.name }, nodes.ids, nodes.from);
+}
 
 async function rename(): Promise<void> {
   const title = await promptText("Rename board", props.board.title);
@@ -48,7 +73,15 @@ async function remove(): Promise<void> {
 </script>
 
 <template>
-  <div class="hit board-row" :class="{ active, dense }" @click="openBrainmap(board.name)">
+  <div
+    class="hit board-row"
+    :class="{ active, dense, 'drop-hot': dropHot }"
+    :data-board-drop="droppable ? board.name : undefined"
+    @click="openBrainmap(board.name)"
+    @dragover="onDragOver"
+    @dragleave="onDragLeave"
+    @drop="onDrop"
+  >
     <q-icon :name="icon" class="text-muted hit-icon" />
     <span class="col ellipsis-1">{{ board.title }}</span>
     <q-icon v-if="board.pinned" name="push_pin" size="12px" class="text-muted q-mr-xs" />
@@ -92,6 +125,10 @@ async function remove(): Promise<void> {
 </template>
 
 <style scoped>
+.board-row.drop-hot {
+  outline: 2px dashed var(--q-primary);
+  outline-offset: -2px;
+}
 .board-row.active {
   background: var(--pawn-selected, rgba(0, 0, 0, 0.06));
 }

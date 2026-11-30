@@ -72,6 +72,8 @@ export function useBrainmapStore(board: string) {
     const hidden = ref<Set<BrainKind>>(new Set(saved.hidden));
     const showSuggestions = ref(saved.showSuggestions);
     const showDone = ref(saved.showDone);
+    /** Items board: also show items already sent to a user board. */
+    const showFiled = ref(loadJson<boolean>(`brainmap.${board}.showFiled`, false));
     /** Ids animating out (burn) or in (accept flash). */
     const burning = ref<Set<string>>(new Set());
     const flashing = ref<Set<string>>(new Set());
@@ -112,6 +114,12 @@ export function useBrainmapStore(board: string) {
       persistFilters();
     }
 
+    function setShowFiled(on: boolean): void {
+      showFiled.value = on;
+      saveJson(`brainmap.${board}.showFiled`, on);
+      void load();
+    }
+
     function setShow(which: "suggestions" | "done", on: boolean): void {
       if (which === "suggestions") showSuggestions.value = on;
       else showDone.value = on;
@@ -129,7 +137,10 @@ export function useBrainmapStore(board: string) {
       loading.value = true;
       try {
         const [raw, layout] = await Promise.all([
-          api().brainmap(board, focus ? { focus } : {}),
+          api().brainmap(board, {
+            ...(focus ? { focus } : {}),
+            ...(board === "items" && showFiled.value ? { show_filed: true } : {}),
+          }),
           loaded.value ? Promise.resolve(null) : api().getBrainmapLayout(board).catch(() => null),
         ]);
         const g = board === "items" ? raw : withRemoveVerb(raw);
@@ -424,6 +435,8 @@ export function useBrainmapStore(board: string) {
       hidden,
       showSuggestions,
       showDone,
+      showFiled,
+      setShowFiled,
       burning,
       flashing,
       busy,

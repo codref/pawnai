@@ -374,16 +374,29 @@ def build_items_board(
     kinds: Optional[list[str]] = None,
     focus: str = "",
     limit: int = 150,
+    filed: Optional[dict[str, list[dict[str, str]]]] = None,
+    show_filed: bool = False,
 ) -> dict[str, Any]:
+    """Open Items and the web around them.
+
+    *filed* maps an item id to the user boards that pin it. Unless *show_filed*,
+    those items are off this board (sent elsewhere); the focus item always stays.
+    """
     dsn = cfg.db_dsn
     enabled = emergence_enabled(cfg)
     limit = min(max(1, limit), 400)
     kind_filter = set(kinds or [])
+    filed = filed or {}
     items = itemdb.list_items(
-        dsn, statuses=statuses or list(itemdb.ACTIVE_STATUSES), limit=limit + 1 + len(kind_filter)
+        dsn,
+        statuses=statuses or list(itemdb.ACTIVE_STATUSES),
+        limit=limit + 1 + len(kind_filter) + (0 if show_filed else len(filed)),
     )
     if kind_filter:
         items = [i for i in items if i.get("kind") in kind_filter]
+    filed_count = sum(1 for i in items if i["id"] in filed)
+    if not show_filed and filed:
+        items = [i for i in items if i["id"] not in filed or focus == f"item:{i['id']}"]
     truncated = len(items) > limit
     items = items[:limit]
     if focus.startswith("item:") and not any(f"item:{i['id']}" == focus for i in items):
@@ -396,6 +409,8 @@ def build_items_board(
     obs_owner: dict[str, str] = {}  # observation id → item node id
     for item in items:
         node = item_node(item)
+        if item["id"] in filed:
+            node["meta"]["boards"] = filed[item["id"]]
         nodes[node["id"]] = node
         for oid in _item_obs_ids(item):
             obs_owner.setdefault(oid, node["id"])
@@ -494,6 +509,13 @@ def build_items_board(
 
     return {
         "board": "items",
+        "meta": {
+            "name": "items",
+            "title": "Items",
+            "kind": "items",
+            "filed_count": filed_count,
+            "show_filed": show_filed,
+        },
         "nodes": list(nodes.values()),
         "edges": list(edges.values()),
         "suggestions": suggestions,
@@ -556,6 +578,12 @@ BOARDS: dict[str, Callable[..., dict[str, Any]]] = {"items": build_items_board}
 def build_board(cfg: Any, board: str, **params: Any) -> dict[str, Any]:
     """Built-in boards by name; user boards (lens, manual, question) via :mod:`boards`."""
     builder = BOARDS.get(board)
+    if board == "items":
+        from pawn_server.core import boards  # noqa: PLC0415
+
+        params.setdefault("filed", boards.filed_item_ids(cfg.db_dsn))
+    elif builder is None:
+        params.pop("show_filed", None)
     if builder is not None:
         graph = builder(cfg, **params)
         if board == "items":
