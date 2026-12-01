@@ -134,6 +134,9 @@ COMMAND_DEFAULTS: Dict[str, Dict[str, Any]] = {
         # None = config fallback; False = skip (intermediate chunks);
         # dict e.g. {"command": "session_completed"} = finalize; True/str = legacy.
         "chain_agent": None,
+        # "manual" | "ambient"; None = keep what session_state already says.
+        # Forwarded on the chained message so the agent can skip extraction.
+        "kind": None,
     },
     "transcribe": {
         "audio_paths": [],
@@ -440,6 +443,14 @@ def _run_transcribe_diarize(
         prior_embeddings, time_cursor, processed_files, prior_segment_count = load_session_state(
             session, engine
         )
+        kind = params.get("kind")
+        if kind:
+            from .database import set_session_kind
+
+            try:
+                set_session_kind(session, str(kind), engine)
+            except ValueError as exc:
+                logger.warning("session %r: %s (ignored)", session, exc)
         audio_paths, skipped = _pending_audio_paths(audio_paths, processed_files)
         if skipped:
             logger.info(
@@ -977,6 +988,8 @@ def make_message_handler(
                     }
                     if command_name == "run":
                         agent_payload["prompt"] = chain_cfg["prompt"]
+                    if params.get("kind"):
+                        agent_payload["kind"] = params["kind"]
                     try:
                         await publisher.publish(agent_topic, agent_payload)
                         logger.info(

@@ -40,6 +40,8 @@ The recorder owns when items analysis runs:
 2. **On stop**, it re-publishes the last chunk URI once with `"chain_agent": {"command": "session_completed"}` (plus any leftover notes/screenshots).
 3. **One-shot** / end-of-session single files chain `session_completed` on that message.
 
+**Ambient sessions.** An always-on recorder (pawnai-assistant `recorder.ambient`) publishes the conversations it promoted by itself with `"kind": "ambient"` and `"chain_agent": false`. pawn-diarize stores the kind in `session_state.kind` (migration 0037; `manual` for everything else) and forwards it on any chained message. `session_completed` for an ambient session skips item extraction and only runs `speakers_refresh`, whether the kind comes from the message or from `session_state`. `GET /v1/sessions` returns `kind` per row and filters with `?kind=ambient|manual`. A message without `kind` never changes a session's stored kind.
+
 Pawn skips audio paths already in `session_state.processed_files`, so the finalize re-publish does not duplicate segments. Duplicate `session_completed` for the same segment count is ignored (use `force: true` or `pawn-server coworker process --session <id>` to re-run). If the recorder crashes without finalize, items stay pending until a later finalize or that CLI.
 
 `coworker.me` is the names the morning briefing treats as yours when it looks for overdue commitments. `timezone` is used for quiet hours, the daily cap, and the cron clocks when `Goals.md` does not set its own timezone.

@@ -207,6 +207,22 @@ def _session_segment_count(cfg: Any, session_id: str) -> int:
         return 0
 
 
+def _session_kind(cfg: Any, session_id: str, params: Dict[str, Any]) -> str:
+    """``kind`` from the message, else ``session_state`` (``manual`` when unknown)."""
+    kind = params.get("kind")
+    if kind:
+        return str(kind)
+    try:
+        from pawn_diarize.core.database import get_engine, get_session_kind, init_db
+
+        engine = get_engine(cfg.db_dsn)
+        init_db(engine)
+        return get_session_kind(session_id, engine)
+    except Exception as exc:
+        logger.debug("session kind for %s unavailable: %s", session_id, exc)
+        return "manual"
+
+
 def _already_session_completed(
     cfg: Any, session_id: str, segment_count: int
 ) -> bool:
@@ -257,6 +273,14 @@ async def _session_completed(params: Dict[str, Any], cfg: Any) -> None:
         raise ValueError("session_completed requires session_id")
     if not getattr(cfg.coworker, "enabled", False):
         logger.info("session_completed for %s ignored; coworker disabled", session_id)
+        return
+    if _session_kind(cfg, session_id, params) == "ambient":
+        # Ambient sessions (always-on recorder) are diarized only: no items.
+        logger.info("session_completed for %s: ambient session, extraction skipped", session_id)
+        try:
+            await _speakers_refresh({"session_id": session_id}, cfg)
+        except Exception as exc:
+            logger.error("speakers_refresh for ambient %s failed: %s", session_id, exc, exc_info=True)
         return
 
     force = bool(params.get("force"))

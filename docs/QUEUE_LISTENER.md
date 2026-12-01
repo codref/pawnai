@@ -170,6 +170,8 @@ On stop, re-publish the last chunk URI (already processed paths are skipped) wit
 
 `chain_agent: false` always skips the agent chain. A dict override always chains (even when `diarize_queue.chain_agent.enabled` is false). When the field is omitted, the YAML `chain_agent` block is the fallback.
 
+`kind` (optional, `manual` | `ambient`) labels the session in `session_state.kind`. Always-on recorders send `"kind": "ambient"` with `"chain_agent": false`: the session is diarized, and if something later chains `session_completed` for it, item extraction is skipped. Omit `kind` to leave the stored value alone.
+
 `annotations` and `screenshots` are optional on `transcribe-diarize` only.
 Each item has a stable `id` and an `at` timestamp. Notes are merged into the
 vault Annotations section. Screenshot bytes are copied beside the transcript
