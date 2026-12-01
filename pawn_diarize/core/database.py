@@ -104,6 +104,9 @@ class SessionState(Base):
     processing:
         Set while a rediarize/retranscribe job is queued or running:
         ``{mode, job_id, since}``. Cleared when the diarize worker finishes.
+    kind:
+        ``manual`` (default) or ``ambient`` (an always-on recorder promoted the
+        conversation by itself: diarization only, no coworker item extraction).
     updated_at:
         UTC timestamp of the last update.
     """
@@ -119,6 +122,9 @@ class SessionState(Base):
     )
     file_offsets: Mapped[Optional[Any]] = mapped_column(JSONB, nullable=True)
     processing: Mapped[Optional[Any]] = mapped_column(JSONB, nullable=True)
+    kind: Mapped[str] = mapped_column(
+        String, nullable=False, default="manual", server_default="manual"
+    )
     updated_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime, nullable=True, default=lambda: datetime.now(timezone.utc)
     )
@@ -268,6 +274,7 @@ def save_session_state(
         )
         kept_offsets = getattr(existing, "file_offsets", None) if existing is not None else None
         kept_processing = getattr(existing, "processing", None) if existing is not None else None
+        kept_kind = (getattr(existing, "kind", None) if existing is not None else None) or "manual"
         if file_offsets is not _KEEP:
             kept_offsets = file_offsets
         if processing is not _KEEP:
@@ -280,9 +287,45 @@ def save_session_state(
             speakers_trained_at=trained_at,
             file_offsets=kept_offsets,
             processing=kept_processing,
+            kind=kept_kind,
             updated_at=datetime.now(timezone.utc),
         )
         db.merge(row)
+
+
+SESSION_KINDS = ("manual", "ambient")
+
+
+def set_session_kind(session_id: str, kind: str, engine) -> None:
+    """Label *session_id* (``manual`` | ``ambient``); creates the row if missing.
+
+    Only called when a producer states the kind, so a later message without
+    ``kind`` never downgrades an ambient session.
+    """
+    if kind not in SESSION_KINDS:
+        raise ValueError(f"kind must be one of {SESSION_KINDS}, got {kind!r}")
+    with get_session(engine) as db:
+        row = db.get(SessionState, session_id)
+        if row is None:
+            db.add(
+                SessionState(
+                    session_id=session_id,
+                    speaker_embeddings={},
+                    time_cursor=0.0,
+                    processed_files=[],
+                    kind=kind,
+                    updated_at=datetime.now(timezone.utc),
+                )
+            )
+        elif row.kind != kind:
+            row.kind = kind
+
+
+def get_session_kind(session_id: str, engine) -> str:
+    """``kind`` of *session_id* (``manual`` when unknown)."""
+    with get_session(engine) as db:
+        row = db.get(SessionState, session_id)
+        return str(getattr(row, "kind", None) or "manual")
 
 
 def set_session_processing(session_id: str, processing: Any, engine) -> None:

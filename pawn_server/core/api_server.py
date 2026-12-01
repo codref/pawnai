@@ -1498,6 +1498,7 @@ async def sessions_list(
     date_to: str = Query(default="", alias="to"),
     sort: str = Query(default="recent"),
     has_analysis: Optional[bool] = Query(default=None),
+    kind: str = Query(default="", pattern="^(|manual|ambient)$"),
     cfg: Any = Depends(_get_cfg),
 ) -> dict:
     """Recent diarization sessions (plugin Sessions tab + capture picker)."""
@@ -1516,6 +1517,7 @@ async def sessions_list(
             date_to=date_to,
             sort=sort,
             has_analysis=has_analysis,
+            kind=kind,
         )
     except sessions_api.SessionsApiError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc

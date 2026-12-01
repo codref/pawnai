@@ -161,6 +161,25 @@ def _session_maps(db_dsn: str, session_ids: list[str]) -> dict[str, dict[str, Se
     return out
 
 
+def _session_kinds(db_dsn: str, session_ids: list[str]) -> dict[str, str]:
+    """session_id → ``kind`` (``manual`` | ``ambient``); missing rows are manual."""
+    if not session_ids:
+        return {}
+    out: dict[str, str] = {}
+    try:
+        with OrmSession(get_engine(db_dsn)) as db:
+            rows = db.execute(
+                select(SessionState.session_id, SessionState.kind).where(
+                    SessionState.session_id.in_(session_ids)
+                )
+            ).all()
+            for row in rows:
+                out[str(row.session_id)] = str(row.kind or "manual")
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("session kinds failed: %s", exc)
+    return out
+
+
 def _speakers_trained_flags(db_dsn: str, session_ids: list[str]) -> dict[str, bool]:
     """session_id → True when speakers_trained_at is set."""
     if not session_ids:
@@ -353,8 +372,12 @@ def list_sessions_page(
     date_to: str = "",
     sort: str = "recent",
     has_analysis: Optional[bool] = None,
+    kind: str = "",
 ) -> dict[str, Any]:
-    """Recent sessions plus speaker facets for the Sessions tab."""
+    """Recent sessions plus speaker facets for the Sessions tab.
+
+    *kind* (``manual`` | ``ambient``) keeps only sessions of that kind.
+    """
     sort_key = (sort or "recent").strip().lower()
     if sort_key not in ("recent", "oldest", "duration"):
         raise SessionsApiError("sort must be recent, oldest, or duration", status_code=422)
@@ -369,6 +392,7 @@ def list_sessions_page(
     label_stats = _label_stats(cfg.db_dsn, session_ids)
     maps = _session_maps(cfg.db_dsn, session_ids)
     trained_flags = _speakers_trained_flags(cfg.db_dsn, session_ids)
+    kinds = _session_kinds(cfg.db_dsn, session_ids)
     analyses = _load_analyses(cfg.db_dsn, session_ids)
     muted = _muted_sessions(cfg.db_dsn)
 
@@ -394,6 +418,7 @@ def list_sessions_page(
         row = {
             "session_id": cand.session_id,
             "title": title,
+            "kind": kinds.get(cand.session_id, "manual"),
             "muted": cand.session_id in muted,
             "updated_at": (
                 cand.updated_at.isoformat()
@@ -432,6 +457,7 @@ def list_sessions_page(
     facets_tags = _top_counts(tag_counts, 20)
 
     speaker_filter = (speaker or "").strip().lower()
+    kind_filter = (kind or "").strip().lower()
     matched: list[dict[str, Any]] = []
     for row in enriched:
         if needs_speakers and not row["needs_speakers"]:
@@ -440,6 +466,8 @@ def list_sessions_page(
             names = [str(s).lower() for s in (row.get("speakers") or [])]
             if speaker_filter not in names:
                 continue
+        if kind_filter and row["kind"] != kind_filter:
+            continue
         if has_analysis is True and not row["has_analysis"]:
             continue
         if has_analysis is False and row["has_analysis"]:
@@ -673,6 +701,7 @@ def get_session(cfg: Any, session_id: str) -> dict[str, Any]:
     return {
         "session_id": sid,
         "title": title,
+        "kind": _session_kinds(cfg.db_dsn, [sid]).get(sid, "manual"),
         "muted": sid in _muted_sessions(cfg.db_dsn),
         "updated_at": updated_at,
         "created_at": created_at,
