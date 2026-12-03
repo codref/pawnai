@@ -1,0 +1,382 @@
+"""Run ``browse_*`` device commands against a Browse relay; describe results.
+
+The same handler serves the server browser (:mod:`.worker`). A desktop
+assistant implementing the same contract would post the same result shapes.
+Every tab is limited to the origins in the command that opened it.
+``browse_read`` tabs are read-only (Browse refuses input on them); only
+``browse_act`` ``open`` gives a tab that accepts clicks and typing.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any, Callable, Protocol
+
+#: Tab group shown in the browser for Pawn's tabs.
+TAB_GROUP = "pawn"
+
+_PAGE_TEXT = """const r = await page.evaluate(() => ({
+  title: document.title,
+  url: location.href,
+  text: (document.body && document.body.innerText) || '',
+}));
+return r;"""
+
+
+class Caller(Protocol):
+    def call(self, tool: str, args: dict[str, Any], *, timeout: float = 60.0) -> Any: ...
+
+
+def _tab_value(tab: Any) -> Any:
+    text = str(tab).strip()
+    return int(text) if text.isdigit() else text
+
+
+def clean_text(text: str) -> str:
+    text = text.replace("\r\n", "\n").replace(" ", " ")
+    text = re.sub(r"[ \t]+\n", "\n", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
+
+
+def _clip(text: str, limit: int) -> dict[str, Any]:
+    text = clean_text(text)
+    return {"text": text[:limit], "chars": len(text), "truncated": len(text) > limit}
+
+
+def _page_text(browser: Caller, tab: Any, limit: int, timeout: float) -> dict[str, Any]:
+    out = browser.call(
+        "execute",
+        {"code": _PAGE_TEXT, "tab": _tab_value(tab), "timeoutMs": int(timeout * 1000)},
+        timeout=timeout + 5,
+    )
+    if not isinstance(out, dict):
+        raise RuntimeError(f"unexpected page text result: {str(out)[:200]}")
+    return {
+        "title": out.get("title") or "",
+        "url": out.get("url") or "",
+        **_clip(str(out.get("text") or ""), limit),
+    }
+
+
+def _open_tab(
+    browser: Caller, args: dict[str, Any], *, read_only: bool, timeout: float
+) -> dict[str, Any]:
+    try:
+        nav = browser.call(
+            "navigate",
+            {
+                "url": args["url"],
+                "readOnly": read_only,
+                "allowedOrigins": list(args.get("allowed_origins") or []),
+                "group": TAB_GROUP,
+                "waitUntil": "load",
+                "timeout": int(min(timeout, 30.0) * 1000),
+            },
+            timeout=timeout,
+        )
+    except Exception as exc:
+        # A failed load still opens a tab ("Opened tab 123, but loading … failed").
+        opened = re.search(r"Opened tab (\d+)", str(exc))
+        if opened:
+            try:
+                browser.call("tabs", {"action": "close", "tab": int(opened.group(1))}, timeout=10)
+            except Exception:  # noqa: BLE001 — Browse closes idle tabs anyway
+                pass
+        raise
+    if not isinstance(nav, dict) or nav.get("tab") in (None, ""):
+        raise RuntimeError(f"navigate gave no tab: {str(nav)[:200]}")
+    return nav
+
+
+def _nav_fields(nav: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key in ("url", "title", "status"):
+        if nav.get(key) not in (None, ""):
+            out[key] = nav[key]
+    for key in ("challenge", "warning", "pending", "dialog"):
+        if nav.get(key):
+            out[key] = nav[key] if isinstance(nav[key], (str, bool, int)) else str(nav[key])
+    if nav.get("newTabs"):
+        out["new_tabs"] = [str(t.get("tab") if isinstance(t, dict) else t) for t in nav["newTabs"]]
+    return out
+
+
+def _snapshot(
+    browser: Caller, tab: Any, limit: int, timeout: float, *, controls: bool = False
+) -> dict[str, Any]:
+    """The page outline. Browse scopes it to ``<main>``; acting needs every
+    control on the page instead (search boxes and filters sit in headers and
+    sidebars), which ``interactive`` lists without the prose."""
+    args: dict[str, Any] = {"tab": _tab_value(tab)}
+    if controls:
+        args["interactive"] = True
+    out = browser.call("snapshot", args, timeout=timeout)
+    return {"outline": True, **_clip(out if isinstance(out, str) else str(out), limit)}
+
+
+def run_browse_read(
+    browser: Caller, args: dict[str, Any], *, max_chars: int = 12000, timeout: float = 35.0
+) -> dict[str, Any]:
+    """Execute validated ``browse_read`` args; return the result payload."""
+    op = args["op"]
+    limit = int(args.get("max_chars") or max_chars)
+    if op == "open":
+        nav = _open_tab(browser, args, read_only=True, timeout=timeout)
+        result: dict[str, Any] = {
+            "op": op,
+            "tab": str(nav["tab"]),
+            "url": args["url"],
+            "title": "",
+            **_nav_fields(nav),
+        }
+        if args.get("text", True):
+            result.update(_page_text(browser, nav["tab"], limit, timeout))
+        return result
+    if op == "text":
+        return {"op": op, "tab": args["tab"], **_page_text(browser, args["tab"], limit, timeout)}
+    if op == "snapshot":
+        return {"op": op, "tab": args["tab"], **_snapshot(browser, args["tab"], limit, timeout)}
+    if op == "close":
+        browser.call("tabs", {"action": "close", "tab": _tab_value(args["tab"])}, timeout=timeout)
+        return {"op": op, "tab": args["tab"]}
+    raise ValueError(f"unknown op {op}")
+
+
+def _target(args: dict[str, Any]) -> dict[str, Any]:
+    return {k: args[k] for k in ("ref", "selector") if args.get(k)}
+
+
+def _short(value: Any, limit: int = 1500) -> Any:
+    """Browse's own action report, kept small for the model."""
+    if isinstance(value, (dict, list)):
+        text = json.dumps(value, ensure_ascii=False, default=str)
+        return value if len(text) <= limit else text[:limit] + "…"
+    return str(value)[:limit] if value is not None else None
+
+
+def run_browse_act(
+    browser: Caller, args: dict[str, Any], *, max_chars: int = 12000, timeout: float = 35.0
+) -> dict[str, Any]:
+    """Execute validated ``browse_act`` args, then read the page as ``after`` says."""
+    op = args["op"]
+    limit = int(args.get("max_chars") or max_chars)
+    if op == "open":
+        nav = _open_tab(browser, args, read_only=False, timeout=timeout)
+        tab: Any = nav["tab"]
+        result: dict[str, Any] = {"op": op, "tab": str(tab), "url": args["url"], **_nav_fields(nav)}
+    else:
+        tab = _tab_value(args["tab"])
+        result = {"op": op, "tab": str(args["tab"])}
+        base: dict[str, Any] = {"tab": tab, "timeout": int(min(timeout, 20.0) * 1000)}
+        if op == "click":
+            out = browser.call("click", {**base, **_target(args)}, timeout=timeout)
+        elif op == "fill":
+            out = browser.call(
+                "fill",
+                {**base, **_target(args), "value": args["value"], "submit": args["submit"]},
+                timeout=timeout,
+            )
+        elif op == "type":
+            out = browser.call(
+                "type",
+                {**base, **_target(args), "text": args["text"], "submit": args["submit"]},
+                timeout=timeout,
+            )
+        elif op == "press":
+            out = browser.call(
+                "press", {**base, **_target(args), "key": args["key"]}, timeout=timeout
+            )
+        elif op == "select":
+            out = browser.call(
+                "select", {**base, **_target(args), "values": args["value"]}, timeout=timeout
+            )
+        elif op == "scroll":
+            move = {"up": {"deltaY": -800}, "down": {"deltaY": 800}}.get(args["to"]) or {
+                "to": args["to"]
+            }
+            out = browser.call("scroll", {**base, **move}, timeout=timeout)
+        elif op == "goto":
+            out = browser.call(
+                "navigate", {**base, "url": args["url"], "waitUntil": "load"}, timeout=timeout
+            )
+        elif op == "back":
+            out = browser.call("navigate", {**base, "action": "back"}, timeout=timeout)
+        elif op == "wait":
+            wait = {"text": args["text"]} if args.get("text") else {"ms": args["ms"]}
+            out = browser.call(
+                "wait_for", {**base, **wait, "timeout": int(args["ms"])}, timeout=timeout
+            )
+        else:
+            raise ValueError(f"unknown op {op}")
+        if isinstance(out, dict):
+            result.update(_nav_fields(out))
+        result["done"] = _short(out)
+    after = args.get("after", "snapshot")
+    if after == "snapshot":
+        result.update(_snapshot(browser, tab, limit, timeout, controls=True))
+    elif after == "text":
+        result.update(_page_text(browser, tab, limit, timeout))
+    return result
+
+
+def run_browse_run(
+    browser: Caller,
+    args: dict[str, Any],
+    *,
+    load_recipe: Callable[[str], Any],
+    is_approved: Callable[[str, str], bool],
+    max_chars: int = 12000,
+    timeout: float = 35.0,
+) -> dict[str, Any]:
+    """Run a stored recipe in a fresh tab limited to its origins; return its JSON.
+
+    Refuses a recipe whose hash differs from the one asked for, and (unless
+    ``dry_run``) a hash the user has not approved.
+    """
+    from urllib.parse import urlparse  # noqa: PLC0415
+
+    from pawn_server.core.browser.recipes import RecipeError, check_script  # noqa: PLC0415
+    from pawn_server.core.browser.runtime import BrowseError  # noqa: PLC0415
+
+    try:
+        recipe = load_recipe(args["recipe"])
+        check_script(recipe.script)
+    except RecipeError as exc:
+        raise BrowseError(str(exc), code="bad_recipe") from exc
+    if recipe.sha256 != args["sha256"]:
+        raise BrowseError(
+            f"recipe {recipe.slug} changed since it was approved (hash {recipe.sha256[:12]})",
+            code="recipe_changed",
+        )
+    if not args.get("dry_run") and not is_approved(recipe.slug, recipe.sha256):
+        raise BrowseError(f"recipe {recipe.slug} is not approved", code="not_approved")
+    host = urlparse(recipe.start_url).hostname or ""
+    origins = [host] + [o for o in recipe.origins if o != host]
+    budget = float(args.get("timeout_s") or timeout)
+    nav = _open_tab(
+        browser,
+        {"url": recipe.start_url, "allowed_origins": origins},
+        read_only=recipe.read_only,
+        timeout=min(budget, 30.0),
+    )
+    tab = nav["tab"]
+    try:
+        output = browser.call(
+            "execute",
+            {"code": recipe.script, "tab": _tab_value(tab), "timeoutMs": int(budget * 1000)},
+            timeout=budget + 5,
+        )
+    finally:
+        try:
+            browser.call("tabs", {"action": "close", "tab": _tab_value(tab)}, timeout=10)
+        except Exception:  # noqa: BLE001 — Browse closes idle tabs anyway
+            pass
+    result: dict[str, Any] = {
+        "op": "run",
+        "recipe": recipe.slug,
+        "sha256": recipe.sha256,
+        "dry_run": bool(args.get("dry_run")),
+        "url": recipe.start_url,
+        **_nav_fields(nav),
+        "output": output,
+    }
+    return result
+
+
+# ── Text for the model ────────────────────────────────────────────────────
+
+
+def describe_browse(view: dict[str, Any]) -> str:
+    status = view.get("status")
+    result = view.get("result") or {}
+    args = view.get("args") or {}
+    op = result.get("op") or args.get("op") or "read"
+    device = view.get("device") or "the browser"
+    if status == "ok" and view.get("tool") == "browse_run":
+        output = result.get("output")
+        text = json.dumps(output, ensure_ascii=False, indent=1, default=str)
+        limit = int(args.get("max_chars") or 6000)
+        count = f"{len(output)} entries" if isinstance(output, list) else "one object"
+        run_lines = [
+            f"Recipe {result.get('recipe')} ran"
+            + (" (dry run)" if result.get("dry_run") else "")
+            + f" on {result.get('url')}: {count}.",
+            f"Hash: {result.get('sha256')}",
+        ]
+        if result.get("challenge"):
+            run_lines.append("Warning: the site showed a bot check.")
+        run_lines += ["", "Output:", text[:limit]]
+        if len(text) > limit:
+            run_lines.append(f"[… cut at {limit} of {len(text)} characters]")
+        return "\n".join(run_lines)
+    if status == "ok":
+        tab = result.get("tab") or args.get("tab")
+        if op == "close":
+            return f"Closed tab {tab}."
+        lines: list[str] = []
+        if result.get("title"):
+            lines.append(f"Page: {result['title']}")
+        if result.get("url"):
+            lines.append(f"URL: {result['url']}")
+        if result.get("status") not in (None, "", 200):
+            lines.append(f"HTTP status: {result['status']}")
+        if view.get("tool") == "browse_act":
+            lines.append(
+                f"Tab: {tab} (accepts input: pass --tab {tab} to browser_act; "
+                "idle tabs close by themselves)"
+            )
+            if op != "open":
+                lines.append(f"Did: {op}" + (f" → {result['done']}" if result.get("done") else ""))
+        else:
+            lines.append(
+                f"Tab: {tab} (read-only: pass --tab {tab} to browser_read; "
+                "idle tabs close by themselves)"
+            )
+        if result.get("new_tabs"):
+            lines.append(f"Opened new tabs: {', '.join(result['new_tabs'])}")
+        if result.get("challenge"):
+            lines.append(
+                "Warning: the site showed a bot check. Nobody is at the server "
+                "browser to solve it; tell the user."
+            )
+        if result.get("warning"):
+            lines.append(f"Warning: {result['warning']}")
+        if "text" in result:
+            label = "Outline (refs like e12 are targets)" if result.get("outline") else "Text"
+            lines.append("")
+            lines.append(f"{label}:")
+            lines.append(result.get("text") or "(empty)")
+            if result.get("truncated"):
+                lines.append(
+                    f"[… cut at {len(result.get('text') or '')} of {result.get('chars')} "
+                    "characters; pass --max-chars to read more]"
+                )
+        return "\n".join(lines)
+    note = str(result.get("message") or "").strip().rstrip(".")
+    code = result.get("code") or ""
+    if status == "error":
+        hint = ""
+        if code == "needs_human":
+            hint = " Only a person can get past this page (login, 2FA or captcha)."
+        elif code == "browse_not_running":
+            hint = " The browser is not connected; check `pawn-server browser status`."
+        elif code == "not_approved":
+            hint = " Propose a pulse (pulse_propose) so the user can approve it."
+        elif code == "recipe_changed":
+            hint = " The note was edited; the new version needs approval."
+        elif code == "origin_denied" or "allowlist" in note.lower():
+            hint = " That site is outside this tab's allowed sites; open it with --allow."
+        what = (
+            f"run recipe {args.get('recipe')}"
+            if view.get("tool") == "browse_run"
+            else f"{op} the page"
+        )
+        return f"Error: {device} could not {what}: {note or 'unknown error'}.{hint}"
+    if status == "denied":
+        return f"The user declined the browser request ({op})." + (f" ({note})" if note else "")
+    return (
+        f"Error: {device} did not answer in time. Is the browser worker running "
+        "(`pawn-server serve` with browse.server.enabled)?"
+    )

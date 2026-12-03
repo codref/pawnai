@@ -328,6 +328,37 @@ devices:
   # Live phone tool round trip (keep below sallm's 60 s tool timeout).
   command_timeout_s: 45
 
+browse:
+  # Web browsing through OpenCode Browse (docs/BROWSE.md). Tools browser_open /
+  # browser_read / browser_close send browse_read device commands.
+  default_device: server       # device name/id, or auto
+  command_timeout_s: 40        # keep below sallm's 60 s tool timeout
+  max_chars: 12000             # page text returned by default
+  research_max_pages: 12       # /research page budget
+  research_model: null         # catalog id; null -> background default
+  pulses:                      # recipes run on a schedule (needs migration 0038)
+    enabled: true              # loop runs next to the scheduler in `serve`
+    poll_s: 30
+    run_timeout_s: 60
+    min_interval_s: 300
+    max_repairs: 2             # background-model script rewrites before giving up
+    pause_after_failures: 3
+    offline_alert_after: 6
+    timezone: ""               # cron pulses; empty -> agent_scheduler.default_timezone
+  server:
+    # Pawn's own headless Chromium + Browse, run by `pawn-server serve`.
+    # Install and pair it first: `pawn-server browser setup`.
+    enabled: false
+    dir: ""                    # empty -> {state_dir}/browser
+    device_name: server
+    act: true                  # offer browse_act (click/fill/type); false = read only
+    relay_port: 0              # 0 -> Browse default; set if another Browse relay runs here
+    display: headless          # headless, or an X display such as ":0"
+    window_size: "1366,900"    # headless defaults to phone size (mobile layouts)
+    user_agent: ""             # empty -> normal Chrome UA (not HeadlessChrome)
+    chrome_args: []
+    poll_s: 0.5
+
 edge:
   # Stateless model calls for desktop assistants (pawn-assistant `backends:`).
   # The assistant tries these first and loads its own local models only when

@@ -55,6 +55,259 @@ emergence_app = typer.Typer(
 )
 app.add_typer(emergence_app, name="emergence")
 app.add_typer(portal_app, name="portal")
+browser_app = typer.Typer(
+    help="Pawn's own headless browser (Chromium + OpenCode Browse): setup and status.",
+    no_args_is_help=True,
+)
+app.add_typer(browser_app, name="browser")
+pulses_app = typer.Typer(
+    help="Pulses: recipes Pawn runs on a schedule, alerting when their output changes.",
+    no_args_is_help=True,
+)
+app.add_typer(pulses_app, name="pulses")
+
+
+def _pulse_cfg(config: Optional[str]) -> Any:
+    from pawn_agent.utils.config import load_config  # noqa: PLC0415
+
+    return load_config(config)
+
+
+def _pulse_call(fn: Any, *args: Any, **kwargs: Any) -> Any:
+    from pawn_server.core.pulses import PulseError  # noqa: PLC0415
+
+    try:
+        return fn(*args, **kwargs)
+    except PulseError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1)
+
+
+@pulses_app.command("list")
+def pulses_list(
+    config: Optional[str] = typer.Option(None, "--config", "-c", help="Path to YAML config."),
+    all_: bool = typer.Option(False, "--all", help="Include rejected pulses."),
+) -> None:
+    """List pulses with status, schedule and last run."""
+    from pawn_server.core.pulses import list_pulses  # noqa: PLC0415
+
+    cfg = _pulse_cfg(config)
+    rows = list_pulses(cfg.db_dsn, include_rejected=all_)
+    if not rows:
+        console.print("No pulses.")
+        return
+    table = Table("id", "name", "status", "schedule", "condition", "last run", "last alert")
+    for p in rows:
+        cond = p["condition_kind"] + (f": {p['condition'][:40]}" if p["condition"] else "")
+        table.add_row(
+            p["id"],
+            p["name"],
+            p["status"],
+            p["schedule"],
+            cond,
+            (p["last_run_at"] or "-")[:16],
+            (p["last_alert_at"] or "-")[:16],
+        )
+    console.print(table)
+
+
+@pulses_app.command("show")
+def pulses_show(
+    pulse_id: str = typer.Argument(..., help="Pulse id (a prefix is enough)."),
+    config: Optional[str] = typer.Option(None, "--config", "-c", help="Path to YAML config."),
+) -> None:
+    """Show one pulse, including its last error."""
+    import json as _json  # noqa: PLC0415
+
+    from pawn_server.core.pulses import get_pulse  # noqa: PLC0415
+
+    cfg = _pulse_cfg(config)
+    console.print_json(_json.dumps(_pulse_call(get_pulse, cfg.db_dsn, pulse_id)))
+
+
+@pulses_app.command("approve")
+def pulses_approve(
+    pulse_id: str = typer.Argument(..., help="Pulse id (a prefix is enough)."),
+    config: Optional[str] = typer.Option(None, "--config", "-c", help="Path to YAML config."),
+) -> None:
+    """Approve a proposed pulse (or its changed recipe) and start it."""
+    from pawn_server.core.pulses import approve_pulse  # noqa: PLC0415
+
+    cfg = _pulse_cfg(config)
+    view = _pulse_call(approve_pulse, cfg.db_dsn, pulse_id)
+    console.print(f"[green]Pulse {view['name']} is on[/green] ({view['schedule']}).")
+
+
+@pulses_app.command("reject")
+def pulses_reject(
+    pulse_id: str = typer.Argument(..., help="Pulse id (a prefix is enough)."),
+    config: Optional[str] = typer.Option(None, "--config", "-c", help="Path to YAML config."),
+) -> None:
+    """Reject a proposed pulse."""
+    from pawn_server.core.pulses import set_status  # noqa: PLC0415
+
+    cfg = _pulse_cfg(config)
+    view = _pulse_call(set_status, cfg.db_dsn, pulse_id, "rejected")
+    console.print(f"Rejected pulse {view['name']}.")
+
+
+@pulses_app.command("pause")
+def pulses_pause(
+    pulse_id: str = typer.Argument(..., help="Pulse id (a prefix is enough)."),
+    config: Optional[str] = typer.Option(None, "--config", "-c", help="Path to YAML config."),
+) -> None:
+    """Pause a pulse."""
+    from pawn_server.core.pulses import set_status  # noqa: PLC0415
+
+    cfg = _pulse_cfg(config)
+    view = _pulse_call(set_status, cfg.db_dsn, pulse_id, "paused", "paused by the user")
+    console.print(f"Paused pulse {view['name']}.")
+
+
+@pulses_app.command("resume")
+def pulses_resume(
+    pulse_id: str = typer.Argument(..., help="Pulse id (a prefix is enough)."),
+    config: Optional[str] = typer.Option(None, "--config", "-c", help="Path to YAML config."),
+) -> None:
+    """Resume a paused pulse (it runs at the next tick)."""
+    from pawn_server.core.pulses import set_status  # noqa: PLC0415
+
+    cfg = _pulse_cfg(config)
+    view = _pulse_call(set_status, cfg.db_dsn, pulse_id, "active")
+    console.print(f"Resumed pulse {view['name']}.")
+
+
+@pulses_app.command("delete")
+def pulses_delete(
+    pulse_id: str = typer.Argument(..., help="Pulse id (a prefix is enough)."),
+    config: Optional[str] = typer.Option(None, "--config", "-c", help="Path to YAML config."),
+) -> None:
+    """Delete a pulse (its recipe note stays)."""
+    from pawn_server.core.pulses import delete_pulse, get_pulse  # noqa: PLC0415
+
+    cfg = _pulse_cfg(config)
+    view = _pulse_call(get_pulse, cfg.db_dsn, pulse_id)
+    _pulse_call(delete_pulse, cfg.db_dsn, view["id"])
+    console.print(f"Deleted pulse {view['name']}.")
+
+
+@pulses_app.command("run")
+def pulses_run(
+    pulse_id: str = typer.Argument(..., help="Pulse id (a prefix is enough)."),
+    config: Optional[str] = typer.Option(None, "--config", "-c", help="Path to YAML config."),
+) -> None:
+    """Fire an active pulse now (needs a running browser worker)."""
+    import asyncio as _asyncio  # noqa: PLC0415
+
+    from pawn_server.core.pulses import fire_pulse, get_pulse  # noqa: PLC0415
+
+    cfg = _pulse_cfg(config)
+    view = _pulse_call(get_pulse, cfg.db_dsn, pulse_id)
+    if view["status"] != "active":
+        console.print(f"[red]Pulse {view['name']} is {view['status']}.[/red]")
+        raise typer.Exit(1)
+    console.print(_asyncio.run(fire_pulse(cfg, view["id"])))
+
+
+@browser_app.command("setup")
+def browser_setup(
+    config: Optional[str] = typer.Option(None, "--config", "-c", help="Path to YAML config."),
+    force: bool = typer.Option(
+        False, "--force", help="Reinstall Browse, Chromium and the extension, and pair again."
+    ),
+) -> None:
+    """Install Browse, Chrome for Testing and the extension, then pair them (no screen needed)."""
+    from pawn_agent.utils.config import load_config  # noqa: PLC0415
+    from pawn_server.core.browser.install import SetupError, setup  # noqa: PLC0415
+    from pawn_server.core.browser.paths import BrowserPaths  # noqa: PLC0415
+
+    cfg = load_config(config)
+    console.print(f"[dim]files: {BrowserPaths.from_cfg(cfg).root}[/dim]")
+    try:
+        state = setup(cfg, force=force, log=lambda line: console.print(line))
+    except SetupError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1)
+    console.print(
+        "[green]Server browser ready.[/green] "
+        f"Browse {state.get('browse_version') or '?'}, "
+        f"Chrome for Testing {state.get('chrome_version') or '?'}, "
+        f"extension {state.get('extension_version') or '?'}."
+    )
+    if not cfg.browse.server.enabled:
+        console.print(
+            "Set [bold]browse.server.enabled: true[/bold] and restart "
+            "[bold]pawn-server serve[/bold] to start the browser worker."
+        )
+
+
+@browser_app.command("status")
+def browser_status(
+    config: Optional[str] = typer.Option(None, "--config", "-c", help="Path to YAML config."),
+) -> None:
+    """Show setup state, the browser device and whether Browse is connected."""
+    from pawn_agent.utils.config import load_config  # noqa: PLC0415
+    from pawn_server.core import devices  # noqa: PLC0415
+    from pawn_server.core.browser.paths import BrowserPaths  # noqa: PLC0415
+    from pawn_server.core.browser.runtime import BrowserRuntime  # noqa: PLC0415
+
+    cfg = load_config(config)
+    paths = BrowserPaths.from_cfg(cfg)
+    state = paths.read_state()
+    missing = paths.missing()
+    console.print(f"files     : {paths.root}")
+    console.print(f"enabled   : {cfg.browse.server.enabled}")
+    console.print(f"setup     : {'ready' if not missing else missing}")
+    for key in ("browse_version", "chrome_version", "extension_version", "paired_at"):
+        if state.get(key):
+            console.print(f"{key:<10}: {state[key]}")
+    device_id = state.get("device_id")
+    if device_id:
+        try:
+            view = devices.get_device(cfg.db_dsn, device_id)
+            presence = view.get("presence") or {}
+            console.print(
+                f"device    : {view['name']} ({device_id}) "
+                f"presence={presence.get('state', '-')} at {view.get('presence_at') or '-'}"
+            )
+        except Exception as exc:  # noqa: BLE001
+            console.print(f"device    : {device_id} ({exc})")
+    if not missing:
+        data = (
+            BrowserRuntime(paths, cfg.browse.server).status() if paths.browse_bin.is_file() else {}
+        )
+        relay = data.get("relay") or {}
+        console.print(
+            f"relay     : {'running pid ' + str(relay.get('pid')) if relay.get('pid') else 'not running'}"
+        )
+        console.print(f"connected : {bool(data.get('connected'))}")
+
+
+@browser_app.command("open")
+def browser_open_cmd(
+    url: str = typer.Argument(..., help="Page to open on the server browser."),
+    config: Optional[str] = typer.Option(None, "--config", "-c", help="Path to YAML config."),
+    max_chars: int = typer.Option(2000, "--max-chars", help="Page text to print."),
+) -> None:
+    """Open URL through the running browser worker and print the page text (a smoke test)."""
+    from pawn_agent.utils.config import load_config  # noqa: PLC0415
+    from pawn_server.core import device_commands  # noqa: PLC0415
+
+    cfg = load_config(config)
+    try:
+        view = device_commands.run_command(
+            cfg.db_dsn,
+            "browse_read",
+            {"op": "open", "url": url, "max_chars": max_chars},
+            device=cfg.browse.default_device,
+            timeout_s=float(cfg.browse.command_timeout_s),
+        )
+    except device_commands.CommandError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1)
+    console.print(device_commands.describe(view), markup=False, highlight=False)
+    if view["status"] != "ok":
+        raise typer.Exit(1)
 
 
 def _load_scheduler_service(config: Optional[str]):
@@ -1030,6 +1283,16 @@ def serve(
         "--coworker-only",
         help="Run only the coworker loop (briefing, review, vault scan).",
     ),
+    no_browser: bool = typer.Option(
+        False,
+        "--no-browser",
+        help="Disable the server browser even if browse.server.enabled is true.",
+    ),
+    browser_only: bool = typer.Option(
+        False,
+        "--browser-only",
+        help="Run only the server browser worker (headless Chromium + Browse).",
+    ),
     ssl_certfile: Optional[str] = typer.Option(
         None,
         "--ssl-certfile",
@@ -1100,12 +1363,13 @@ def serve(
         _apply_model_override(cfg, model)
 
     only_flags = sum(
-        bool(x) for x in (scheduler_only, matrix_only, vault_watcher_only, coworker_only)
+        bool(x)
+        for x in (scheduler_only, matrix_only, vault_watcher_only, coworker_only, browser_only)
     )
     if only_flags > 1:
         console.print(
             "[red]Use only one of --scheduler-only / --matrix-only / "
-            "--vault-watcher-only / --coworker-only.[/red]"
+            "--vault-watcher-only / --coworker-only / --browser-only.[/red]"
         )
         raise typer.Exit(1)
 
@@ -1128,9 +1392,12 @@ def serve(
     with_matrix_notifier = with_matrix and matrix_notifier_enabled(cfg) and not no_matrix
     with_vault_watcher = bool(cfg.vault_watcher.enabled) and not no_vault_watcher
     with_coworker = bool(cfg.coworker.enabled) and not no_coworker
+    with_browser = bool(cfg.browse.server.enabled) and not no_browser
+    # Pulses fire next to the scheduler (they are schedules that cost no tokens).
+    with_pulses = with_scheduler and bool(cfg.browse.pulses.enabled)
     effective_topic = topic or queue_cfg.get("topic", DEFAULT_TOPIC)
     effective_consumer = consumer_name or queue_cfg.get("consumer_name", DEFAULT_CONSUMER_NAME)
-    only_mode = scheduler_only or matrix_only or vault_watcher_only or coworker_only
+    only_mode = scheduler_only or matrix_only or vault_watcher_only or coworker_only or browser_only
 
     bf = "on" if cfg.api.bruteforce_enabled else "off"
     bf_detail = (
@@ -1153,11 +1420,12 @@ def serve(
         f"  docs     : [dim]{'enabled' if cfg.api.enable_docs else 'disabled'}[/dim]\n"
         f"  bruteforce: [dim]{bf_detail}[/dim]\n"
         f"  queue    : [dim]{'topic=' + effective_topic + ' consumer=' + effective_consumer if with_queue and not only_mode else 'disabled'}[/dim]\n"
-        f"  scheduler: [dim]{'enabled' if with_scheduler and not matrix_only else 'disabled'}[/dim]\n"
-        f"  matrix   : [dim]{'enabled' if with_matrix and not scheduler_only else 'disabled'}[/dim]\n"
-        f"  notify   : [dim]{'via matrix bot' if with_matrix_notifier and with_matrix and not scheduler_only else 'disabled'}[/dim]\n"
-        f"  vault    : [dim]{'enabled' if with_vault_watcher and not scheduler_only and not matrix_only and not coworker_only else 'disabled'}[/dim]\n"
-        f"  coworker : [dim]{'enabled' if with_coworker and not scheduler_only and not matrix_only else 'disabled'}[/dim]"
+        f"  scheduler: [dim]{('enabled' + (' + pulses' if with_pulses else '')) if with_scheduler and not (matrix_only or browser_only) else 'disabled'}[/dim]\n"
+        f"  matrix   : [dim]{'enabled' if with_matrix and not (scheduler_only or browser_only) else 'disabled'}[/dim]\n"
+        f"  notify   : [dim]{'via matrix bot' if with_matrix_notifier and with_matrix and not (scheduler_only or browser_only) else 'disabled'}[/dim]\n"
+        f"  vault    : [dim]{'enabled' if with_vault_watcher and not (scheduler_only or matrix_only or coworker_only or browser_only) else 'disabled'}[/dim]\n"
+        f"  coworker : [dim]{'enabled' if with_coworker and not (scheduler_only or matrix_only or browser_only) else 'disabled'}[/dim]\n"
+        f"  browser  : [dim]{'enabled' if with_browser and (browser_only or not only_mode) else 'disabled'}[/dim]"
     )
     console.print("[dim]Press Ctrl-C to stop.[/dim]\n")
 
@@ -1165,7 +1433,12 @@ def serve(
         if scheduler_only:
             if not with_scheduler:
                 raise RuntimeError("Scheduler is disabled by config or --disable-scheduler")
-            await start_scheduler(cfg)
+            if with_pulses:
+                from pawn_server.core.pulses import start_pulse_loop  # noqa: PLC0415
+
+                await asyncio.gather(start_scheduler(cfg), start_pulse_loop(cfg))
+            else:
+                await start_scheduler(cfg)
             return
 
         if matrix_only:
@@ -1180,6 +1453,14 @@ def serve(
             from pawn_server.core.vault_watcher import start_vault_watcher  # noqa: PLC0415
 
             await start_vault_watcher(cfg)
+            return
+
+        if browser_only:
+            if not with_browser:
+                raise RuntimeError("Server browser is disabled by config or --no-browser")
+            from pawn_server.core.browser.worker import start_browser_worker  # noqa: PLC0415
+
+            await start_browser_worker(cfg)
             return
 
         if coworker_only:
@@ -1241,6 +1522,7 @@ def serve(
             and not with_matrix
             and not with_vault_watcher
             and not with_coworker
+            and not with_browser
         ):
             await server.serve()
             return
@@ -1254,6 +1536,10 @@ def serve(
             )
         if with_scheduler:
             tasks.append(asyncio.create_task(start_scheduler(cfg)))
+        if with_pulses:
+            from pawn_server.core.pulses import start_pulse_loop  # noqa: PLC0415
+
+            tasks.append(asyncio.create_task(start_pulse_loop(cfg)))
         if with_matrix:
             tasks.append(asyncio.create_task(start_matrix_bot(cfg)))
         if with_vault_watcher:
@@ -1271,6 +1557,10 @@ def serve(
             except Exception as exc:
                 console.print(f"[yellow]job recovery skipped: {exc}[/yellow]")
             tasks.append(asyncio.create_task(start_coworker(cfg)))
+        if with_browser:
+            from pawn_server.core.browser.worker import start_browser_worker  # noqa: PLC0415
+
+            tasks.append(asyncio.create_task(start_browser_worker(cfg)))
 
         # Stop all when any exits (Ctrl-C, error, or natural completion)
         done, pending = await asyncio.wait(

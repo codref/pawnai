@@ -22,6 +22,8 @@ const KIND_LABEL: Record<string, string> = {
   people_update: "People",
   schedule_proposal: "Schedule",
   task_proposal: "Task?",
+  pulse: "Pulse",
+  pulse_proposal: "Pulse?",
 };
 
 /** Kinds that are not filters (manual checks from the Day tab). */
@@ -37,6 +39,8 @@ const KIND_COLOR: Record<string, string> = {
   people_update: "cyan-8",
   schedule_proposal: "blue-grey",
   task_proposal: "green-8",
+  pulse: "pink-7",
+  pulse_proposal: "pink-4",
 };
 
 export const ITEM_KINDS = Object.keys(KIND_LABEL);
@@ -126,7 +130,9 @@ export function nextMonday(now = new Date()): string {
 
 /** Proposals are approved or rejected; everything else is triaged. */
 export function isProposal(item: InboxItem): boolean {
-  return ["proposal", "people_update", "schedule_proposal", "task_proposal"].includes(item.kind);
+  return ["proposal", "people_update", "schedule_proposal", "task_proposal", "pulse_proposal"].includes(
+    item.kind,
+  );
 }
 
 export interface Verb {

@@ -316,6 +316,20 @@ class AgentSchedulerService:
             if not isinstance(payload, dict):
                 raise ValueError("payload must be a JSON object")
 
+        # An identical pending proposal already awaits review: return it instead
+        # of piling up copies (agents retry, and chat turns repeat themselves).
+        with _get_session(self.dsn) as db:
+            pending = db.scalars(
+                sa.select(AgentScheduleProposal).where(
+                    AgentScheduleProposal.status == "proposed",
+                    AgentScheduleProposal.action == normalized_action,
+                    AgentScheduleProposal.schedule_id == schedule_id,
+                )
+            ).all()
+            for existing in pending:
+                if existing.proposed_payload == payload:
+                    return existing.id
+
         proposal_id = str(uuid.uuid4())
         row = AgentScheduleProposal(
             id=proposal_id,
@@ -740,6 +754,48 @@ def _write_schedule_output(cfg: Any, path: str, response: str) -> None:
         logger.warning("schedule output note %s skipped: %s", path, exc)
 
 
+def _describe_timing(payload: dict[str, Any]) -> str:
+    """One-line human summary of a proposal's timing ("every 2h", "cron 0 9 * * 1")."""
+    fields = _extract_schedule_fields(payload)
+    kind = str(fields.get("schedule_kind") or fields.get("kind") or "").lower()
+    if kind == "cron" and fields.get("cron_expression"):
+        return f"cron {fields['cron_expression']}"
+    if kind == "interval" and fields.get("interval_seconds"):
+        try:
+            secs = int(fields["interval_seconds"])
+        except (TypeError, ValueError):
+            return "recurring"
+        for unit, size in (("d", 86400), ("h", 3600), ("m", 60)):
+            if secs % size == 0:
+                return f"every {secs // size}{unit}"
+        return f"every {secs}s"
+    if kind == "once" and fields.get("run_at"):
+        return f"once at {str(fields['run_at']).replace('T', ' ')[:16]}"
+    return kind or ""
+
+
+def describe_proposal(
+    action: str,
+    payload: dict[str, Any],
+    rationale: Optional[str],
+    schedule_id: Optional[str] = None,
+) -> tuple[str, Optional[str]]:
+    """Inbox ``(text, reason)`` for a proposal: what it would do, not its uuid."""
+    name = str(payload.get("name") or "").strip()
+    subject = f"“{name}”" if name else (f"schedule {schedule_id[:8]}" if schedule_id else "")
+    timing = _describe_timing(payload)
+    text = f"{action.capitalize()} {subject}".strip()
+    if timing:
+        text += f" — {timing}"
+    parts = []
+    prompt = str(payload.get("prompt") or "").strip()
+    if prompt:
+        parts.append("Runs: " + (prompt if len(prompt) <= 160 else prompt[:157] + "…"))
+    if rationale and rationale.strip():
+        parts.append(f"Why: {rationale.strip()}")
+    return text, " · ".join(parts) or None
+
+
 def _mirror_proposal_to_inbox(
     *,
     proposal_id: str,
@@ -757,7 +813,7 @@ def _mirror_proposal_to_inbox(
         cfg = load_config()
         if not cfg.coworker.enabled:
             return
-        text = rationale or f"Schedule proposal ({action})"
+        text, reason = describe_proposal(action, payload, rationale, schedule_id)
         row = itemdb.insert_item(
             cfg.db_dsn,
             source_kind="schedule",
@@ -773,6 +829,7 @@ def _mirror_proposal_to_inbox(
             },
             status="new",
             interrupt=True,
+            reason=reason,
         )
         from pawn_agent.core.coworker.actions import item_note_key  # noqa: PLC0415
         from pawn_agent.core.coworker.notes import render_item_note  # noqa: PLC0415
@@ -785,7 +842,7 @@ def _mirror_proposal_to_inbox(
             status="new",
             kind="schedule_proposal",
             text=text,
-            reason="Approve or reject this schedule.",
+            reason=reason or "Approve or reject this schedule.",
             interrupt=True,
         )
         vault_store_from_config(cfg).write(key, note)

@@ -501,6 +501,78 @@ class DevicesConfig(BaseModel):
     voice_max_chars: int = 800
 
 
+class BrowseServerConfig(BaseModel):
+    """``browse.server:`` — Pawn's own headless browser on the server.
+
+    Chromium (Chrome for Testing) with the OpenCode Browse extension, driven by
+    the ``browser`` worker in ``pawn-server serve``. Install and pair it once
+    with ``pawn-server browser setup``. See docs/BROWSE.md.
+    """
+
+    enabled: bool = False
+    # Everything the browser needs (Browse, Chromium, profile, logs); empty →
+    # ``{state_dir}/browser``.
+    dir: str = ""
+    # Device name the worker registers; ``--device server`` picks it.
+    device_name: str = "server"
+    # Offer ``browse_act`` (click, fill, type in tabs opened for it). Off →
+    # the server browser only reads.
+    act: bool = True
+    # Browse relay port; 0 → Browse's default (19988, or the next free one).
+    # Set it when another Browse relay runs on this machine.
+    relay_port: int = 0
+    # ``headless`` (Chromium --headless=new) or an X display such as ``:0``.
+    display: str = "headless"
+    # Browser window "width,height" (headless defaults to a phone-sized
+    # window, and sites then hide search boxes and menus).
+    window_size: str = "1366,900"
+    # Empty → a normal Chrome user agent for the installed version (headless
+    # Chromium otherwise announces itself as HeadlessChrome).
+    user_agent: str = ""
+    # Extra Chromium flags.
+    chrome_args: list[str] = Field(default_factory=list)
+    # How often the worker checks for commands.
+    poll_s: float = 0.5
+
+
+class BrowsePulsesConfig(BaseModel):
+    """``browse.pulses:`` — recipes run on a schedule (docs/BROWSE.md)."""
+
+    # The pulse loop runs inside ``pawn-server serve`` next to the scheduler.
+    enabled: bool = True
+    poll_s: float = 30.0
+    # Budget for one recipe run on the device.
+    run_timeout_s: int = 60
+    # Shortest interval a pulse may use.
+    min_interval_s: int = 300
+    # Script rewrites by the background model before giving up.
+    max_repairs: int = 2
+    # Failed runs in a row before the pulse pauses with an Item.
+    pause_after_failures: int = 3
+    # Runs in a row without a reachable browser before an Item says so.
+    offline_alert_after: int = 6
+    # Timezone for cron pulses; empty → agent_scheduler.default_timezone.
+    timezone: str = ""
+
+
+class BrowseConfig(BaseModel):
+    """``browse:`` — web browsing through OpenCode Browse (docs/BROWSE.md)."""
+
+    # Device used when a browser tool gets no ``--device``: a device name or id,
+    # or ``auto`` (any device offering the tool, by presence).
+    default_device: str = "server"
+    # Browser round trip budget (must stay under sallm's 60 s tool timeout).
+    command_timeout_s: float = 40.0
+    # Page text returned to the model when the tool does not say otherwise.
+    max_chars: int = 12000
+    # Research jobs (``/research``, ``/v1/jobs`` kind research): page budget
+    # and model (catalog id; empty → the background default).
+    research_max_pages: int = 12
+    research_model: Optional[str] = None
+    server: BrowseServerConfig = Field(default_factory=BrowseServerConfig)
+    pulses: BrowsePulsesConfig = Field(default_factory=BrowsePulsesConfig)
+
+
 class EdgeConfig(BaseModel):
     """``edge:`` — stateless model calls for desktop assistants (``/v1/pawn/edge/*``).
 
@@ -718,6 +790,7 @@ class AgentConfig(PawnConfig):
     planner: PlannerConfig = Field(default_factory=PlannerConfig)
     portal: PortalConfig = Field(default_factory=PortalConfig)
     devices: DevicesConfig = Field(default_factory=DevicesConfig)
+    browse: BrowseConfig = Field(default_factory=BrowseConfig)
     edge: EdgeConfig = Field(default_factory=EdgeConfig)
 
     # ── Flat property aliases (old flat-field names used throughout pawn_agent) ─

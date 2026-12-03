@@ -286,10 +286,42 @@ async def _apply(
         _rewrite_note(vault, updated or item, status="dismissed")
         return f"Rejected people update {item['short_id']}."
 
+    if action in {"approve", "reject"} and item.get("kind") == "pulse_proposal":
+        return _resolve_pulse(cfg, item, action, vault)
+
     if action in {"approve", "reject"}:
         return _resolve_proposal(cfg, item, action, vault)
 
     return f"Unknown action {action!r}."
+
+
+def _resolve_pulse(cfg: AgentConfig, item: dict[str, Any], action: str, vault: Any) -> str:
+    """Approve or reject a proposed pulse, or a changed recipe hash for one."""
+    from pawn_server.core import pulses  # noqa: PLC0415
+
+    payload = item.get("payload") or {}
+    pulse_id = str(payload.get("pulse_id") or "")
+    try:
+        current = pulses.get_pulse(cfg.db_dsn, pulse_id)
+        wanted = str(payload.get("sha256") or "")
+        if wanted and wanted not in (current["sha256"], current["pending_sha256"]):
+            raise pulses.PulseError("the recipe changed again since this was proposed")
+        if action == "approve":
+            view = pulses.approve_pulse(cfg.db_dsn, pulse_id)
+            receipt, status = f"Pulse {view['name']} is on ({view['schedule']}).", "filed"
+        else:
+            if current["pending_sha256"] and current["status"] != "proposed":
+                pulses.set_status(cfg.db_dsn, pulse_id, "paused", "the changed recipe was rejected")
+                receipt = f"Kept pulse {current['name']} paused; the change was rejected."
+            else:
+                pulses.set_status(cfg.db_dsn, pulse_id, "rejected")
+                receipt = f"Rejected pulse {current['name']}."
+            status = "dismissed"
+    except pulses.PulseError as exc:
+        receipt, status = f"Pulse {item['short_id']} is stale ({exc}); closed it.", "dismissed"
+    updated = itemdb.update_item(cfg.db_dsn, item["id"], status=status)
+    _rewrite_note(vault, updated or item, status=status)
+    return receipt
 
 
 def _delete_item_record(
@@ -458,14 +490,24 @@ def _resolve_proposal(cfg: AgentConfig, item: dict[str, Any], action: str, vault
     service = AgentSchedulerService(
         cfg.db_dsn, default_timezone=cfg.agent_scheduler.default_timezone
     )
-    if action == "approve":
-        service.approve_proposal(proposal_id, reviewed_by="coworker")
-        status = "filed"
-        receipt = f"Approved schedule {item['short_id']}."
-    else:
-        service.reject_proposal(proposal_id, reviewed_by="coworker")
+    verb = "Approved" if action == "approve" else "Rejected"
+    try:
+        if action == "approve":
+            service.approve_proposal(proposal_id, reviewed_by="coworker")
+            status = "filed"
+        else:
+            service.reject_proposal(proposal_id, reviewed_by="coworker")
+            status = "dismissed"
+        receipt = f"{verb} schedule {item['short_id']}."
+    except ValueError as exc:
+        reason = str(exc)
+        if not (reason.startswith("Unknown proposal") or reason.startswith("Proposal is already")):
+            # E.g. the proposed payload no longer validates: keep the item open.
+            return f"Could not {action} schedule {item['short_id']}: {reason}"
+        # The proposal is gone or was already resolved elsewhere (CLI, another
+        # tab): the item is stale, so close it instead of failing every click.
         status = "dismissed"
-        receipt = f"Rejected schedule {item['short_id']}."
+        receipt = f"Schedule {item['short_id']} is stale ({reason}); closed it."
     updated = itemdb.update_item(cfg.db_dsn, item["id"], status=status)
     _rewrite_note(vault, updated or item, status=status)
     return receipt

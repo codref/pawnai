@@ -107,6 +107,22 @@ def test_reject_proposal_does_not_create_schedule(tmp_path: Path) -> None:
     assert proposals[0]["status"] == "rejected"
 
 
+def test_identical_pending_proposal_is_deduplicated(tmp_path: Path) -> None:
+    dsn = _sqlite_dsn(tmp_path)
+    service = AgentSchedulerService(dsn)
+    when = datetime.now(timezone.utc) + timedelta(hours=1)
+
+    first = service.create_proposal(action="create", payload=_payload(when))
+    again = service.create_proposal(action="create", payload=_payload(when))
+    assert again == first
+    assert len(service.list_proposals()) == 1
+
+    # Once resolved, the same request is a genuinely new proposal.
+    service.reject_proposal(first, reviewed_by="tester")
+    third = service.create_proposal(action="create", payload=_payload(when))
+    assert third != first
+
+
 def test_claim_due_schedule_creates_one_fire_and_advances(tmp_path: Path) -> None:
     dsn = _sqlite_dsn(tmp_path)
     service = AgentSchedulerService(dsn)

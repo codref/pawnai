@@ -258,6 +258,35 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
+    @router.get("/{device_id}/recipes/{slug}")
+    async def recipe(
+        slug: str, device_id: str = Depends(require_device), cfg: Any = Depends(get_cfg)
+    ) -> dict:
+        """A recipe for ``browse_run`` on this device (docs/BROWSE.md).
+
+        The device checks the hash itself and keeps its own list of approved
+        hashes, so a compromised server cannot slip it a different script.
+        """
+        from pawn_core.vault_config import vault_store_from_config  # noqa: PLC0415
+        from pawn_server.core.browser.recipes import RecipeError, load_recipe  # noqa: PLC0415
+
+        try:
+            store = vault_store_from_config(cfg)
+            found = await asyncio.to_thread(load_recipe, cfg, store, slug)
+        except RecipeError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {
+            "slug": found.slug,
+            "name": found.name,
+            "sha256": found.sha256,
+            "start_url": found.start_url,
+            "origins": list(found.origins),
+            "read_only": found.read_only,
+            "id_field": found.id_field,
+            "steps": found.steps,
+            "script": found.script,
+        }
+
     @router.get("/{device_id}/commands/pending")
     async def pending(device_id: str = Depends(require_device), cfg: Any = Depends(get_cfg)) -> dict:
         return {"commands": await asyncio.to_thread(device_commands.take_pending, cfg.db_dsn, device_id)}

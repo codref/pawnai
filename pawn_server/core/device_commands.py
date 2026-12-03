@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 import urllib.error
 import urllib.request
@@ -49,6 +50,11 @@ class ToolSpec:
     optional: tuple[str, ...] = ()
     max_len: int = 1000
     summary: str = ""
+    # Structured (JSON) args checked by a validator in ``_JSON_VALIDATORS``
+    # instead of the flat string rules above.
+    json_args: bool = False
+    # Largest result the device may post for this tool.
+    result_max: int = _RESULT_MAX
 
 
 TOOLS: dict[str, ToolSpec] = {
@@ -92,6 +98,28 @@ TOOLS: dict[str, ToolSpec] = {
         max_len=120,
         summary="approve full voice access for another assistant (confirmed on the phone)",
     ),
+    # Browsers (docs/BROWSE.md): Pawn's server browser or a desktop running Browse.
+    "browse_read": ToolSpec(
+        "browse_read",
+        action=False,
+        json_args=True,
+        result_max=200_000,
+        summary="open a web page read-only and return its text or outline",
+    ),
+    "browse_act": ToolSpec(
+        "browse_act",
+        action=True,
+        json_args=True,
+        result_max=200_000,
+        summary="open a page that accepts input and click, fill, type or scroll in it",
+    ),
+    "browse_run": ToolSpec(
+        "browse_run",
+        action=True,
+        json_args=True,
+        result_max=200_000,
+        summary="run a stored recipe (an approved hash, or a dry run) and return its JSON",
+    ),
 }
 
 #: Device kinds. Phones are woken over UnifiedPush; desktops hold an SSE stream.
@@ -110,13 +138,231 @@ def _now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-def validate_args(tool: str, args: Optional[dict[str, Any]]) -> dict[str, str]:
+BROWSE_READ_OPS: tuple[str, ...] = ("open", "text", "snapshot", "close")
+#: ``browse_act`` ops. ``open`` gives a tab that accepts input (``browse_read``
+#: tabs stay read-only); the rest act on such a tab.
+BROWSE_ACT_OPS: tuple[str, ...] = (
+    "open",
+    "click",
+    "fill",
+    "type",
+    "press",
+    "select",
+    "scroll",
+    "goto",
+    "back",
+    "wait",
+)
+BROWSE_AFTER: tuple[str, ...] = ("snapshot", "text", "none")
+_BROWSE_MAX_CHARS = 100_000
+_REF_RE = re.compile(r"^e\d{1,6}$")
+
+
+def _browse_url(raw: Any) -> tuple[str, str]:
+    """Return ``(url, host)`` for an http(s) URL; a bare host gets https://."""
+    from urllib.parse import urlparse  # noqa: PLC0415
+
+    url = str(raw or "").strip()
+    if not url:
+        raise CommandError("a url is required")
+    if "://" not in url:
+        # "mailto:x", "javascript:…" are schemes; "host:8080" is not.
+        if re.match(r"^[a-z][a-z0-9+.-]*:(?!\d)", url, re.IGNORECASE):
+            raise CommandError("url must be an http(s) URL")
+        url = "https://" + url
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or len(url) > 2000:
+        raise CommandError("url must be an http(s) URL")
+    return url, parsed.hostname
+
+
+def _browse_origins(raw: Any, host: str) -> list[str]:
+    """The page's own host plus up to 20 extra hosts the tab may load."""
+    origins = raw or []
+    if isinstance(origins, str):
+        origins = [part for part in origins.replace(",", " ").split() if part]
+    if not isinstance(origins, list) or len(origins) > 20:
+        raise CommandError("allowed_origins must be a list of at most 20 hosts")
+    hosts = [host]
+    for item in origins:
+        text = str(item or "").strip()
+        if not text or len(text) > 200 or any(ch.isspace() for ch in text):
+            raise CommandError(f"Bad allowed origin {item!r}")
+        if text not in hosts:
+            hosts.append(text)
+    return hosts
+
+
+def _browse_common(
+    raw: dict[str, Any], tool: str, ops: tuple[str, ...], allowed: set[str]
+) -> tuple[str, dict[str, Any]]:
+    unknown = sorted(set(raw) - allowed - {"op", "tab", "max_chars"})
+    if unknown:
+        raise CommandError(f"Unexpected args for {tool}: {', '.join(unknown)}")
+    op = str(raw.get("op") or "").strip().lower()
+    if op not in ops:
+        raise CommandError(f"op must be one of {', '.join(ops)}")
+    clean: dict[str, Any] = {"op": op}
+    if op != "open":
+        tab = str(raw.get("tab") or "").strip()
+        if not tab or len(tab) > 64:
+            raise CommandError(f"{op} needs the tab id that open returned")
+        clean["tab"] = tab
+    if op != "close" and raw.get("max_chars") not in (None, ""):
+        clean["max_chars"] = _positive_int(str(raw["max_chars"]), "max_chars", _BROWSE_MAX_CHARS)
+    return op, clean
+
+
+def _validate_browse_read(raw: dict[str, Any]) -> dict[str, Any]:
+    """``browse_read`` args: ``op`` plus what that op needs.
+
+    ``open`` takes ``url`` (http/https), optional ``allowed_origins`` (extra
+    hosts the tab may load; the URL's own host is always allowed), ``text``
+    (also return the page text, default true) and ``max_chars``. ``text`` /
+    ``snapshot`` / ``close`` take the ``tab`` an earlier ``open`` returned.
+    """
+    op, clean = _browse_common(
+        raw, "browse_read", BROWSE_READ_OPS, {"url", "allowed_origins", "text"}
+    )
+    if op == "open":
+        clean["url"], host = _browse_url(raw.get("url"))
+        clean["allowed_origins"] = _browse_origins(raw.get("allowed_origins"), host)
+        clean["text"] = raw.get("text") not in (False, "false", "0", 0)
+    return clean
+
+
+def _browse_target(raw: dict[str, Any], op: str, *, required: bool) -> dict[str, str]:
+    """``target``: a snapshot ref (``e12``) or a CSS/Playwright selector."""
+    # Validated args carry ``ref`` / ``selector``; the worker validates them again.
+    target = str(raw.get("target") or raw.get("ref") or raw.get("selector") or "").strip()
+    if not target:
+        if required:
+            raise CommandError(f"{op} needs a target (a ref like e12 from the outline)")
+        return {}
+    if len(target) > 300:
+        raise CommandError("target is longer than 300 characters")
+    return {"ref": target} if _REF_RE.match(target) else {"selector": target}
+
+
+def _validate_browse_act(raw: dict[str, Any]) -> dict[str, Any]:
+    """``browse_act`` args: open an input-capable tab, or act on one.
+
+    Every op returns the page afterwards as ``after`` says: ``snapshot``
+    (default: the outline with refs), ``text`` or ``none``.
+    """
+    op, clean = _browse_common(
+        raw,
+        "browse_act",
+        BROWSE_ACT_OPS,
+        {
+            "url",
+            "allowed_origins",
+            "target",
+            "ref",
+            "selector",
+            "value",
+            "text",
+            "key",
+            "submit",
+            "to",
+            "ms",
+            "after",
+        },
+    )
+    after = str(raw.get("after") or "snapshot").strip().lower()
+    if after not in BROWSE_AFTER:
+        raise CommandError(f"after must be one of {', '.join(BROWSE_AFTER)}")
+    clean["after"] = after
+    submit = raw.get("submit") in (True, "true", "1", 1)
+
+    def text_arg(name: str, *, limit: int = 2000) -> str:
+        value = raw.get(name)
+        if value is None or str(value) == "":
+            raise CommandError(f"{op} needs {name}")
+        text = str(value)
+        if len(text) > limit:
+            raise CommandError(f"{name} is longer than {limit} characters")
+        return text
+
+    if op == "open":
+        clean["url"], host = _browse_url(raw.get("url"))
+        clean["allowed_origins"] = _browse_origins(raw.get("allowed_origins"), host)
+    elif op == "goto":
+        clean["url"], _ = _browse_url(raw.get("url"))
+    elif op == "click":
+        clean.update(_browse_target(raw, op, required=True))
+    elif op == "fill":
+        clean.update(_browse_target(raw, op, required=True))
+        clean["value"] = text_arg("value")
+        clean["submit"] = submit
+    elif op == "type":
+        clean.update(_browse_target(raw, op, required=False))
+        clean["text"] = text_arg("text")
+        clean["submit"] = submit
+    elif op == "press":
+        clean.update(_browse_target(raw, op, required=False))
+        clean["key"] = text_arg("key", limit=60)
+    elif op == "select":
+        clean.update(_browse_target(raw, op, required=True))
+        clean["value"] = text_arg("value", limit=500)
+    elif op == "scroll":
+        to = str(raw.get("to") or "down").strip().lower()
+        if to not in ("up", "down", "top", "bottom"):
+            raise CommandError("to must be up, down, top or bottom")
+        clean["to"] = to
+    elif op == "wait":
+        if raw.get("text") not in (None, ""):
+            clean["text"] = text_arg("text", limit=300)
+        clean["ms"] = _positive_int(str(raw.get("ms") or 2000), "ms", 15000)
+    return clean
+
+
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_SLUG_ARG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,79}$")
+
+
+def _validate_browse_run(raw: dict[str, Any]) -> dict[str, Any]:
+    """``browse_run`` args: run a stored recipe by slug and hash.
+
+    ``dry_run`` runs a recipe that is not approved yet (someone is asking for
+    it now); otherwise the device runs only a hash the user approved.
+    """
+    unknown = sorted(set(raw) - {"recipe", "sha256", "dry_run", "timeout_s", "max_chars"})
+    if unknown:
+        raise CommandError(f"Unexpected args for browse_run: {', '.join(unknown)}")
+    recipe = str(raw.get("recipe") or "").strip()
+    if not _SLUG_ARG_RE.match(recipe):
+        raise CommandError("recipe must be a recipe slug (letters, digits, dashes)")
+    sha = str(raw.get("sha256") or "").strip().lower()
+    if not _SHA256_RE.match(sha):
+        raise CommandError("sha256 must be the recipe's 64-character hash")
+    clean: dict[str, Any] = {
+        "recipe": recipe,
+        "sha256": sha,
+        "dry_run": raw.get("dry_run") in (True, "true", "1", 1),
+        "timeout_s": _positive_int(str(raw.get("timeout_s") or 60), "timeout_s", 180),
+    }
+    if raw.get("max_chars") not in (None, ""):
+        clean["max_chars"] = _positive_int(str(raw["max_chars"]), "max_chars", _BROWSE_MAX_CHARS)
+    return clean
+
+
+_JSON_VALIDATORS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    "browse_read": _validate_browse_read,
+    "browse_act": _validate_browse_act,
+    "browse_run": _validate_browse_run,
+}
+
+
+def validate_args(tool: str, args: Optional[dict[str, Any]]) -> dict[str, Any]:
     spec = TOOLS.get(tool)
     if spec is None:
         raise CommandError(f"Unknown phone tool {tool!r}")
     raw = args or {}
     if not isinstance(raw, dict):
         raise CommandError("args must be an object")
+    if spec.json_args:
+        return _JSON_VALIDATORS[tool](raw)
     allowed = set(spec.required) | set(spec.optional)
     unknown = sorted(set(raw) - allowed)
     if unknown:
@@ -249,7 +495,7 @@ def send_push(endpoint: str, *, timeout: float = 10.0) -> Optional[str]:
 
 
 def create_command(
-    dsn: str, device: Device, tool: str, args: dict[str, str], *, ttl_s: float
+    dsn: str, device: Device, tool: str, args: dict[str, Any], *, ttl_s: float
 ) -> str:
     if tool not in (device.capabilities or []):
         raise CommandError(
@@ -423,12 +669,14 @@ def post_result(
     payload = dict(result or {})
     if message:
         payload["message"] = str(message)[:1000]
-    if len(json.dumps(payload, default=str)) > _RESULT_MAX:
-        raise CommandError("result is too large", status_code=413)
+    size = len(json.dumps(payload, default=str))
     with _get_session(dsn) as db:
         row = db.get(DeviceCommand, command_id)
         if row is None or row.device_id != device_id:
             raise CommandError("Unknown command", status_code=404)
+        spec = TOOLS.get(row.tool)
+        if size > (spec.result_max if spec else _RESULT_MAX):
+            raise CommandError("result is too large", status_code=413)
         if row.status in FINAL:
             raise CommandError(f"Command already {row.status}", status_code=409)
         row.status = status
@@ -443,6 +691,10 @@ def post_result(
 def describe(view: dict[str, Any]) -> str:
     """Readable observation for the model."""
     tool, status = view["tool"], view["status"]
+    if tool.startswith("browse_"):
+        from pawn_server.core.browser.commands import describe_browse  # noqa: PLC0415
+
+        return describe_browse(view)
     result = view.get("result") or {}
     note = result.get("message") or ""
     if status == "ok":

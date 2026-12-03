@@ -25,7 +25,7 @@ POST /v1/pawn/chat
 POST /v1/jobs, POST /v1/jobs/upload, GET /v1/jobs, GET /v1/jobs/{id},
 POST /v1/jobs/{id}/approve, POST /v1/jobs/{id}/cancel, POST /v1/jobs/{id}/dismiss,
 DELETE /v1/jobs/{id}, POST /v1/jobs/delete, GET /v1/jobs/events
-    Background jobs (ask / push_note / upload / capture_enrich); always accepted with 202.
+    Background jobs (ask / push_note / upload / capture_enrich / research); always 202.
     Delete removes finished jobs (and ask task notes). ``flush_terminal`` clears done/blocked.
     ``/v1/vault/tasks*`` remain as deprecated aliases.
 
@@ -282,6 +282,9 @@ class JobCreateRequest(BaseModel):
     path: Optional[str] = None
     content: Optional[str] = None
     mode: str = "replace"
+    # research (question, optional start url; ``instruction`` also works)
+    question: Optional[str] = None
+    url: Optional[str] = None
 
 
 class JobApproveRequest(BaseModel):
@@ -1373,10 +1376,20 @@ async def _create_job(cfg: Any, body: JobCreateRequest) -> dict:
             mode=body.mode,
             conversation=body.conversation,
         )
+    elif body.kind == "research":
+        row = await jobs.create_research_job(
+            cfg,
+            registry=_sallm_registry,
+            question=body.question or body.instruction or "",
+            url=(body.url or "").strip() or None,
+            conversation=body.conversation,
+            model=(body.model or "").strip() or None,
+            job_id=job_id,
+        )
     else:
         raise jobs.JobError(
-            f"unknown job kind {body.kind!r} (use ask or push_note; uploads go to "
-            "/v1/jobs/upload)",
+            f"unknown job kind {body.kind!r} (use ask, push_note or research; uploads "
+            "go to /v1/jobs/upload)",
             status_code=422,
         )
     return jobs.serialize_job(row)

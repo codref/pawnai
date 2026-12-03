@@ -67,6 +67,14 @@ def test_build_pawn_clitools_names() -> None:
         "phone_notify",
         "assistant_speak",
         "assistant_timer",
+        "browser_open",
+        "browser_read",
+        "browser_act",
+        "browser_close",
+        "recipe_propose",
+        "recipe_run",
+        "pulse_propose",
+        "pulses_list",
     }
 
 

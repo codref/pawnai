@@ -559,6 +559,65 @@ PHONE = Skill(
 )
 
 
+BROWSE = Skill(
+    name="browse",
+    description=(
+        "Using the web: open a URL, read or extract information from a site, "
+        "search a site, click through pages, research a question on the web, "
+        "watch a site and alert on changes (recipes and pulses)."
+    ),
+    prompt=(
+        "Active skill: browse.\n"
+        "Pawn has its own browser: a real Chromium on the server, with nobody "
+        "at the screen.\n"
+        "Reading: browser_open --url URL opens a page read-only and returns its "
+        "text and a tab id; browser_read --tab ID reads it again (--snapshot "
+        "for the outline of links and buttons, --max-chars to read past a "
+        "cut).\n"
+        "Acting (search boxes, filters, 'next page', menus): browser_open --url "
+        "URL --interactive returns the outline with refs (e12). Then "
+        "browser_act --tab ID with one action per call, e.g. --fill e5 --value "
+        "'query' --submit, --click e12, --scroll down, --back. Each call prints "
+        "the new outline; use its refs, never guess them. Use --after text "
+        "when you need the page text instead of the outline.\n"
+        "A tab may only visit the page's own site plus hosts you pass with "
+        "--allow. To read a page on another site, open it with browser_open.\n"
+        "Close tabs with browser_close --tab ID when you are done.\n"
+        "Rules: never buy, pay, book, send, post, delete or change an account, "
+        "and never type passwords, unless the user asked for exactly that in "
+        "this conversation. Nobody can log in or solve a captcha on the server "
+        "browser: if a page needs that, stop and say so. Answer from what the "
+        "pages say, give the URLs you read, and never claim you read a page "
+        "when the tool returned an error.\n"
+        "If the user wants the result kept, save it with note_write.\n"
+        "Watching a page ('tell me when…', 'notify me of new…', 'check every "
+        "day…'): first find the data with browser_open/browser_read, then write "
+        "a recipe with recipe_propose (a short script that returns a list of "
+        "objects with stable ids, plus the steps in plain words). Read its dry "
+        "run; fix and propose again until the output is right. Then "
+        "pulse_propose with a schedule and a condition: new entries, changed "
+        "ones, a code expression (num(price) < 200), or llm criteria for "
+        "judgement calls like 'relevant to my stack'. Tell the user the pulse "
+        "waits for their approval (inbox, or pawn-server pulses approve). Use "
+        "--interrupt only when the user wants to be interrupted. pulses_list "
+        "shows how pulses are doing; recipe_run runs a saved recipe now."
+    ),
+    tools=(
+        "browser_open",
+        "browser_read",
+        "browser_act",
+        "browser_close",
+        "recipe_propose",
+        "recipe_run",
+        "pulse_propose",
+        "pulses_list",
+        "note_write",
+        "note_drop",
+        "knowledge_search",
+    ),
+)
+
+
 BOARD = Skill(
     name="board",
     description=(
@@ -650,6 +709,7 @@ def build_pawn_skills() -> SkillRegistry:
             MEETING_PREP,
             VAULT_TASKS,
             PHONE,
+            BROWSE,
             BOARD,
             ITEM_TASK,
         ]

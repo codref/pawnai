@@ -270,6 +270,49 @@ def test_upload_document_lands_in_inbox(env: SimpleNamespace) -> None:
         assert env.store.read("Pawn/Inbox/notes.md") == "# Doc"
 
 
+def test_research_job_writes_a_cited_note(
+    env: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pawn_agent.utils.config import BrowseConfig
+    from pawn_agent.utils.db import DeviceCommand
+
+    engine = sa.create_engine(env.cfg.db_dsn)
+    Base.metadata.create_all(engine, tables=[DeviceCommand.__table__])
+    engine.dispose()
+    env.cfg.browse = BrowseConfig(research_max_pages=3)
+    turns: list[dict[str, Any]] = []
+
+    async def fake_turn(**kwargs: Any) -> AgentRunResult:
+        turns.append(kwargs)
+        return AgentRunResult(run_id="r", response="## Summary\nIt is fine. [1]")
+
+    monkeypatch.setattr("pawn_server.core.research.run_agent_turn", fake_turn)
+    monkeypatch.setattr("pawn_server.core.research.vault_store_from_config", lambda _c: env.store)
+    with TestClient(api_server.create_app(env.cfg)) as client:
+        resp = client.post(
+            "/v1/jobs",
+            headers=AUTH,
+            json={
+                "kind": "research",
+                "id": "res-1",
+                "question": "Is nginx 1.26 affected?",
+                "url": "https://nginx.org/en/security_advisories.html",
+            },
+        )
+        assert resp.status_code == 202
+        job = _wait_status(client, "res-1", {"done", "blocked"})
+    assert job["status"] == "done", job
+    key = job["note_path"]
+    assert key.startswith("Pawn/Reads/") and key.endswith("Is nginx 1.26 affected.md")
+    assert job["result"] == f"Wrote [[{key.removesuffix('.md')}]]"
+    note = env.store.read(key)
+    assert "pawn: read" in note and "It is fine. [1]" in note
+    assert 'start_url: "https://nginx.org/en/security_advisories.html"' in note
+    prompt = turns[0]["prompt"]
+    assert "Active skill: browse." in prompt and "at most 3 pages" in prompt
+    assert turns[0]["session_id"] == "research:res-1" and turns[0]["source"] == "research"
+
+
 def test_unknown_kind_rejected(env: SimpleNamespace) -> None:
     with TestClient(api_server.create_app(env.cfg)) as client:
         resp = client.post("/v1/jobs", headers=AUTH, json={"kind": "nope"})

@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 
 SLASH_HELP = (
     "Supported slash commands: /idea <line>, /event <title> [when], "
+    "/research <question or URL>, "
     "/goal <line>, /goal apply, /park <line>, /goals, /inbox, "
     "/model [id|reset], /stats, /reset, /exit, /quit. "
     "Triage an inbox item with todo, file, task, delete, ignore, or later plus its id."
@@ -40,6 +41,11 @@ _GOAL_USAGE = (
     "Writes an Active thread in Goals.md. /goal apply writes the latest proposal."
 )
 _PARK_USAGE = "Usage: /park <one line>\nAdds a Parked thread in Goals.md."
+_RESEARCH_USAGE = (
+    "Usage: /research <question>  or  /research <URL> [what to look for]\n"
+    "Example: /research new CVEs for nginx 1.26 this month\n"
+    "Pawn reads the web in the background and writes a cited brief under Pawn/Reads/."
+)
 
 _PARK_DO = "Link related notes and develop the idea. Do not notify."
 
@@ -104,6 +110,12 @@ def classify_chat_text(text: str, *, triage: bool = False) -> _Directive:
         if goal.lower() == "apply":
             return _Directive("direct", command="goal_apply")
         return _Directive("direct", command="goal", arg=goal)
+
+    research = _command_arg(raw, "/research")
+    if research is not None:
+        if not research:
+            return _Directive("usage", _RESEARCH_USAGE)
+        return _Directive("direct", command="research", arg=research)
 
     park = _command_arg(raw, "/park")
     if park is not None:
@@ -266,6 +278,26 @@ def _capture_event(cfg: AgentConfig, store: Any, line: str) -> str:
     return f"Event {ev.get('path')}{suffix}."
 
 
+async def _start_research(cfg: AgentConfig, text: str, registry: Any) -> str:
+    """Start a background research job; it writes its brief under Reads/."""
+    if registry is None:
+        return "Error: /research runs in pawn-server (portal, Matrix or the API), not here."
+    from pawn_server.core.jobs import create_research_job  # noqa: PLC0415
+    from pawn_server.core.research import split_request  # noqa: PLC0415
+
+    question, url = split_request(text)
+    try:
+        row = await create_research_job(cfg, registry=registry, question=question, url=url)
+    except Exception as exc:
+        logger.exception("research job failed to start")
+        return f"Error: {exc}"
+    note = str((row.payload or {}).get("note_path") or "").removesuffix(".md")
+    return (
+        f"Research started (job {row.id}). Pawn will read the web and write the brief "
+        f"to [[{note}]] when it is done."
+    )
+
+
 def _run_direct(cfg: AgentConfig, directive: _Directive, *, store: Any) -> str:
     if directive.command == "provocation":
         from pawn_agent.core.emergence.provocations import apply_verdict  # noqa: PLC0415
@@ -336,6 +368,9 @@ async def resolve_chat_message(
             logger.exception("triage command failed")
             return ChatResolution("reply", f"Error: {exc}")
         return ChatResolution("reply", receipt)
+
+    if classified.command == "research":
+        return ChatResolution("reply", await _start_research(cfg, classified.arg, registry))
 
     try:
         vault = _store(cfg, store)

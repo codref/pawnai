@@ -400,6 +400,94 @@ def build_pawn_clitools() -> dict[str, CliTool]:
                 "(default auto). The assistant rings and says the label."
             ),
         ),
+        "browser_open": CliTool(
+            name="browser_open",
+            argv=[*_cli_argv("browser_read.py"), "open"],
+            summary=(
+                "Open a web page in Pawn's browser (a real Chromium on the server, "
+                "read-only) and return its title, URL, tab id and text. Required: "
+                "--url URL. Optional: --allow HOST,HOST (other sites the tab may "
+                "follow to) --max-chars N --no-text --device NAME. Use for 'read "
+                "this page', 'what does this site say', 'extract X from URL'. "
+                "--interactive opens a tab that accepts input instead and returns "
+                "its outline with refs, for browser_act (search boxes, filters, "
+                "'next page'). Quote only what the page says; never invent content."
+            ),
+        ),
+        "browser_act": CliTool(
+            name="browser_act",
+            argv=_cli_argv("browser_act.py"),
+            summary=(
+                "Act in a tab opened with browser_open --interactive. Required: "
+                "--tab ID and exactly one of --click REF | --fill REF --value TEXT "
+                "| --type TEXT [--target REF] | --press KEY [--target REF] | "
+                "--select REF --value OPTION | --scroll up|down|top|bottom | "
+                "--goto URL | --back | --wait-text TEXT. Optional: --submit (Enter "
+                "after fill/type) --after snapshot|text|none --max-chars N. Refs "
+                "(e12) come from the outline the previous call printed. Returns "
+                "the new outline. Never buy, pay, send, post, delete or change an "
+                "account unless the user asked for exactly that."
+            ),
+        ),
+        "browser_read": CliTool(
+            name="browser_read",
+            argv=[*_cli_argv("browser_read.py"), "text"],
+            summary=(
+                "Read an already open tab again. Required: --tab ID (from "
+                "browser_open). Optional: --snapshot (outline of headings, links "
+                "and buttons instead of text) --max-chars N (read further when the "
+                "text was cut) --device NAME."
+            ),
+        ),
+        "recipe_propose": CliTool(
+            name="recipe_propose",
+            argv=[*_cli_argv("recipes.py"), "propose"],
+            summary=(
+                "Save a reusable browser recipe and dry-run it. Required: --name "
+                "TEXT --start-url URL --steps 'what it does, in plain words' "
+                "--script-file @note with a ```file note block holding the JS "
+                "(body of an async function; `page` is already on the start URL; "
+                "use page.$$eval / page.locator / page.evaluate; return a list of "
+                "objects each with a stable id, or one object; never use context, "
+                "newPage or browse.*). Optional: --allow HOST,HOST --id-field NAME "
+                "--interactive (the script clicks/types) --device NAME. Prints the "
+                "dry-run output; fix and propose again (same --name) until it is right."
+            ),
+        ),
+        "recipe_run": CliTool(
+            name="recipe_run",
+            argv=[*_cli_argv("recipes.py"), "run"],
+            summary=(
+                "Run a saved recipe now and print its JSON. Required: --recipe SLUG. "
+                "Optional: --max-chars N --device NAME."
+            ),
+        ),
+        "pulse_propose": CliTool(
+            name="pulse_propose",
+            argv=[*_cli_argv("recipes.py"), "pulse"],
+            summary=(
+                "Propose watching a recipe on a schedule. Required: --recipe SLUG and "
+                "--every 30m|2h|1d or --cron EXPR. --when new (default: entries not "
+                "seen before) | changed | code --expr 'num(price) < 200' (fields of "
+                "each entry; prev.<field> is the last value; functions num, len, "
+                "lower, contains) | llm --criteria 'what matters to the user'. "
+                "--interrupt notifies instead of only adding an inbox Item. Optional: "
+                "--name TEXT --device NAME. Nothing runs until the user approves it."
+            ),
+        ),
+        "pulses_list": CliTool(
+            name="pulses_list",
+            argv=[*_cli_argv("recipes.py"), "list"],
+            summary="List pulses: status, schedule, condition, last run, last alert, errors.",
+        ),
+        "browser_close": CliTool(
+            name="browser_close",
+            argv=[*_cli_argv("browser_read.py"), "close"],
+            summary=(
+                "Close a tab opened with browser_open when you are done with it. "
+                "Required: --tab ID. Optional: --device NAME."
+            ),
+        ),
         "phone_devices": CliTool(
             name="phone_devices",
             argv=_cli_argv("phone_devices.py"),

@@ -388,6 +388,43 @@ class DeviceCommand(_Base):
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
 
+class BrowsePulse(_Base):
+    """A recipe run on a schedule; alerts when its output changes (docs/BROWSE.md).
+
+    ``sha256`` is the recipe hash the user approved: unattended runs refuse any
+    other. ``pending_sha256`` waits for approval after an edit or a repair.
+    ``state`` holds the last output, seen ids and counters.
+    """
+
+    __tablename__ = "browse_pulses"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    name: Mapped[str] = mapped_column(String, nullable=False)
+    recipe: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    sha256: Mapped[str] = mapped_column(String, nullable=False)
+    pending_sha256: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    device: Mapped[str] = mapped_column(String, nullable=False, default="")
+    schedule_kind: Mapped[str] = mapped_column(String, nullable=False, default="interval")
+    interval_seconds: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    cron_expression: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    timezone: Mapped[str] = mapped_column(String, nullable=False, default="UTC")
+    condition_kind: Mapped[str] = mapped_column(String, nullable=False, default="new")
+    condition: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    interrupt: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # proposed | active | paused | rejected
+    status: Mapped[str] = mapped_column(String, nullable=False, default="proposed", index=True)
+    paused_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    state: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    failures: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    repairs: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    next_run_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True, index=True)
+    last_run_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    last_alert_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
 class CoworkerThread(_Base):
     """Movement tracking for one goals thread."""
 

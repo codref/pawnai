@@ -2,7 +2,8 @@
 
 Every job is accepted immediately and runs as an asyncio task in the server
 process. Rows live in ``vault_tasks`` (``kind`` = ``ask`` | ``push_note`` |
-``upload`` | ``capture_enrich`` | ``session_reprocess`` | ``meeting_prep``).
+``upload`` | ``capture_enrich`` | ``session_reprocess`` | ``meeting_prep`` |
+``research``).
 ``ask`` jobs also
 get a ``Pawn/Tasks/{id}.md`` note on S3 so devices that are offline or on
 mobile see status and result through Sync Engine, and the vault watcher can
@@ -50,6 +51,7 @@ JOB_KINDS = (
     "capture_enrich",
     "session_reprocess",
     "meeting_prep",
+    "research",
 )
 TERMINAL_STATUSES = frozenset({"review", "done", "blocked"})
 # Finished enough to remove from the Jobs UI (running jobs must cancel first).
@@ -745,6 +747,84 @@ async def create_meeting_prep_job(
         effective_id,
         _run_meeting_prep(cfg, effective_id, eid, key, registry),
     )
+    row = get_vault_task(cfg.db_dsn, effective_id)
+    assert row is not None
+    return row
+
+
+# ── research ───────────────────────────────────────────────────────────────
+
+
+async def _run_research(cfg: Any, job_id: str, registry: SallmSessionRegistry) -> None:
+    from pawn_server.core.research import run_research  # noqa: PLC0415
+
+    row = get_vault_task(cfg.db_dsn, job_id)
+    payload = dict((row.payload if row else None) or {})
+    conv = row.conversation_id if row else f"research:{job_id}"
+    update_vault_task(cfg.db_dsn, job_id, status="running")
+    publish_job_event(job_id, "running", kind="research", conversation=conv)
+    try:
+        key = await run_research(
+            cfg,
+            question=str(payload.get("question") or ""),
+            url=payload.get("url") or None,
+            note_path=str(payload.get("note_path") or ""),
+            job_id=job_id,
+            registry=registry,
+            model=payload.get("model") or None,
+        )
+    except Exception as exc:
+        logger.error("research %s failed: %s", job_id, exc, exc_info=True)
+        _finish(cfg, job_id, "blocked", "research", conv, str(exc)[:2000], "research_failed")
+        return
+    _finish(
+        cfg,
+        job_id,
+        "done",
+        "research",
+        conv,
+        f"Wrote [[{key.removesuffix('.md')}]]",
+        payload={**payload, "note_path": key},
+    )
+    publish_vault_event([key], source="job")
+
+
+async def create_research_job(
+    cfg: Any,
+    *,
+    registry: SallmSessionRegistry,
+    question: str,
+    url: Optional[str] = None,
+    conversation: Optional[str] = None,
+    model: Optional[str] = None,
+    job_id: Optional[str] = None,
+) -> VaultTask:
+    """Enqueue a web research turn that writes a cited brief under Reads/."""
+    from datetime import datetime, timezone  # noqa: PLC0415
+
+    from pawn_server.core.research import new_research_job_id, note_path_for  # noqa: PLC0415
+
+    question = (question or "").strip()
+    if not question and not url:
+        raise JobError("a question or a url is required", status_code=422)
+    question = question or "Read this page and brief me on what it says."
+    effective = job_id or new_research_job_id()
+    note_path = note_path_for(cfg, question, url, datetime.now(timezone.utc).astimezone())
+    effective_id = _new_side_job(
+        cfg,
+        job_id=effective,
+        kind="research",
+        title=f"Research: {question[:120]}",
+        conversation=conversation or f"research:{effective}",
+        note_path=note_path,
+        payload={
+            "question": question,
+            **({"url": url} if url else {}),
+            "note_path": note_path,
+            **({"model": model.strip()} if model and model.strip() else {}),
+        },
+    )
+    _spawn(effective_id, _run_research(cfg, effective_id, registry))
     row = get_vault_task(cfg.db_dsn, effective_id)
     assert row is not None
     return row
