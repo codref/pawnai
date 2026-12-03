@@ -117,6 +117,7 @@ start_url: https://news.ycombinator.com/
 origins: [news.ycombinator.com]
 read_only: true
 id_field: id
+schema: {type: array, items: {type: object, required: [id, title, link, points], …}}
 sha256: bca0776c…
 ---
 # HN front page
@@ -135,7 +136,15 @@ return await page.$$eval('tr.athing', rows => rows.map(tr => ({id: tr.id, …}))
 The script is the body of an async function. `page` is already at
 `start_url`, in a tab limited to `origins` and read-only unless
 `read_only: false`. It must return a list of objects, each with `id_field`, or
-one object. It may only use `page`: `context`, `newPage`, `browse.*`, `files.*`,
+one object. `schema` is a small JSON Schema of that output, written from the
+first good dry run (or, for older recipes, the first good pulse run): fields
+present in every entry are required, and each field keeps the types it had.
+Every run is checked against it, so a page that renames a field or turns a
+number into text breaks the run and starts a repair, instead of quietly
+feeding wrong data to the condition. A list only fails when more than half of
+its entries break the schema, so one odd row (an ad without a price) passes.
+You can edit `schema` by hand; it is a check, not an authority, so it is not
+part of the hash. It may only use `page`: `context`, `newPage`, `browse.*`, `files.*`,
 `handoff`, `network` and the like are refused, so a script can't leave its tab.
 
 **Approval is by hash.** The hash covers the script, `start_url`, `origins` and
@@ -166,12 +175,23 @@ you to approve the new version. Unattended runs (`browse_run` without
    arithmetic and `num`, `len`, `lower`, `contains`. `num()` reads numbers out of
    text like `€ 1.299,00` or `1,299.99`.
 4. Matches become one Item (kind `pulse`) listing them. `--interrupt` pulses
-   also notify through Matrix (and ntfy when configured).
+   also notify through Matrix (and ntfy when configured). The others, along
+   with pulse notices (repairs, pauses, offline browser), are listed under
+   **Pulses** in the morning note until you triage them.
 
-**When a recipe breaks** (an error, an empty list, entries without ids), the
+**Your triage teaches `llm` pulses.** Keeping an alert (check, task, file)
+or dropping it (delete, ignore) labels each entry in it (`em_labels`,
+`target_kind: pulse`, whether or not emergence is on). The next time that
+pulse's `llm` condition runs, its prompt shows up to eight recent kept and
+dropped entries, so it stops alerting on what you keep deleting. Mute counts
+as "not important" and is not shown. These labels never feed extraction
+training.
+
+**When a recipe breaks** (an error, an empty list, entries without ids, output
+that no longer fits `schema`), the
 background model rewrites the script from the recipe's steps, the old script,
-the error and a fresh outline of the start page. The new script must pass the
-same checks and a dry run.
+the error, the schema and a fresh outline of the start page. The new script
+must pass the same checks (schema included) and a dry run.
 - **Read-only recipes:** the new script is used straight away (same origins,
   read-only, so it can do nothing the approved one couldn't), and an Item tells
   you.
@@ -235,8 +255,10 @@ with a test vector). Assistant-side brief:
 
 | op | args | result |
 |---|---|---|
-| `open` | `url`, optional `allowed_origins` (list), `text` (bool, default true), `max_chars` | `tab`, `url`, `title`, `status`, optional `challenge`/`warning`, and `text`, `chars`, `truncated` |
-| `text` | `tab`, optional `max_chars` | `title`, `url`, `text`, `chars`, `truncated` |
+| `open` | `url`, optional `allowed_origins` (list), `text` (bool, default true), `max_chars` | `tab`, `url`, `title`, `status`, optional `challenge`/`warning`, and `text`, `chars`, `truncated`, optional `links` |
+| `text` | `tab`, optional `max_chars` | `title`, `url`, `text`, `chars`, `truncated`, optional `links` |
+
+`links` is up to 120 `[text, url]` pairs (absolute http(s), page order, no duplicates or same-page anchors). The agent sees them under "Links on the page" and cites story/result URLs from there.
 | `snapshot` | `tab`, optional `max_chars` | `text` (the outline), `outline: true`, `chars`, `truncated` |
 | `close` | `tab` | — |
 

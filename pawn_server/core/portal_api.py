@@ -15,6 +15,7 @@ import asyncio
 import base64
 import logging
 import mimetypes
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Callable, Iterable, Optional
@@ -715,6 +716,10 @@ class MessageCreate(BaseModel):
     include_note_images: bool = True
     # Board chats: the cards selected on the board when the message was sent.
     board_selection: list[str] = Field(default_factory=list)
+
+
+class LinkReadRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=4000)
 
 
 class ForkRequest(BaseModel):
@@ -1669,6 +1674,39 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
         if touched:
             _publish(touched)
         return {"from": src, "to": dst, "changed": changed + len(touched)}
+
+    @router.get("/link-preview")
+    def link_preview(
+        url: str = Query(min_length=1, max_length=4000),
+        origin: Optional[str] = Query(default=None, max_length=300),
+        cfg: Any = Depends(get_cfg),
+    ) -> dict:
+        """Can the portal frame this page, and what is it (docs/PORTAL.md#link-preview)."""
+        from pawn_server.core import link_preview as lp  # noqa: PLC0415
+
+        if not cfg.portal.link_preview.enabled:
+            raise HTTPException(404, "link preview is off (portal.link_preview.enabled)")
+        portal_origin = (origin or "").strip()
+        if not re.match(r"^https?://[^/\s]+$", portal_origin):
+            raise HTTPException(422, "origin must be the portal's origin, like https://host:4000")
+        try:
+            return lp.preview(url, portal_origin=portal_origin, cfg=cfg)
+        except lp.PreviewError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @router.post("/link-preview/read")
+    def link_preview_read(body: LinkReadRequest, cfg: Any = Depends(get_cfg)) -> dict:
+        """Read a page with Pawn's server browser (reader view for unframable sites)."""
+        from pawn_server.core import link_preview as lp  # noqa: PLC0415
+
+        if not cfg.portal.link_preview.enabled:
+            raise HTTPException(404, "link preview is off (portal.link_preview.enabled)")
+        if not getattr(getattr(cfg, "browse", None), "server", None) or not cfg.browse.server.enabled:
+            raise HTTPException(409, "Pawn's browser is off (browse.server.enabled)")
+        try:
+            return lp.read_page(body.url, cfg=cfg)
+        except lp.PreviewError as exc:
+            raise HTTPException(422, str(exc)) from exc
 
     @router.get("/search")
     def search(

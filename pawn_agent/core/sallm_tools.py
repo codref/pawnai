@@ -407,7 +407,9 @@ def build_pawn_clitools() -> dict[str, CliTool]:
                 "Open a web page in Pawn's browser (a real Chromium on the server, "
                 "read-only) and return its title, URL, tab id and text. Required: "
                 "--url URL. Optional: --allow HOST,HOST (other sites the tab may "
-                "follow to) --max-chars N --no-text --device NAME. Use for 'read "
+                "follow to) --max-chars N --no-text --device my-browser (the user's "
+                "own desktop browser, when they say 'my browser' or name it, e.g. "
+                "--device ada; default: the server browser). Use for 'read "
                 "this page', 'what does this site say', 'extract X from URL'. "
                 "--interactive opens a tab that accepts input instead and returns "
                 "its outline with refs, for browser_act (search boxes, filters, "
@@ -423,7 +425,8 @@ def build_pawn_clitools() -> dict[str, CliTool]:
                 "| --type TEXT [--target REF] | --press KEY [--target REF] | "
                 "--select REF --value OPTION | --scroll up|down|top|bottom | "
                 "--goto URL | --back | --wait-text TEXT. Optional: --submit (Enter "
-                "after fill/type) --after snapshot|text|none --max-chars N. Refs "
+                "after fill/type) --after snapshot|text|none --max-chars N "
+                "(the tab's browser is remembered; no --device needed). Refs "
                 "(e12) come from the outline the previous call printed. Returns "
                 "the new outline. Never buy, pay, send, post, delete or change an "
                 "account unless the user asked for exactly that."
@@ -436,7 +439,7 @@ def build_pawn_clitools() -> dict[str, CliTool]:
                 "Read an already open tab again. Required: --tab ID (from "
                 "browser_open). Optional: --snapshot (outline of headings, links "
                 "and buttons instead of text) --max-chars N (read further when the "
-                "text was cut) --device NAME."
+                "text was cut). The tab's browser is remembered."
             ),
         ),
         "recipe_propose": CliTool(
@@ -485,7 +488,7 @@ def build_pawn_clitools() -> dict[str, CliTool]:
             argv=[*_cli_argv("browser_read.py"), "close"],
             summary=(
                 "Close a tab opened with browser_open when you are done with it. "
-                "Required: --tab ID. Optional: --device NAME."
+                "Required: --tab ID."
             ),
         ),
         "phone_devices": CliTool(

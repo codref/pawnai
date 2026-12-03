@@ -360,7 +360,12 @@ live entirely in this repo; the desktop bridge needs `pawnai-assistant` changes.
    conditions, Items and notifications, repair, inbox approval. One change from
    6.3: pulses have their own loop next to the scheduler instead of an
    `agent_schedules` row, because those rows always start an agent turn and a
-   pulse firing should cost no tokens.
+   pulse firing should cost no tokens. Filled in later the same day: the
+   output `schema` (inferred from the first good run, not hashed, a list fails
+   when most entries break it), quiet alerts in the morning note's Pulses
+   section, and triage labels (`target_kind: pulse`, no embedding, recorded
+   with emergence off too) that the `llm` condition reads back as examples.
+   Tool names differ from 6.1: `recipe_run` instead of `browser_run`.
 4. **Your desktop.** Server side done 2026-12-03: `runs_on` / `--device`
    `my-browser | any` routing (`pawn_server/core/browser/routing.py`), the
    device recipe endpoint, and `contracts/browse/`. The assistant side (bridge,

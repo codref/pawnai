@@ -533,7 +533,7 @@ class EmLabel(_Base):
     __table_args__ = (UniqueConstraint("target_kind", "target_id", name="uq_em_labels_target"),)
 
     id: Mapped[str] = mapped_column(String, primary_key=True)
-    # item | observation | review | window
+    # item | observation | review | window | api | link | subject | pulse
     target_kind: Mapped[str] = mapped_column(String, nullable=False)
     target_id: Mapped[str] = mapped_column(String, nullable=False)
     # accept | reject | edit | missed

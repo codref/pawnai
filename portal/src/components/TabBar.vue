@@ -5,6 +5,7 @@ import { useChatsStore } from "@/stores/chats";
 import { activateTab, closeTab, closeTabs, syncRoute } from "@/router";
 import { confirmAction } from "@/lib/dialogs";
 import { DND_TAB, draggingTab } from "@/lib/dnd";
+import { hostOf } from "@/lib/linkPreview";
 
 const props = defineProps<{ groupId: string }>();
 const tabs = useTabsStore();
@@ -35,6 +36,7 @@ function title(tab: Tab): string {
   if (tab.kind === "assistants") return "Assistants";
   if (tab.kind === "drops") return "Drops";
   if (tab.kind === "brainmap") return "Brainmap";
+  if (tab.kind === "web") return hostOf(tab.ref);
   return baseName(tab.ref);
 }
 
@@ -52,6 +54,7 @@ function icon(tab: Tab): string {
   if (tab.kind === "assistants") return "devices";
   if (tab.kind === "drops") return "bolt";
   if (tab.kind === "brainmap") return "hub";
+  if (tab.kind === "web") return "public";
   if (/\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(tab.ref)) return "image";
   if (/\.pdf$/i.test(tab.ref)) return "picture_as_pdf";
   return "description";

@@ -98,6 +98,9 @@ async def run_briefing(cfg: Any, *, store: Any = None) -> None:
             )
             lines.append(f"- [ ] {check.get('text')}{note}")
         lines.append("")
+        quiet = pulse_alerts(items)
+        if quiet:
+            lines.extend(render_pulses(quiet))
         lines += [f"Unsnoozed: {woken}", "", "## Open loops"]
         if not loops and not stale:
             lines.append("")
@@ -116,6 +119,7 @@ async def run_briefing(cfg: Any, *, store: Any = None) -> None:
                 + (f", {len(open_checks)} checks" if open_checks else "")
                 + (f" ({len(carried)} carried over)" if carried else "")
                 + (f", {len(provoking)} provocations" if provoking else "")
+                + (f", {len(quiet)} pulse alerts" if quiet else "")
                 + ")."
             ),
             link=cfg.coworker.today_path,
@@ -124,6 +128,28 @@ async def run_briefing(cfg: Any, *, store: Any = None) -> None:
     except Exception as exc:
         update_agent_run(cfg.db_dsn, run_id, "failed", error=str(exc))
         raise
+
+
+def pulse_alerts(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Open pulse Items that did not interrupt you, oldest first.
+
+    Interrupting pulses already notified when they fired; the rest (alerts and
+    pulse notices such as repairs or pauses) wait for the morning note.
+    """
+    rows = [i for i in items if i.get("kind") == "pulse" and not i.get("interrupt")]
+    return sorted(rows, key=lambda i: i.get("created_at") or "")
+
+
+def render_pulses(rows: list[dict[str, Any]], limit: int = 10) -> list[str]:
+    lines = ["## Pulses"]
+    for item in rows[:limit]:
+        url = (item.get("payload") or {}).get("url")
+        tail = f" — {url}" if url else ""
+        lines.append(f"- {item.get('text')} `{item.get('short_id')}`{tail}")
+    if len(rows) > limit:
+        lines.append(f"- … and {len(rows) - limit} more in the Inbox")
+    lines.append("")
+    return lines
 
 
 def _checks_for(cfg: Any, day: str) -> list[dict[str, Any]]:

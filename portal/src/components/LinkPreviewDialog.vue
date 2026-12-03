@@ -1,0 +1,301 @@
+<script setup lang="ts">
+// The link preview window (lib/linkPreview). Listens for plain clicks on web
+// links anywhere in rendered Markdown and shows the page with LinkPreviewBody
+// in a floating window: drag it by its header, resize it from any edge or
+// corner, double-click the header to maximize. It is not modal, so the chat
+// behind stays usable and another link click swaps the page. Its rect is
+// remembered per browser. "Pin" moves the page into a web tab.
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { copyToClipboard, Notify } from "quasar";
+import type { LinkPreview } from "@/api";
+import {
+  clampRect,
+  closePreview,
+  defaultRect,
+  dragRect,
+  hostOf,
+  openPreview,
+  previewTarget,
+  previewUrl,
+  type WinRect,
+} from "@/lib/linkPreview";
+import { loadJson, saveJson } from "@/lib/storage";
+import { openWeb } from "@/router";
+import LinkPreviewBody from "./LinkPreviewBody.vue";
+
+const RECT_KEY = "pawn.linkPreview.rect";
+const EDGES = ["n", "s", "e", "w", "ne", "nw", "se", "sw"] as const;
+
+const info = ref<LinkPreview | null>(null);
+const maximized = ref(false);
+const dragging = ref(false);
+const rect = ref<WinRect>(viewportClamp(loadJson<WinRect | null>(RECT_KEY, null)));
+
+function viewport(): { vw: number; vh: number } {
+  return { vw: window.innerWidth || 1200, vh: window.innerHeight || 800 };
+}
+
+function viewportClamp(r: WinRect | null): WinRect {
+  const { vw, vh } = viewport();
+  const ok = r && [r.x, r.y, r.w, r.h].every((n) => typeof n === "number" && Number.isFinite(n));
+  return clampRect(ok ? r : defaultRect(vw, vh), vw, vh);
+}
+
+const style = computed(() =>
+  maximized.value
+    ? { left: "8px", top: "8px", right: "8px", bottom: "8px" }
+    : {
+        left: `${rect.value.x}px`,
+        top: `${rect.value.y}px`,
+        width: `${rect.value.w}px`,
+        height: `${rect.value.h}px`,
+      },
+);
+
+// ── drag / resize ─────────────────────────────────────────────────────────
+let edge = "";
+let sx = 0;
+let sy = 0;
+let start: WinRect = rect.value;
+
+function begin(ev: PointerEvent, which: string): void {
+  if (ev.button !== 0) return;
+  if ((ev.target as HTMLElement).closest(".q-btn")) return; // header buttons stay buttons
+  if (maximized.value) {
+    if (which !== "move") return;
+    maximized.value = false; // dragging a maximized window restores it under the pointer
+    const { vw } = viewport();
+    rect.value = clampRect({ ...rect.value, x: ev.clientX - rect.value.w / 2, y: ev.clientY - 16 }, vw, viewport().vh);
+  }
+  ev.preventDefault();
+  edge = which;
+  sx = ev.clientX;
+  sy = ev.clientY;
+  start = { ...rect.value };
+  dragging.value = true; // the iframe would swallow pointer events mid-drag
+  window.addEventListener("pointermove", onMove);
+  window.addEventListener("pointerup", end, { once: true });
+  window.addEventListener("pointercancel", end, { once: true });
+}
+
+function onMove(ev: PointerEvent): void {
+  const { vw, vh } = viewport();
+  rect.value = clampRect(dragRect(start, edge, ev.clientX - sx, ev.clientY - sy), vw, vh);
+}
+
+function end(): void {
+  window.removeEventListener("pointermove", onMove);
+  dragging.value = false;
+  saveJson(RECT_KEY, rect.value);
+}
+
+function toggleMax(): void {
+  maximized.value = !maximized.value;
+}
+
+// ── global listeners ──────────────────────────────────────────────────────
+function onDocClick(ev: MouseEvent): void {
+  const url = previewTarget(ev, ev.target);
+  if (!url) return;
+  ev.preventDefault();
+  openPreview(url);
+}
+
+function onKey(ev: KeyboardEvent): void {
+  if (ev.key === "Escape" && previewUrl.value && !ev.defaultPrevented) closePreview();
+}
+
+function onResize(): void {
+  rect.value = viewportClamp(rect.value);
+}
+
+onMounted(() => {
+  document.addEventListener("click", onDocClick);
+  document.addEventListener("keydown", onKey);
+  window.addEventListener("resize", onResize);
+});
+onBeforeUnmount(() => {
+  document.removeEventListener("click", onDocClick);
+  document.removeEventListener("keydown", onKey);
+  window.removeEventListener("resize", onResize);
+  window.removeEventListener("pointermove", onMove);
+});
+
+// ── actions ───────────────────────────────────────────────────────────────
+function current(): string {
+  return info.value?.url || previewUrl.value || "";
+}
+
+function openInBrowser(): void {
+  const url = current();
+  if (url) window.open(url, "_blank", "noopener,noreferrer");
+  closePreview();
+}
+
+function pin(): void {
+  const url = current();
+  closePreview();
+  if (url) openWeb(url, { pin: true });
+}
+
+async function copyLink(): Promise<void> {
+  const url = current();
+  if (!url) return;
+  await copyToClipboard(url);
+  Notify.create({ message: "Link copied", timeout: 1200, position: "bottom-right" });
+}
+</script>
+
+<template>
+  <Teleport to="body">
+    <div
+      v-if="previewUrl"
+      class="lpw shadow-10"
+      :class="{ 'lpw--dragging': dragging }"
+      :style="style"
+      role="dialog"
+      :aria-label="info?.title || hostOf(previewUrl)"
+    >
+      <div class="lpw__bar" @pointerdown="begin($event, 'move')" @dblclick="toggleMax">
+        <img v-if="info?.icon" :src="info.icon" class="lpw__icon" alt="" referrerpolicy="no-referrer" />
+        <q-icon v-else name="public" size="18px" class="text-muted" />
+        <div class="lpw__title ellipsis">
+          <div class="ellipsis text-weight-medium">{{ info?.title || hostOf(previewUrl) }}</div>
+          <div class="ellipsis text-caption text-muted">{{ info?.url || previewUrl }}</div>
+        </div>
+        <q-btn flat dense no-caps icon="open_in_new" label="Open in browser" @click="openInBrowser" />
+        <q-btn flat dense round icon="push_pin" @click="pin">
+          <q-tooltip>Pin as a tab</q-tooltip>
+        </q-btn>
+        <q-btn flat dense round icon="content_copy" @click="copyLink">
+          <q-tooltip>Copy link</q-tooltip>
+        </q-btn>
+        <q-btn flat dense round :icon="maximized ? 'fullscreen_exit' : 'fullscreen'" @click="toggleMax">
+          <q-tooltip>{{ maximized ? "Restore" : "Maximize" }}</q-tooltip>
+        </q-btn>
+        <q-btn flat dense round icon="close" @click="closePreview">
+          <q-tooltip>Close (Esc)</q-tooltip>
+        </q-btn>
+      </div>
+      <LinkPreviewBody
+        class="lpw__body"
+        :url="previewUrl"
+        @info="(i) => (info = i)"
+        @navigate="openPreview"
+        @open-in-browser="openInBrowser"
+      />
+      <template v-if="!maximized">
+        <div
+          v-for="e in EDGES"
+          :key="e"
+          :class="['lpw__edge', `lpw__edge--${e}`]"
+          @pointerdown="begin($event, e)"
+        />
+      </template>
+    </div>
+  </Teleport>
+</template>
+
+<style scoped>
+.lpw {
+  position: fixed;
+  z-index: 5000;
+  display: flex;
+  flex-direction: column;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--pawn-border);
+  background: var(--pawn-bg);
+}
+.lpw--dragging {
+  user-select: none;
+}
+.lpw--dragging :deep(iframe) {
+  pointer-events: none;
+}
+.lpw__bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 12px;
+  border-bottom: 1px solid var(--pawn-border);
+  background: var(--pawn-tabbar);
+  cursor: move;
+  touch-action: none;
+}
+.lpw__icon {
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+}
+.lpw__title {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.2;
+}
+.lpw__body {
+  flex: 1;
+  min-height: 0;
+}
+.lpw__edge {
+  position: absolute;
+  z-index: 2;
+  touch-action: none;
+}
+.lpw__edge--n,
+.lpw__edge--s {
+  left: 8px;
+  right: 8px;
+  height: 6px;
+  cursor: ns-resize;
+}
+.lpw__edge--n {
+  top: -3px;
+}
+.lpw__edge--s {
+  bottom: -3px;
+}
+.lpw__edge--e,
+.lpw__edge--w {
+  top: 8px;
+  bottom: 8px;
+  width: 6px;
+  cursor: ew-resize;
+}
+.lpw__edge--e {
+  right: -3px;
+}
+.lpw__edge--w {
+  left: -3px;
+}
+.lpw__edge--ne,
+.lpw__edge--nw,
+.lpw__edge--se,
+.lpw__edge--sw {
+  width: 14px;
+  height: 14px;
+}
+.lpw__edge--ne {
+  top: -3px;
+  right: -3px;
+  cursor: nesw-resize;
+}
+.lpw__edge--sw {
+  bottom: -3px;
+  left: -3px;
+  cursor: nesw-resize;
+}
+.lpw__edge--nw {
+  top: -3px;
+  left: -3px;
+  cursor: nwse-resize;
+}
+.lpw__edge--se {
+  bottom: -3px;
+  right: -3px;
+  cursor: nwse-resize;
+}
+.text-muted {
+  color: var(--pawn-muted);
+}
+</style>

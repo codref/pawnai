@@ -135,3 +135,30 @@ def test_recipe_endpoint_needs_the_device_token(env: SimpleNamespace) -> None:
             f"{base}/nope", headers={"Authorization": f"Bearer {reg['device_token']}"}
         )
         assert missing.status_code == 404
+
+
+def test_tab_commands_follow_the_browser_that_opened_the_tab(env: SimpleNamespace) -> None:
+    from pawn_server.core.browser.routing import browser_line, device_for_tab, pick_browser
+
+    cfg = env.cfg
+    server = _desktop(env.dsn, "server", platform="pawn-server", caps=("browse_read",))
+    laptop = _desktop(env.dsn, "ada", caps=("browse_read", "browse_act"))
+    with _get_session(env.dsn) as db:
+        for dev, tab, status in ((laptop, "9001", "ok"), (server, "77", "ok"), (laptop, "5", "error")):
+            db.add(
+                DeviceCommand(
+                    id=f"c{tab}", device_id=dev, tool="browse_read", status=status, args={},
+                    result={"op": "open", "tab": tab},
+                    created_at=datetime.now(timezone.utc).replace(tzinfo=None),
+                )
+            )  # fmt: skip
+    assert device_for_tab(cfg, "9001") == laptop
+    assert device_for_tab(cfg, "77") == server
+    assert device_for_tab(cfg, "5") is None  # failed opens own nothing
+    assert pick_browser(cfg, "", "browse_read", "9001") == laptop
+    assert pick_browser(cfg, "server", "browse_read", "9001") == "server"  # explicit wins
+    assert pick_browser(cfg, "", "browse_read", "unknown") == "server"
+    on_server = browser_line(cfg, {"device": "server"}, "browse_read")
+    assert "server browser" in on_server and "Also online: ada" in on_server
+    assert "--device ada" in on_server
+    assert browser_line(cfg, {"device": "ada"}, "browse_read").startswith("Browser: ada (the user's")

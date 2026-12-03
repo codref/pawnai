@@ -116,8 +116,12 @@ def record_item_label(
     """Record the verdict implied by a triage action on a coworker item.
 
     No-op unless emergence is enabled. Never raises: labels must not break
-    triage. ``embed=False`` skips the embedding (bulk deletes).
+    triage. ``embed=False`` skips the embedding (bulk deletes). Pulse alerts
+    are labelled whether or not emergence is on (:func:`record_pulse_labels`).
     """
+    if item.get("kind") == "pulse":
+        record_pulse_labels(cfg, item, action, surface=surface)
+        return
     if not labels_enabled(cfg):
         return
     verdict = ACTION_VERDICTS.get((action or "").strip().lower())
@@ -158,6 +162,9 @@ def record_item_label(
 
 def drop_item_label(cfg: Any, item: dict[str, Any], verdicts: tuple[str, ...]) -> None:
     """Remove the item's label when its verdict is one of *verdicts* (undo)."""
+    if item.get("kind") == "pulse":
+        _drop_pulse_labels(cfg, item, verdicts)
+        return
     if not labels_enabled(cfg):
         return
     try:
@@ -205,6 +212,100 @@ def record_api_label(cfg: Any, body: dict[str, Any]) -> dict[str, Any]:
         start_sec=body.get("start_sec"),
         embedding=vector,
     )
+
+
+# ── pulse alerts ─────────────────────────────────────────────────────────────
+
+# One label per entry of a pulse alert (``target_kind: pulse``,
+# ``source_ref`` = pulse id, ``type: pulse``). They carry no embedding and a
+# type that is no observation type, so extraction training, few-shot and the
+# ranker never read them. The pulse's ``llm`` condition does: recent verdicts
+# go into its prompt as examples (:func:`pulse_examples`).
+PULSE_TARGET = "pulse"
+
+
+def _pulse_entry_text(entry: Any) -> str:
+    import json  # noqa: PLC0415
+
+    if isinstance(entry, dict):
+        entry = {k: v for k, v in entry.items() if k != "_page"}
+    return json.dumps(entry, ensure_ascii=False, sort_keys=True, default=str)[:1000]
+
+
+def record_pulse_labels(cfg: Any, item: dict[str, Any], action: str, *, surface: str) -> int:
+    """Label every entry of a pulse alert with the verdict of *action*. Never raises."""
+    verdict = ACTION_VERDICTS.get((action or "").strip().lower())
+    payload = item.get("payload") or {}
+    matches = payload.get("matches") or []
+    if verdict is None or not matches:
+        return 0  # ``later``, or a pulse notice (repair, pause) rather than an alert
+    written = 0
+    try:
+        for index, entry in enumerate(matches):
+            upsert_label(
+                cfg.db_dsn,
+                target_kind=PULSE_TARGET,
+                target_id=f"{item['id']}:{index}",
+                verdict=verdict,
+                surface=surface,
+                type="pulse",
+                text=_pulse_entry_text(entry),
+                context=item.get("text") or None,
+                source_ref=str(payload.get("pulse_id") or item.get("source_ref") or ""),
+                item_id=str(item["id"]),
+                features={"recipe": payload.get("recipe"), "action": action},
+            )
+            written += 1
+    except Exception as exc:
+        logger.warning("could not record pulse labels for item %s: %s", item.get("id"), exc)
+    return written
+
+
+def _drop_pulse_labels(cfg: Any, item: dict[str, Any], verdicts: tuple[str, ...]) -> None:
+    try:
+        with _get_session(cfg.db_dsn) as db:
+            rows = db.scalars(
+                select(EmLabel).where(
+                    EmLabel.target_kind == PULSE_TARGET,
+                    EmLabel.item_id == str(item["id"]),
+                    EmLabel.verdict.in_(verdicts),
+                )
+            ).all()
+            for row in rows:
+                db.delete(row)
+    except Exception as exc:
+        logger.warning("could not drop pulse labels for item %s: %s", item.get("id"), exc)
+
+
+def pulse_examples(dsn: str, pulse_id: str, limit: int = 8) -> list[dict[str, Any]]:
+    """The latest accept/reject verdicts on a pulse's alerts, newest first.
+
+    Half the slots go to each verdict when both exist, so a run of deletes
+    does not crowd out what the user wanted. Never raises.
+    """
+    try:
+        with _get_session(dsn) as db:
+            out: list[dict[str, Any]] = []
+            for verdict in ("accept", "reject"):
+                rows = db.scalars(
+                    select(EmLabel)
+                    .where(
+                        EmLabel.target_kind == PULSE_TARGET,
+                        EmLabel.source_ref == pulse_id,
+                        EmLabel.verdict == verdict,
+                    )
+                    .order_by(EmLabel.updated_at.desc())
+                    .limit(limit)
+                ).all()
+                out.extend({"verdict": verdict, "entry": r.text} for r in rows)
+    except Exception as exc:
+        logger.warning("pulse examples for %s unavailable: %s", pulse_id, exc)
+        return []
+    accepted = [r for r in out if r["verdict"] == "accept"]
+    rejected = [r for r in out if r["verdict"] == "reject"]
+    half = limit // 2
+    take_a = min(len(accepted), max(half, limit - len(rejected)))
+    return accepted[:take_a] + rejected[: limit - take_a]
 
 
 # ── links and subjects (Portal brainmap) ─────────────────────────────────────

@@ -59,7 +59,7 @@ def build_args(ns: argparse.Namespace) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     from pawn_server.core import device_commands  # noqa: PLC0415
-    from pawn_server.core.browser.routing import resolve_browser  # noqa: PLC0415
+    from pawn_server.core.browser.routing import pick_browser  # noqa: PLC0415
 
     parser = argparse.ArgumentParser(prog="browser_act", description="Act in a browser tab.")
     parser.add_argument("--tab", required=True, help="Tab id from browser_open --interactive")
@@ -78,7 +78,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--submit", action="store_true", help="Press Enter after --fill/--type")
     parser.add_argument("--after", default="snapshot", choices=["snapshot", "text", "none"])
     parser.add_argument("--max-chars", type=int, default=None)
-    parser.add_argument("--device", default=None, help="Browser device name/id, or auto")
+    parser.add_argument(
+        "--device", default=None, help="Normally omitted: the tab's own browser is used"
+    )
     parser.add_argument("--config", default=None)
     ns = parser.parse_args(argv)
     try:
@@ -91,7 +93,7 @@ def main(argv: list[str] | None = None) -> int:
             cfg.db_dsn,
             "browse_act",
             tool_args,
-            device=resolve_browser(cfg, ns.device or "", "browse_act"),
+            device=pick_browser(cfg, ns.device or "", "browse_act", tool_args.get("tab")),
             timeout_s=float(cfg.browse.command_timeout_s),
             fresh_s=float(cfg.devices.presence_fresh_s),
         )

@@ -261,6 +261,32 @@ export interface SessionHit {
   created_at?: string | null;
 }
 
+/** GET /v1/portal/link-preview: can the portal frame this page, and what is it. */
+export interface LinkPreview {
+  url: string;
+  framable: boolean;
+  reason: string;
+  error?: string;
+  status?: number;
+  content_type?: string;
+  title: string;
+  description: string;
+  site_name: string;
+  image: string;
+  icon: string;
+}
+
+/** POST /v1/portal/link-preview/read: the page as read by Pawn's server browser. */
+export interface LinkRead {
+  url: string;
+  title: string;
+  status?: number | null;
+  text: string;
+  truncated: boolean;
+  links: [string, string][];
+  challenge: boolean;
+}
+
 export interface SearchResults {
   query?: string;
   tags?: string[];
@@ -1619,6 +1645,8 @@ export interface PortalApi {
   listTags(): Promise<TagTrees>;
   renameTag(from: string, to: string): Promise<number>;
   search(q: string, limit?: number): Promise<SearchResults>;
+  linkPreview(url: string, origin: string): Promise<LinkPreview>;
+  linkRead(url: string): Promise<LinkRead>;
 
   forkChat(chatId: string, messageId: string, title?: string): Promise<Fork>;
 

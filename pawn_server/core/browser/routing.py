@@ -71,3 +71,59 @@ def resolve_browser(cfg: Any, wanted: str, tool: str) -> str:
         "'Lend my browser to Pawn'.",
         status_code=404,
     )
+
+
+BROWSE_TOOLS = ("browse_read", "browse_act")
+
+
+def device_for_tab(cfg: Any, tab: str, *, lookback: int = 300) -> str | None:
+    """The device whose browser opened ``tab`` (tab ids belong to one browser).
+
+    Later commands on a tab go there even when the agent forgets ``--device``.
+    """
+    from pawn_agent.utils.db import DeviceCommand  # noqa: PLC0415
+
+    tab = str(tab).strip()
+    if not tab:
+        return None
+    try:
+        with _get_session(cfg.db_dsn) as db:
+            rows = db.scalars(
+                select(DeviceCommand)
+                .where(DeviceCommand.tool.in_(BROWSE_TOOLS), DeviceCommand.status == "ok")
+                .order_by(DeviceCommand.created_at.desc())
+                .limit(lookback)
+            ).all()
+            for row in rows:
+                result = row.result or {}
+                if result.get("op") == "open" and str(result.get("tab") or "") == tab:
+                    return str(row.device_id)
+    except Exception:  # noqa: BLE001 — a routing hint; the default browser still works
+        return None
+    return None
+
+
+def pick_browser(cfg: Any, wanted: str, tool: str, tab: str | None = None) -> str:
+    """:func:`resolve_browser`, but a tab's own browser wins when no device was given."""
+    if tab and not (wanted or "").strip():
+        owner = device_for_tab(cfg, tab)
+        if owner:
+            return owner
+    return resolve_browser(cfg, wanted, tool)
+
+
+def browser_line(cfg: Any, view: dict[str, Any], tool: str) -> str:
+    """'Browser: …' for an open result, naming other browsers that are online."""
+    name = str(view.get("device") or "")
+    server_name = str(cfg.browse.server.device_name or "server")
+    if name == server_name:
+        line = f"Browser: {name} (Pawn's server browser, no user logins)"
+        try:
+            mine = resolve_browser(cfg, "my-browser", tool)
+            with _get_session(cfg.db_dsn) as db:
+                row = db.get(Device, mine)
+                other = row.name if row else mine
+        except Exception:  # noqa: BLE001 — nobody else online
+            return line
+        return f"{line}. Also online: {other}, the user's browser (--device {other})"
+    return f"Browser: {name} (the user's own browser)"

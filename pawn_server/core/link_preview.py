@@ -1,0 +1,438 @@
+"""Link preview for the portal (docs/PORTAL.md#link-preview).
+
+The portal shows a clicked web link in a popup. Whether a site may be framed
+is in its response headers (``X-Frame-Options``, CSP ``frame-ancestors``),
+which the portal's JavaScript cannot read for another origin and a refused
+iframe does not report. So the server fetches the page once and answers:
+can it be framed, and what is it (title, description, image).
+
+The fetch refuses private, loopback, link-local and reserved addresses (also
+after each redirect) unless ``portal.link_preview.allow_private`` is set, so
+the portal cannot be used to probe the server's network.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import re
+import socket
+import threading
+import time
+from collections import OrderedDict
+from html.parser import HTMLParser
+from typing import Any, Callable, Optional
+from urllib.parse import urljoin, urlsplit
+
+import requests
+
+MAX_BYTES = 512 * 1024
+MAX_REDIRECTS = 5
+CACHE_SIZE = 500
+CACHE_TTL_S = 600.0
+USER_AGENT = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/131.0.0.0 Safari/537.36"
+)
+FRAMABLE_TYPES = ("text/html", "application/xhtml+xml", "application/pdf", "text/plain")
+
+
+class PreviewError(Exception):
+    """The URL cannot be previewed (bad scheme, private address, …)."""
+
+
+# ── address guard ────────────────────────────────────────────────────────────
+
+
+def _private(ip: str) -> bool:
+    addr = ipaddress.ip_address(ip)
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+        addr = addr.ipv4_mapped
+    return not addr.is_global or addr.is_multicast
+
+
+def check_url(
+    url: str,
+    *,
+    allow_private: bool = False,
+    resolve: Callable[[str], list[str]] | None = None,
+) -> str:
+    """Return the URL if it may be fetched, else raise :class:`PreviewError`."""
+    parts = urlsplit(url.strip())
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise PreviewError("only http and https links can be previewed")
+    if allow_private:
+        return url.strip()
+    host = parts.hostname
+    try:
+        ips = (resolve or _resolve)(host)
+    except OSError as exc:
+        raise PreviewError(f"cannot resolve {host}") from exc
+    if not ips:
+        raise PreviewError(f"cannot resolve {host}")
+    if any(_private(ip) for ip in ips):
+        raise PreviewError(f"{host} is a private or local address")
+    return url.strip()
+
+
+def _resolve(host: str) -> list[str]:
+    try:
+        return [str(ipaddress.ip_address(host))]
+    except ValueError:
+        pass
+    return sorted({str(info[4][0]) for info in socket.getaddrinfo(host, None)})
+
+
+# ── header rules ─────────────────────────────────────────────────────────────
+
+
+def _origin(url: str) -> str:
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}".lower()
+
+
+def frame_ancestors(csp: str) -> Optional[list[str]]:
+    """The ``frame-ancestors`` sources of a CSP header, or None if absent."""
+    for directive in csp.split(";"):
+        bits = directive.strip().split()
+        if bits and bits[0].lower() == "frame-ancestors":
+            return [b.lower() for b in bits[1:]]
+    return None
+
+
+def _source_allows(source: str, portal_origin: str, page_origin: str) -> bool:
+    portal = urlsplit(portal_origin)
+    if source == "*":
+        return True
+    if source == "'self'":
+        return portal_origin == page_origin
+    if source in ("'none'",):
+        return False
+    if source.endswith(":") and "/" not in source:  # scheme source: https:
+        return portal.scheme == source[:-1]
+    if "://" not in source:
+        source = f"{portal.scheme}://{source}"
+    src = urlsplit(source)
+    if src.scheme != portal.scheme:
+        return False
+    host = (src.hostname or "").lower()
+    portal_host = (portal.hostname or "").lower()
+    if host.startswith("*."):
+        host_ok = portal_host.endswith(host[1:])
+    else:
+        host_ok = host == portal_host
+    if not host_ok:
+        return False
+    if src.netloc.endswith(":*"):
+        return True
+    try:
+        port = src.port
+    except ValueError:
+        return False
+    default = {"http": 80, "https": 443}.get(portal.scheme)
+    return (port or default) == (portal.port or default)
+
+
+def framing(headers: Any, *, page_url: str, portal_origin: str) -> tuple[bool, str]:
+    """Whether ``portal_origin`` may show ``page_url`` in an iframe, and why not."""
+    page_origin = _origin(page_url)
+    portal_origin = portal_origin.lower().rstrip("/")
+    if portal_origin.startswith("https:") and page_url.lower().startswith("http:"):
+        return False, "plain http page inside the https portal (mixed content)"
+    csp_values = _header_list(headers, "content-security-policy")
+    sources: Optional[list[str]] = None
+    for csp in csp_values:
+        found = frame_ancestors(csp)
+        if found is not None:
+            sources = found
+            break
+    if sources is not None:
+        if any(_source_allows(s, portal_origin, page_origin) for s in sources):
+            return True, ""
+        return False, "the site does not allow being shown inside other sites (CSP frame-ancestors)"
+    xfo = ",".join(_header_list(headers, "x-frame-options")).strip().lower()
+    if xfo:
+        if "deny" in xfo:
+            return False, "the site refuses to be shown inside other pages (X-Frame-Options: DENY)"
+        if "sameorigin" in xfo and portal_origin != page_origin:
+            return False, "the site only allows being framed by its own pages (X-Frame-Options)"
+    return True, ""
+
+
+def _header_list(headers: Any, name: str) -> list[str]:
+    getter = getattr(headers, "get_all", None) or getattr(headers, "getlist", None)
+    if getter:
+        return [str(v) for v in getter(name) or []]
+    value = headers.get(name)
+    return [str(value)] if value else []
+
+
+# ── metadata ─────────────────────────────────────────────────────────────────
+
+
+class _Meta(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.meta: dict[str, str] = {}
+        self.title = ""
+        self.icon = ""
+        self._in_title = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
+        a = {k.lower(): (v or "") for k, v in attrs}
+        if tag == "title":
+            self._in_title = True
+        elif tag == "meta":
+            key = (a.get("property") or a.get("name") or "").lower()
+            if key and a.get("content") and key not in self.meta:
+                self.meta[key] = a["content"]
+        elif tag == "link" and not self.icon:
+            rel = a.get("rel", "").lower().split()
+            if "icon" in rel and a.get("href"):
+                self.icon = a["href"]
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "title":
+            self._in_title = False
+
+    def handle_data(self, data: str) -> None:
+        if self._in_title and len(self.title) < 500:
+            self.title += data
+
+
+def _clean(text: str, limit: int) -> str:
+    text = re.sub(r"\s+", " ", text or "").strip()
+    return text[: limit - 1] + "…" if len(text) > limit else text
+
+
+def parse_meta(html: str, base_url: str) -> dict[str, str]:
+    """Title, description, site name, image and favicon of an HTML page."""
+    parser = _Meta()
+    try:
+        parser.feed(html)
+        parser.close()
+    except Exception:  # noqa: BLE001 — broken HTML still gives what was parsed
+        pass
+    m = parser.meta
+
+    def first(*keys: str) -> str:
+        return next((m[k] for k in keys if m.get(k)), "")
+
+    out = {
+        "title": _clean(first("og:title", "twitter:title") or parser.title, 300),
+        "description": _clean(first("og:description", "twitter:description", "description"), 600),
+        "site_name": _clean(first("og:site_name", "application-name"), 120),
+        "image": first("og:image", "og:image:url", "twitter:image"),
+        "icon": parser.icon or "/favicon.ico",
+    }
+    for key in ("image", "icon"):
+        if out[key]:
+            joined = urljoin(base_url, out[key])
+            out[key] = joined if joined.startswith(("http://", "https://")) else ""
+    return out
+
+
+# ── fetch ────────────────────────────────────────────────────────────────────
+
+
+def _charset(content_type: str) -> str:
+    found = re.search(r"charset=([\w.-]+)", content_type, re.I)
+    return found.group(1) if found else "utf-8"
+
+
+def fetch_preview(
+    url: str,
+    *,
+    portal_origin: str,
+    timeout_s: float = 8.0,
+    allow_private: bool = False,
+    session: Optional[requests.Session] = None,
+    resolve: Callable[[str], list[str]] | None = None,
+) -> dict[str, Any]:
+    """Fetch ``url`` once and describe it for the popup."""
+    http = session or requests.Session()
+    current = check_url(url, allow_private=allow_private, resolve=resolve)
+    deadline = time.monotonic() + timeout_s
+    for _ in range(MAX_REDIRECTS + 1):
+        left = max(1.0, deadline - time.monotonic())
+        resp = http.get(
+            current,
+            headers={
+                "User-Agent": USER_AGENT,
+                "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
+                "Accept-Language": "en,it;q=0.8",
+            },
+            allow_redirects=False,
+            stream=True,
+            timeout=(min(5.0, left), left),
+        )
+        if resp.status_code in (301, 302, 303, 307, 308) and resp.headers.get("location"):
+            nxt = urljoin(current, resp.headers["location"])
+            resp.close()
+            current = check_url(nxt, allow_private=allow_private, resolve=resolve)
+            continue
+        break
+    else:
+        raise PreviewError("too many redirects")
+    try:
+        content_type = str(resp.headers.get("content-type") or "")
+        mime = content_type.split(";")[0].strip().lower()
+        body = b""
+        if mime in ("text/html", "application/xhtml+xml"):
+            for chunk in resp.iter_content(16384):
+                body += chunk
+                if len(body) >= MAX_BYTES or time.monotonic() > deadline:
+                    break
+        raw_headers = getattr(getattr(resp, "raw", None), "headers", None) or resp.headers
+        framable, reason = framing(raw_headers, page_url=current, portal_origin=portal_origin)
+        if framable and mime and not mime.startswith(FRAMABLE_TYPES):
+            framable, reason = False, f"not a web page ({mime})"
+        if resp.status_code >= 400:
+            framable = False
+            reason = reason or f"the site answered HTTP {resp.status_code}"
+        meta = (
+            parse_meta(body.decode(_charset(content_type), errors="replace"), current)
+            if body
+            else {"title": "", "description": "", "site_name": "", "image": "", "icon": ""}
+        )
+    finally:
+        resp.close()
+    return {
+        "url": current,
+        "status": resp.status_code,
+        "content_type": mime,
+        "framable": framable,
+        "reason": reason,
+        **meta,
+    }
+
+
+# ── cache ────────────────────────────────────────────────────────────────────
+
+
+class PreviewCache:
+    """A small thread-safe LRU of previews, keyed by (url, portal origin)."""
+
+    def __init__(self, size: int = CACHE_SIZE, ttl_s: float = CACHE_TTL_S) -> None:
+        self.size = size
+        self.ttl_s = ttl_s
+        self._data: OrderedDict[tuple[str, str], tuple[float, dict[str, Any]]] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, key: tuple[str, str]) -> Optional[dict[str, Any]]:
+        with self._lock:
+            hit = self._data.get(key)
+            if not hit or time.monotonic() - hit[0] > self.ttl_s:
+                self._data.pop(key, None)
+                return None
+            self._data.move_to_end(key)
+            return hit[1]
+
+    def put(self, key: tuple[str, str], value: dict[str, Any]) -> None:
+        with self._lock:
+            self._data[key] = (time.monotonic(), value)
+            self._data.move_to_end(key)
+            while len(self._data) > self.size:
+                self._data.popitem(last=False)
+
+
+CACHE = PreviewCache()
+
+
+def preview(url: str, *, portal_origin: str, cfg: Any) -> dict[str, Any]:
+    """Cached :func:`fetch_preview` with ``portal.link_preview`` settings.
+
+    Fetch failures come back as ``{"error": …, "framable": False}`` so the
+    popup can still offer "Open in browser"; bad or private URLs raise
+    :class:`PreviewError`.
+    """
+    settings = cfg.portal.link_preview
+    key = (url.strip(), portal_origin.lower())
+    hit = CACHE.get(key)
+    if hit is not None:
+        return hit
+    try:
+        result = fetch_preview(
+            url,
+            portal_origin=portal_origin,
+            timeout_s=float(settings.timeout_s),
+            allow_private=bool(settings.allow_private),
+        )
+    except PreviewError:
+        raise
+    except requests.RequestException as exc:
+        result = {
+            "url": url.strip(),
+            "framable": False,
+            "error": _clean(f"could not load the page: {exc.__class__.__name__}", 200),
+            "reason": "",
+            "title": "",
+            "description": "",
+            "site_name": "",
+            "image": "",
+            "icon": "",
+        }
+    CACHE.put(key, result)
+    return result
+
+
+# ── read with Pawn ───────────────────────────────────────────────────────────
+
+READ_CACHE = PreviewCache(size=100)
+
+
+def read_page(
+    url: str, *, cfg: Any, run: Optional[Callable[..., dict[str, Any]]] = None
+) -> dict[str, Any]:
+    """Read ``url`` with Pawn's server browser: the reader view for pages that
+    refuse to be framed. One read-only tab, closed afterwards; no model tokens.
+
+    Raises :class:`PreviewError` for bad/private URLs and when the browser fails.
+    """
+    from pawn_server.core import device_commands  # noqa: PLC0415
+    from pawn_server.core.browser.commands import clean_links  # noqa: PLC0415
+
+    url = check_url(url, allow_private=bool(cfg.portal.link_preview.allow_private))
+    key = (url, "read")
+    hit = READ_CACHE.get(key)
+    if hit is not None:
+        return hit
+    run = run or device_commands.run_command
+    device = str(cfg.browse.server.device_name or "server")
+    common = {
+        "device": device,
+        "timeout_s": float(cfg.browse.command_timeout_s),
+        "fresh_s": float(cfg.devices.presence_fresh_s),
+    }
+    max_chars = max(20_000, int(cfg.browse.max_chars))
+    try:
+        view = run(
+            cfg.db_dsn,
+            "browse_read",
+            device_commands.validate_args(
+                "browse_read", {"op": "open", "url": url, "max_chars": max_chars}
+            ),
+            **common,
+        )
+    except device_commands.CommandError as exc:
+        raise PreviewError(f"Pawn's browser is not available: {exc}") from exc
+    result = view.get("result") or {}
+    if view.get("status") != "ok":
+        note = str(result.get("message") or view.get("status") or "no answer")
+        raise PreviewError(f"Pawn's browser could not read the page: {note}")
+    tab = str(result.get("tab") or "")
+    if tab:
+        try:
+            run(cfg.db_dsn, "browse_read", {"op": "close", "tab": tab}, **common)
+        except Exception:  # noqa: BLE001 — Browse closes idle tabs anyway
+            pass
+    out = {
+        "url": result.get("url") or url,
+        "title": result.get("title") or "",
+        "status": result.get("status"),
+        "text": result.get("text") or "",
+        "truncated": bool(result.get("truncated")),
+        "links": clean_links(result.get("links")),
+        "challenge": bool(result.get("challenge")),
+    }
+    READ_CACHE.put(key, out)
+    return out

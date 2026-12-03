@@ -12,7 +12,7 @@ import pytest
 import sqlalchemy as sa
 
 from pawn_agent.utils.config import BrowseConfig, DevicesConfig
-from pawn_agent.utils.db import BrowsePulse, CoworkerDecision, CoworkerItem
+from pawn_agent.utils.db import BrowsePulse, CoworkerDecision, CoworkerItem, EmLabel
 from pawn_core.config import VaultConfig
 from pawn_core.database import Base
 from pawn_core.vault import VaultStore
@@ -75,6 +75,47 @@ def test_shape_error() -> None:
     assert "empty list" in recipes.shape_error([], "id")
     assert "no 'id'" in recipes.shape_error([{"id": 1}, {"x": 2}], "id")
     assert "list or an object" in recipes.shape_error("text", "id")
+
+
+def test_infer_schema_and_schema_error() -> None:
+    rows = [
+        {"id": "a", "title": "TV", "price": 499, "badge": None},
+        {"id": "b", "title": "TV 2", "price": 599.5, "badge": "sale"},
+    ]
+    schema = recipes.infer_schema(rows)
+    items = schema["items"]
+    assert schema["type"] == "array" and items["required"] == ["id", "title", "price"]
+    assert items["properties"]["price"] == {"type": "number"}
+    assert items["properties"]["badge"] == {"type": ["string", "null"]}
+    assert recipes.shape_error(rows, "id", schema) is None
+    # The site turned prices into text: every entry breaks, so the run fails.
+    text_prices = [
+        {"id": "a", "title": "TV", "price": "€ 499"},
+        {"id": "b", "title": "X", "price": "€ 1"},
+    ]
+    problem = recipes.shape_error(text_prices, "id", schema)
+    assert problem and "2 of 2 entries" in problem and "'price' is string, not number" in problem
+    # A renamed field is missing everywhere.
+    assert "'title' is missing" in recipes.shape_error(
+        [{"id": "a", "name": "TV", "price": 1}], "id", schema
+    )
+    # One odd entry (a sponsored row without a price) is let through.
+    mixed = [*rows, {"id": "c", "title": "Ad"}]
+    assert recipes.shape_error(mixed, "id", schema) is None
+    # One object, and the type of the whole output.
+    page = recipes.infer_schema({"status": "up", "latency": 12})
+    assert recipes.shape_error({"status": "down", "latency": 40}, "id", page) is None
+    assert "'latency' is missing" in recipes.shape_error({"status": "down"}, "id", page)
+    assert "not array" in recipes.shape_error({"status": "x"}, "id", schema)
+    assert recipes.infer_schema([]) == {} and recipes.infer_schema("x") == {}
+
+
+def test_schema_is_kept_in_the_note_but_not_in_the_hash() -> None:
+    recipe = _recipe()
+    with_schema = _recipe(schema=recipes.infer_schema([{"id": "a", "price": "1"}]))
+    assert with_schema.sha256 == recipe.sha256
+    parsed = recipes.parse_recipe("tv-55", recipes.render_recipe(with_schema))
+    assert parsed.schema == with_schema.schema and "schema" not in parsed.extra
 
 
 # ── browse_run ────────────────────────────────────────────────────────────
@@ -249,7 +290,12 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     engine = sa.create_engine(dsn)
     Base.metadata.create_all(
         engine,
-        tables=[BrowsePulse.__table__, CoworkerItem.__table__, CoworkerDecision.__table__],
+        tables=[
+            BrowsePulse.__table__,
+            CoworkerItem.__table__,
+            CoworkerDecision.__table__,
+            EmLabel.__table__,
+        ],
     )
     engine.dispose()
     store = VaultStore(bucket="b", agent_root="Pawn", client=FakeS3Client())
@@ -568,7 +614,9 @@ def test_recipe_propose_saves_and_dry_runs(
     )
     out = capsys.readouterr().out
     assert code == 0 and "Dry run OK" in out and "1 entries" in out
+    assert "Output schema saved: id: string" in out
     saved = recipes.load_recipe(env.cfg, env.store, "shop-tvs")
+    assert saved.schema["items"]["required"] == ["id"]
     assert saved.start_url == "https://shop.example/tv" and saved.origins == ["shop.example"]
     assert seen[0]["dry_run"] is True and seen[0]["sha256"] == saved.sha256
 
@@ -639,3 +687,165 @@ def test_alert_text_shows_the_condition_fields() -> None:
     assert (
         pulses._entry_label({"id": "1", "title": "S", "url": "https://www.x.io/a"}) == "S (x.io/a)"
     )
+
+
+# ── Output schema on pulse runs ───────────────────────────────────────────
+
+
+def test_first_good_run_learns_a_schema_and_a_break_starts_a_repair(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pulse = _pulse(env)
+    errors: list[str] = []
+
+    async def fake_repair(cfg: Any, pulse_id: str, error: str, **_: Any) -> dict:
+        errors.append(error)
+        return {"outcome": "repaired"}
+
+    monkeypatch.setattr(pulses, "repair_pulse", fake_repair)
+    runner = Runner()
+    runner.outputs = [
+        [{"id": "a", "price": 699}, {"id": "b", "price": 899}],
+        [{"id": "a", "price": "699 €"}, {"id": "b", "price": "899 €"}],
+    ]
+    assert _fire(env, pulse["id"], runner)["outcome"] == "baseline"
+    learned = recipes.load_recipe(env.cfg, env.store, "tv-55")
+    assert learned.schema["items"]["properties"]["price"] == {"type": "number"}
+    assert learned.sha256 == env.recipe.sha256  # still approved
+    assert _fire(env, pulse["id"], runner)["outcome"] == "repaired"
+    assert "'price' is string, not number" in errors[0]
+
+
+def test_repair_prompt_carries_the_schema() -> None:
+    recipe = _recipe(schema=recipes.infer_schema([{"id": "a", "price": 1}]))
+    prompt = pulses.repair_prompt(recipe, "broken", "outline")
+    assert "JSON Schema" in prompt and '"price": {"type": "number"}' in prompt
+    assert "JSON Schema" not in pulses.repair_prompt(_recipe(), "broken", "outline")
+
+
+# ── Labels on pulse alerts ────────────────────────────────────────────────
+
+
+def _alert(env: SimpleNamespace) -> tuple[dict[str, Any], dict[str, Any]]:
+    pulse = _pulse(env, condition_kind="llm", condition="cheap OLED TVs")
+    item = pulses.make_item(
+        env.cfg,
+        pulse,
+        [
+            ({"id": "a", "title": "OLED 55", "price": "499"}, "cheap"),
+            ({"id": "b", "title": "LCD"}, "x"),
+        ],
+        "https://shop.example/s",
+    )
+    return pulse, item
+
+
+def test_triage_labels_every_alert_entry_without_emergence(env: SimpleNamespace) -> None:
+    from pawn_agent.core.emergence import labels
+
+    pulse, item = _alert(env)
+    labels.record_item_label(env.cfg, item, "delete", surface="inbox")
+    with pulses._get_session(env.cfg.db_dsn) as db:
+        rows = db.query(EmLabel).order_by(EmLabel.target_id).all()
+        got = [(r.target_kind, r.type, r.verdict, r.source_ref, r.embedding) for r in rows]
+        assert '"title": "OLED 55"' in rows[0].text
+    assert got == [("pulse", "pulse", "reject", pulse["id"], None)] * 2
+    # Re-triage replaces the verdict; mute is "not important" and undo drops it.
+    labels.record_item_label(env.cfg, item, "mute", surface="inbox")
+    assert pulses_labels(env) == ["background", "background"]
+    labels.drop_item_label(env.cfg, item, ("background",))
+    assert pulses_labels(env) == []
+    # Pulse notices (repairs, pauses) have no matches and get no labels.
+    pulses.info_item(env.cfg, pulse, "Pawn repaired the recipe", "why")
+    [notice] = [i for i in _items(env) if not (i["payload"] or {}).get("matches")]
+    labels.record_item_label(env.cfg, notice, "delete", surface="inbox")
+    assert pulses_labels(env) == []
+
+
+def pulses_labels(env: SimpleNamespace) -> list[str]:
+    with pulses._get_session(env.cfg.db_dsn) as db:
+        return [r.verdict for r in db.query(EmLabel).all()]
+
+
+def test_llm_condition_sees_earlier_verdicts(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pawn_agent.core.emergence import labels
+
+    pulse, item = _alert(env)
+    labels.record_item_label(env.cfg, item, "check", surface="inbox")
+    assert {e["verdict"] for e in labels.pulse_examples(env.cfg.db_dsn, pulse["id"])} == {"accept"}
+    prompts: list[str] = []
+
+    def fake_complete(_cfg: Any, messages: list, **_: Any) -> str:
+        prompts.append(messages[0]["content"])
+        return '{"matches": []}'
+
+    monkeypatch.setattr("pawn_server.core.background_llm.complete_text", fake_complete)
+    pulses.find_matches(env.cfg, "llm", "cheap OLED", [{"id": "z"}], [], "id", pulse["id"])
+    assert "Earlier alerts" in prompts[0] and '- kept: {"id": "a"' in prompts[0]
+    pulses.find_matches(env.cfg, "llm", "cheap OLED", [{"id": "z"}], [], "id")
+    assert "Earlier alerts" not in prompts[1]
+
+
+def test_pulse_examples_keep_room_for_both_verdicts(env: SimpleNamespace) -> None:
+    from pawn_agent.core.emergence import labels
+
+    for i in range(6):
+        labels.upsert_label(
+            env.cfg.db_dsn,
+            target_kind="pulse",
+            target_id=f"r{i}",
+            verdict="reject",
+            surface="inbox",
+            type="pulse",
+            text=f"r{i}",
+            source_ref="p1",
+        )
+    labels.upsert_label(
+        env.cfg.db_dsn,
+        target_kind="pulse",
+        target_id="a0",
+        verdict="accept",
+        surface="inbox",
+        type="pulse",
+        text="a0",
+        source_ref="p1",
+    )
+    got = [e["verdict"] for e in labels.pulse_examples(env.cfg.db_dsn, "p1", limit=4)]
+    assert got == ["accept", "reject", "reject", "reject"]
+    assert labels.pulse_examples(env.cfg.db_dsn, "other") == []
+
+
+# ── Morning brief ─────────────────────────────────────────────────────────
+
+
+def test_quiet_pulse_alerts_go_to_the_morning_note() -> None:
+    from pawn_server.core.coworker_worker import pulse_alerts, render_pulses
+
+    items = [
+        {"kind": "pulse", "interrupt": True, "text": "loud", "short_id": "a1", "created_at": "2"},
+        {
+            "kind": "pulse",
+            "interrupt": False,
+            "text": "TV: OLED",
+            "short_id": "b2",
+            "created_at": "3",
+            "payload": {"url": "https://shop.example/s"},
+        },
+        {
+            "kind": "pulse",
+            "interrupt": False,
+            "text": "repaired",
+            "short_id": "c3",
+            "created_at": "1",
+            "payload": {},
+        },
+        {"kind": "decision", "interrupt": False, "text": "other", "short_id": "d4"},
+    ]
+    quiet = pulse_alerts(items)
+    assert [i["short_id"] for i in quiet] == ["c3", "b2"]
+    lines = render_pulses(quiet)
+    assert lines[0] == "## Pulses"
+    assert "- TV: OLED `b2` — https://shop.example/s" in lines
+    assert render_pulses(quiet * 6, limit=10)[-2] == "- … and 2 more in the Inbox"

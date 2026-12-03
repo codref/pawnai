@@ -442,10 +442,30 @@ def evaluate(tree: ast.Expression, entry: dict[str, Any], prev: Optional[dict]) 
         return False
 
 
+def examples_block(examples: list[dict[str, Any]]) -> str:
+    """Earlier verdicts on this pulse's alerts, for the ``llm`` prompt."""
+    if not examples:
+        return ""
+    lines = [
+        "Earlier alerts from this watch and what the user did with them "
+        "(kept = wanted, dropped = should not have alerted):"
+    ]
+    for ex in examples:
+        lines.append(f"- {'kept' if ex['verdict'] == 'accept' else 'dropped'}: {ex['entry']}")
+    return "\n".join(lines) + "\n\n"
+
+
 def llm_matches(
-    cfg: Any, criteria: str, candidates: list[tuple[dict[str, Any], Optional[dict]]], key: str
+    cfg: Any,
+    criteria: str,
+    candidates: list[tuple[dict[str, Any], Optional[dict]]],
+    key: str,
+    examples: Optional[list[dict[str, Any]]] = None,
 ) -> list[tuple[dict[str, Any], str]]:
-    """Ask the background model which candidates match *criteria*."""
+    """Ask the background model which candidates match *criteria*.
+
+    *examples* are the user's verdicts on earlier alerts (``pulse_examples``).
+    """
     from pawn_server.core.background_llm import complete_text, parse_json_object  # noqa: PLC0415
 
     rows: list[dict[str, Any]] = [
@@ -456,7 +476,8 @@ def llm_matches(
         "You watch a web page for the user. Below are entries that are new or changed "
         "since the last check. Pick the ones that match the user's criteria.\n\n"
         f"Criteria: {criteria}\n\n"
-        "Entries (JSON):\n"
+        + examples_block(examples or [])
+        + "Entries (JSON):\n"
         + json.dumps(rows, ensure_ascii=False, default=str)[:30000]
         + '\n\nAnswer with JSON only: {"matches": [{"key": "...", "why": "one short '
         'sentence"}]}. Use an empty list when nothing matches. Never invent keys.'
@@ -478,6 +499,7 @@ def find_matches(
     new: list[dict[str, Any]],
     changed: list[tuple[dict[str, Any], dict[str, Any]]],
     id_field: str,
+    pulse_id: Optional[str] = None,
 ) -> list[tuple[dict[str, Any], str]]:
     """Entries that should alert, each with a short reason."""
     if kind == "new":
@@ -493,7 +515,12 @@ def find_matches(
         return [
             (e, "new" if p is None else "changed") for e, p in candidates if evaluate(tree, e, p)
         ]
-    return llm_matches(cfg, condition or "", candidates, id_field)
+    examples: list[dict[str, Any]] = []
+    if pulse_id:
+        from pawn_agent.core.emergence.labels import pulse_examples  # noqa: PLC0415
+
+        examples = pulse_examples(cfg.db_dsn, pulse_id)
+    return llm_matches(cfg, condition or "", candidates, id_field, examples)
 
 
 def only_new_matches(
@@ -739,7 +766,9 @@ async def fire_pulse(
         error = result.get("message") or f"the browser answered {status}"
     else:
         recipe = await asyncio.to_thread(_load, cfg, pulse["recipe"], load_recipe)
-        error = shape_error(output, recipe.id_field if recipe else "id")
+        error = shape_error(
+            output, recipe.id_field if recipe else "id", recipe.schema if recipe else None
+        )
     if code == "recipe_changed":
         return await _recipe_changed(cfg, pulse, state, error or "")
     if error:
@@ -759,6 +788,7 @@ async def fire_pulse(
                 new,
                 changed,
                 id_field,
+                pulse["id"],
             )
         except Exception as exc:  # noqa: BLE001 — keep the state; try again next time
             logger.warning("pulse %s condition failed: %s", pulse["id"], exc)
@@ -771,6 +801,9 @@ async def fire_pulse(
     if pulse["condition_kind"] in ("code", "llm"):
         fresh["alerted"] = alerted
     await asyncio.to_thread(_save, cfg.db_dsn, pulse["id"], state=fresh, failures=0, repairs=0)
+    if recipe is not None and not recipe.schema:
+        # Recipes saved before schemas existed learn one from their first good run.
+        await asyncio.to_thread(_learn_schema, cfg, recipe, output)
     if not matches:
         return {
             "outcome": "baseline" if not baseline else "quiet",
@@ -794,6 +827,20 @@ def _load(cfg: Any, slug: str, loader: Callable[..., Any]) -> Any:
         return loader(cfg, vault_store_from_config(cfg), slug)
     except Exception:  # noqa: BLE001
         return None
+
+
+def _learn_schema(cfg: Any, recipe: Any, output: Any) -> None:
+    from pawn_core.vault_config import vault_store_from_config  # noqa: PLC0415
+    from pawn_server.core.browser.recipes import infer_schema, save_recipe  # noqa: PLC0415
+
+    schema = infer_schema(output)
+    if not schema:
+        return
+    recipe.schema = schema
+    try:
+        save_recipe(cfg, vault_store_from_config(cfg), recipe)
+    except Exception as exc:  # noqa: BLE001 — the check just stays off
+        logger.info("pulse recipe %s: schema not saved: %s", recipe.slug, exc)
 
 
 async def _recipe_changed(cfg: Any, pulse: dict, state: dict, message: str) -> dict[str, Any]:
@@ -859,6 +906,14 @@ def repair_prompt(recipe: Any, error: str, outline: str) -> str:
             "",
             f"It must return JSON: a list of objects, each with a stable {recipe.id_field!r} "
             "field (or one object).",
+            *(
+                [
+                    "It must fit this JSON Schema (same field names and types as before):",
+                    json.dumps(recipe.schema, ensure_ascii=False),
+                ]
+                if recipe.schema
+                else []
+            ),
             "",
             f"Error from the last run: {error}",
             "",
@@ -960,7 +1015,7 @@ async def repair_pulse(
     )
     result = view.get("result") or {}
     problem = (
-        shape_error(result.get("output"), recipe.id_field)
+        shape_error(result.get("output"), recipe.id_field, recipe.schema)
         if view.get("status") == "ok"
         else (result.get("message") or "dry run failed")
     )

@@ -20,6 +20,7 @@ import FilesSidebar from "@/components/FilesSidebar.vue";
 import ResizeHandle from "@/components/ResizeHandle.vue";
 import TokenDialog from "@/components/TokenDialog.vue";
 import QuickDropDialog from "@/components/QuickDropDialog.vue";
+import LinkPreviewDialog from "@/components/LinkPreviewDialog.vue";
 import BoardPicker from "@/components/BoardPicker.vue";
 import Workspace from "@/components/Workspace.vue";
 
@@ -237,5 +238,6 @@ function signOut(): void {
     <TokenDialog v-if="!MOCK_ENABLED && auth.needsToken" :submit="onToken" />
     <QuickDropDialog v-if="ready" />
     <BoardPicker v-if="ready" />
+    <LinkPreviewDialog v-if="ready" />
   </q-layout>
 </template>

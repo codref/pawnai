@@ -84,6 +84,11 @@ def _propose(cfg: Any, ns: argparse.Namespace) -> int:
         out.append(f"Problem: {problem}. Fix the script and propose again.")
         print_out("\n".join(out))
         return 1
+    recipe.schema = recipes.infer_schema(output)
+    if recipe.schema:
+        # Not part of the hash: saving it keeps the dry run's approval-free hash.
+        recipes.save_recipe(cfg, store, recipe)
+        out.append(f"Output schema saved: {_schema_line(recipe.schema)}.")
     out.append(
         f"Dry run OK. To watch it, call pulse_propose --recipe {recipe.slug} with "
         "--every or --cron and a condition; the user approves it before it runs."
@@ -104,8 +109,30 @@ def _run(cfg: Any, ns: argparse.Namespace) -> int:
     except recipes.RecipeError as exc:
         return fail(str(exc))
     view = _dry_run(cfg, recipe, ns.device or recipe.runs_on or "")
-    print_out(device_commands.describe({**view, "args": {"max_chars": ns.max_chars or 6000}}))
-    return 0 if view["status"] == "ok" else 1
+    out = device_commands.describe({**view, "args": {"max_chars": ns.max_chars or 6000}})
+    if view["status"] != "ok":
+        print_out(out)
+        return 1
+    output = (view.get("result") or {}).get("output")
+    problem = recipes.shape_error(output, recipe.id_field, recipe.schema)
+    if problem:
+        print_out(f"{out}\nProblem: {problem}.")
+        return 1
+    print_out(out)
+    return 0
+
+
+def _schema_line(schema: dict[str, Any]) -> str:
+    """``id: string, price: number|null, …`` for the agent's receipt."""
+    obj = schema.get("items") if schema.get("type") == "array" else schema
+    props = (obj or {}).get("properties") or {}
+    required = set((obj or {}).get("required") or [])
+    parts = []
+    for key, spec in props.items():
+        kind = spec.get("type")
+        kind = "|".join(kind) if isinstance(kind, list) else str(kind)
+        parts.append(f"{key}: {kind}" + ("" if key in required else "?"))
+    return ", ".join(parts[:20]) + (" …" if len(parts) > 20 else "")
 
 
 def _pulse(cfg: Any, ns: argparse.Namespace) -> int:

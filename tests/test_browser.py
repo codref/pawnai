@@ -686,3 +686,30 @@ async def _research_slash(monkeypatch: pytest.MonkeyPatch) -> None:
     assert started == {"registry": "REG", "question": "nginx CVEs", "url": "https://nvd.nist.gov"}
     offline = await slash.resolve_chat_message(cfg, "/research x", registry=None)
     assert "runs in pawn-server" in offline.text
+
+
+def test_page_links_are_cleaned_and_listed() -> None:
+    class Linky(FakeBrowse):
+        def call(self, tool: str, args: dict[str, Any], *, timeout: float = 60.0) -> Any:
+            out = super().call(tool, args, timeout=timeout)
+            if tool == "execute":
+                out["links"] = [
+                    ["  Story   one ", "https://a.example/1"],
+                    ["dup", "https://a.example/1"],
+                    ["js", "javascript:void(0)"],
+                    ["", "https://a.example/empty"],
+                    "junk",
+                    ["Story two", "https://b.example/2"],
+                ]
+            return out
+
+    args = validate_args("browse_read", {"op": "open", "url": "https://example.com/"})
+    result = browse_commands.run_browse_read(Linky(), args)
+    assert result["links"] == [
+        ["Story one", "https://a.example/1"],
+        ["Story two", "https://b.example/2"],
+    ]
+    text = browse_commands.describe_browse(
+        {"status": "ok", "tool": "browse_read", "args": args, "result": result}
+    )
+    assert "- Story one → https://a.example/1" in text and "never invent URLs" in text

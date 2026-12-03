@@ -10,6 +10,7 @@ A recipe is a vault note ``{agent_root}/Recipes/{slug}.md``::
     read_only: true
     runs_on: server
     id_field: id
+    schema: {type: array, items: {type: object, required: [id, title, price], ...}}
     ---
     # Cheapest 55" TV
 
@@ -25,6 +26,13 @@ The script is the body of an async function run by ``browse execute`` in a
 tab the worker already opened at ``start_url``, limited to ``origins`` and
 read-only unless ``read_only: false``. It must ``return`` JSON: a list of
 objects (each with ``id_field``) or one object.
+
+``schema`` is a small JSON Schema of that output (``type``, ``required``,
+``properties``, ``items``). :func:`infer_schema` writes it from the first good
+dry run, and every run is checked against it (:func:`shape_error`), so a site
+that renames a field or turns a number into text breaks the run and starts a
+repair instead of quietly feeding wrong data to the condition. The schema is a
+check, not an authority, so it is not part of the hash.
 
 :func:`recipe_hash` covers the script *and* where it may run (start URL,
 origins, read-only), so editing any of them needs a new approval. Approvals
@@ -82,6 +90,7 @@ class Recipe:
     runs_on: str = ""
     id_field: str = "id"
     steps: str = ""
+    schema: dict[str, Any] = field(default_factory=dict)
     extra: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -142,7 +151,18 @@ def parse_recipe(slug: str, text: str) -> Recipe:
     if isinstance(origins, str):
         origins = [o for o in re.split(r"[,\s]+", origins) if o]
     steps = _STEPS_RE.search(body)
-    known = {"pawn", "name", "start_url", "origins", "read_only", "runs_on", "id_field", "sha256"}
+    known = {
+        "pawn",
+        "name",
+        "start_url",
+        "origins",
+        "read_only",
+        "runs_on",
+        "id_field",
+        "schema",
+        "sha256",
+    }
+    schema = meta.get("schema")
     return Recipe(
         slug=slug,
         name=str(meta.get("name") or slug),
@@ -153,6 +173,7 @@ def parse_recipe(slug: str, text: str) -> Recipe:
         runs_on=str(meta.get("runs_on") or ""),
         id_field=str(meta.get("id_field") or "id"),
         steps=steps.group(1).strip() if steps else "",
+        schema=schema if isinstance(schema, dict) else {},
         extra={k: v for k, v in meta.items() if k not in known},
     )
 
@@ -168,6 +189,8 @@ def render_recipe(recipe: Recipe) -> str:
     }
     if recipe.runs_on:
         meta["runs_on"] = recipe.runs_on
+    if recipe.schema:
+        meta["schema"] = recipe.schema
     meta.update(recipe.extra)
     meta["sha256"] = recipe.sha256
     body = "\n".join(
@@ -208,10 +231,17 @@ def save_recipe(cfg: Any, store: Any, recipe: Recipe) -> str:
     return key
 
 
-def shape_error(output: Any, id_field: str) -> Optional[str]:
-    """Why *output* is not usable recipe data, or None."""
+def shape_error(
+    output: Any, id_field: str, schema: Optional[dict[str, Any]] = None
+) -> Optional[str]:
+    """Why *output* is not usable recipe data, or None.
+
+    With *schema*, the output must also fit it (see :func:`schema_error`).
+    """
     if isinstance(output, dict):
-        return None if output else "the script returned an empty object"
+        if not output:
+            return "the script returned an empty object"
+        return schema_error(output, schema) if schema else None
     if not isinstance(output, list):
         return f"the script must return a list or an object, not {type(output).__name__}"
     if not output:
@@ -221,4 +251,111 @@ def shape_error(output: Any, id_field: str) -> Optional[str]:
     missing = sum(1 for row in output if row.get(id_field) in (None, ""))
     if missing:
         return f"{missing} of {len(output)} entries have no {id_field!r}"
-    return None
+    return schema_error(output, schema) if schema else None
+
+
+# ── Output schema ─────────────────────────────────────────────────────────
+
+_JSON_TYPES = ("string", "number", "integer", "boolean", "object", "array", "null")
+
+
+def _json_type(value: Any) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, (int, float)):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, list):
+        return "array"
+    return "object"
+
+
+def _object_schema(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    seen: dict[str, set[str]] = {}
+    for row in rows:
+        for key, value in row.items():
+            seen.setdefault(key, set()).add(_json_type(value))
+    required = [key for key in seen if all(row.get(key) is not None for row in rows)]
+    props: dict[str, Any] = {}
+    for key, types in seen.items():
+        if key in required:
+            types = types - {"null"}
+        elif "null" not in types:
+            types = types | {"null"}
+        ordered = [t for t in _JSON_TYPES if t in types]
+        props[key] = {"type": ordered[0] if len(ordered) == 1 else ordered}
+    return {"type": "object", "required": required, "properties": props}
+
+
+def infer_schema(output: Any) -> dict[str, Any]:
+    """A schema that the dry-run *output* fits (empty when there is nothing to learn).
+
+    Fields present and non-null in every entry are required; a field's type is
+    every JSON type seen for it. Integers count as ``number``.
+    """
+    if isinstance(output, dict) and output:
+        return _object_schema([output])
+    if isinstance(output, list) and output and all(isinstance(r, dict) for r in output):
+        return {"type": "array", "items": _object_schema(output)}
+    return {}
+
+
+def _type_ok(value: Any, expected: Any) -> bool:
+    names = expected if isinstance(expected, list) else [expected]
+    actual = _json_type(value)
+    for name in names:
+        if name == actual:
+            return True
+        if name == "integer" and actual == "number" and float(value).is_integer():
+            return True
+    return False
+
+
+def _entry_problems(entry: Any, schema: dict[str, Any]) -> list[str]:
+    if "type" in schema and not _type_ok(entry, schema["type"]):
+        return [f"is {_json_type(entry)}, not {schema['type']}"]
+    if not isinstance(entry, dict):
+        return []
+    problems = [
+        f"{key!r} is missing" for key in schema.get("required") or [] if entry.get(key) is None
+    ]
+    for key, spec in (schema.get("properties") or {}).items():
+        if key in entry and isinstance(spec, dict) and "type" in spec:
+            if not _type_ok(entry[key], spec["type"]):
+                problems.append(f"{key!r} is {_json_type(entry[key])}, not {spec['type']}")
+    return problems
+
+
+def schema_error(output: Any, schema: Optional[dict[str, Any]]) -> Optional[str]:
+    """Why *output* does not fit *schema*, or None.
+
+    A list fails when more than half of its entries break the schema: a
+    redesigned page breaks every entry, while one odd entry (a sponsored row
+    without a price) is let through. The message names the most common problem.
+    """
+    if not schema:
+        return None
+    if "type" in schema and not _type_ok(output, schema["type"]):
+        return f"the output is {_json_type(output)}, not {schema['type']} as the schema says"
+    if not isinstance(output, list):
+        problems = _entry_problems(output, schema)
+        return f"the output does not fit the schema: {'; '.join(problems)}" if problems else None
+    items = schema.get("items")
+    if not isinstance(items, dict) or not output:
+        return None
+    counts: dict[str, int] = {}
+    broken = 0
+    for entry in output:
+        problems = _entry_problems(entry, items)
+        broken += bool(problems)
+        for problem in problems:
+            counts[problem] = counts.get(problem, 0) + 1
+    if broken * 2 <= len(output):
+        return None
+    worst = sorted(counts.items(), key=lambda kv: -kv[1])[:3]
+    return f"{broken} of {len(output)} entries do not fit the schema: " + "; ".join(
+        f"{problem} ({n})" for problem, n in worst
+    )

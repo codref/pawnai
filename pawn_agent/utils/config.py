@@ -423,6 +423,16 @@ class CaptureConfig(BaseModel):
     instructions: str = ""
 
 
+class LinkPreviewConfig(BaseModel):
+    """``portal.link_preview:`` — web links in the portal open in a popup."""
+
+    enabled: bool = True
+    # Seconds to fetch a page's headers and metadata.
+    timeout_s: float = 8.0
+    # Also preview private/LAN addresses (off: the portal cannot probe the LAN).
+    allow_private: bool = False
+
+
 class PortalConfig(BaseModel):
     """``portal:`` — the chat-first web portal served at ``/portal``. See docs/PORTAL.md."""
 
@@ -445,6 +455,8 @@ class PortalConfig(BaseModel):
     drops_nest: bool = True
     # Seconds between nesting passes (0 disables the loop).
     drops_interval_seconds: int = 20
+    # Clicking a web link shows it in a popup (docs/PORTAL.md#link-preview).
+    link_preview: LinkPreviewConfig = Field(default_factory=LinkPreviewConfig)
 
 
 class PlannerConfig(BaseModel):

@@ -23,6 +23,7 @@ export const router = createRouter({
     { path: "/assistants", name: "assistants", component: Empty },
     { path: "/drops", name: "drops", component: Empty },
     { path: "/brainmap/:board", name: "brainmap", component: Empty },
+    { path: "/web", name: "web", component: Empty },
     { path: "/:pathMatch(.*)*", redirect: "/" },
   ],
 });
@@ -124,6 +125,7 @@ function locationFor(kind: string, ref: string): RouteLocationRaw {
     return { name: "brainmap", params: { board }, query };
   }
   if (kind === "file") return { name: "file", query: { key: ref } };
+  if (kind === "web") return { name: "web", query: { url: ref } };
   return { name: "home" };
 }
 
@@ -145,6 +147,9 @@ router.afterEach((to) => {
   } else if (to.name === "file" && to.query.key) {
     const key = String(to.query.key);
     if (tabs.activeId !== tabId("file", key)) tabs.open("file", key);
+  } else if (to.name === "web" && typeof to.query.url === "string" && /^https?:\/\//i.test(to.query.url)) {
+    const url = to.query.url;
+    if (tabs.activeId !== tabId("web", url)) tabs.open("web", url);
   } else if (to.name === "clip" && to.params.id) {
     const id = String(to.params.id);
     if (tabs.activeId !== tabId("clip", id)) tabs.open("clip", id);
@@ -186,6 +191,12 @@ export function openChat(id: string, opts: OpenOptions = {}): void {
 
 export function openFile(key: string, opts: OpenOptions = {}): void {
   const tab = useTabsStore().open("file", key, opts);
+  void router.push(routeFor(tab));
+}
+
+/** A web page as a tab (the pinned link preview). */
+export function openWeb(url: string, opts: OpenOptions = {}): void {
+  const tab = useTabsStore().open("web", url, opts);
   void router.push(routeFor(tab));
 }
 
@@ -277,6 +288,7 @@ export function openTarget(kind: TabKind, ref: string, opts: OpenOptions = {}): 
   else if (kind === "assistants") openAssistants(opts);
   else if (kind === "drops") openDrops(ref && ref !== TOOL_REF ? ref : undefined, opts);
   else if (kind === "brainmap") openBrainmap(ref || "items", "", opts);
+  else if (kind === "web") openWeb(ref, opts);
   else openFile(ref, opts);
 }
 

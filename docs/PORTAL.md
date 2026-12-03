@@ -47,6 +47,44 @@ The portal keeps its own transcript mirror, `portal_messages`. It gives every me
 - **Side chats.** "Ask about this" on any text opens a new chat whose `origin` records what it was spawned from (`{kind, ref, quote, anchor}`). Its first prompt is grounded in that quote, file or item.
 - **Clips.** A few messages, or a selection across them, saved as a `portal_clips` row. A clip can be saved to the scratchpad as a Markdown note.
 
+## Link preview
+
+A plain click on a web link in any rendered Markdown (chat answers, files,
+clips, inbox items) opens it in a floating window instead of leaving the
+portal. Ctrl/Cmd-, Shift- and middle-click still open a new tab. The window is
+not modal: drag it by its header, resize it from any edge or corner,
+double-click the header to maximize, Esc to close; its position and size are
+remembered in the browser. Links whose scheme a model garbled
+(`httpshttps://…`, `https://https://…`) are repaired when Markdown renders
+(`repairUrl` in `lib/markdown.ts`).
+
+Whether a site may be shown inside another page is in its headers
+(`X-Frame-Options`, CSP `frame-ancestors`), which the portal's JavaScript
+cannot read, so the popup first asks `GET /v1/portal/link-preview?url=…&origin=…`
+(`pawn_server/core/link_preview.py`). The server fetches the page once
+(redirects followed, 512 kB read, cached 10 minutes) and returns `framable`,
+the `reason` when not, and the page's title, description, image and icon.
+
+- **Framable:** the page shows in a sandboxed iframe, with "Page looks
+  blank? Open it in the browser" for sites that still refuse to render.
+  Framed pages usually run logged out (browsers block third-party cookies).
+- **Not framable** (many big sites: GitHub, Hacker News, NVD…), an error, or
+  plain `http` inside an `https` portal: a card with the title, description,
+  image and the reason, and **Open in browser**.
+- The fetch refuses private, loopback and link-local addresses, also after
+  redirects, unless `portal.link_preview.allow_private` is true.
+- **Read with Pawn** (on the card, or "Page looks blank?" under a frame):
+  `POST /v1/portal/link-preview/read {url}` has Pawn's server browser
+  (`browse.server.enabled`) open the page read-only, take its text and links,
+  and close the tab; no model tokens, cached 10 minutes. The popup shows a
+  reader view whose links open in the same popup. It works for sites that
+  refuse frames but not bots; the server browser has no logins.
+- **Pin** (header button) moves the page into a web tab (kind `web`, ref =
+  URL, route `#/web?url=…`, `panels/WebPanel.vue`) with the same preview,
+  reload and Open in browser; reader links there open new web tabs.
+
+Plan: `docs/plans/LINK_PREVIEW.md`.
+
 ## Right-click layer
 
 Any element marked `v-target` gets a shared context menu (`portal/src/lib/actions.ts`): Ask about this, Quote in chat or Add to chat context, Open in a new tab, to the side or in a floating window, Fork from here, Save as clip, Annotate, and Copy text, link or path. Panels add their own actions, for example the triage verbs on Inbox items.
@@ -210,6 +248,10 @@ portal:
   index_max_bytes: 25000000
   auto_name: true
   auto_name_every: 6
+  link_preview:
+    enabled: true
+    timeout_s: 8
+    allow_private: false           # true: also preview LAN addresses
 ```
 
 ## Assistants

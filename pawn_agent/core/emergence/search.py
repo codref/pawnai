@@ -279,8 +279,9 @@ async def prompt_search(
 def export_labels(dsn: str, path: Path, *, include_bulk: bool = False) -> int:
     """Write labels as JSONL (``type, text, quote, context, verdict, surface, source_ref``)."""
     with _get_session(dsn) as db:
-        # Strings and cards (brainmap) judge structure, not extraction: not training data here.
-        stmt = select(EmLabel).where(EmLabel.target_kind.not_in(("link", "subject")))
+        # Strings and cards (brainmap) judge structure, and pulse labels judge web
+        # alerts, not extraction: not training data here.
+        stmt = select(EmLabel).where(EmLabel.target_kind.not_in(("link", "subject", "pulse")))
         if not include_bulk:
             stmt = stmt.where(EmLabel.surface != "bulk")
         rows = db.scalars(stmt.order_by(EmLabel.created_at)).all()

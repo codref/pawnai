@@ -16,12 +16,30 @@ from typing import Any, Callable, Protocol
 #: Tab group shown in the browser for Pawn's tabs.
 TAB_GROUP = "pawn"
 
-_PAGE_TEXT = """const r = await page.evaluate(() => ({
-  title: document.title,
-  url: location.href,
-  text: (document.body && document.body.innerText) || '',
-}));
+_PAGE_TEXT = """const r = await page.evaluate(() => {
+  const seen = new Set();
+  const links = [];
+  for (const a of document.querySelectorAll('a[href]')) {
+    const href = a.href;
+    if (!/^https?:/.test(href) || href.split('#')[0] === location.href.split('#')[0]) continue;
+    const text = (a.innerText || a.getAttribute('aria-label') || a.title || '')
+      .replace(/\\s+/g, ' ').trim().slice(0, 120);
+    if (!text || seen.has(href)) continue;
+    seen.add(href);
+    links.push([text, href]);
+    if (links.length >= 200) break;
+  }
+  return {
+    title: document.title,
+    url: location.href,
+    text: (document.body && document.body.innerText) || '',
+    links,
+  };
+});
 return r;"""
+
+#: Links kept in a page text result (text, absolute URL), in page order.
+MAX_LINKS = 120
 
 
 class Caller(Protocol):
@@ -53,11 +71,32 @@ def _page_text(browser: Caller, tab: Any, limit: int, timeout: float) -> dict[st
     )
     if not isinstance(out, dict):
         raise RuntimeError(f"unexpected page text result: {str(out)[:200]}")
-    return {
+    result = {
         "title": out.get("title") or "",
         "url": out.get("url") or "",
         **_clip(str(out.get("text") or ""), limit),
     }
+    links = clean_links(out.get("links"))
+    if links:
+        result["links"] = links
+    return result
+
+
+def clean_links(raw: Any, limit: int = MAX_LINKS) -> list[list[str]]:
+    """``[[text, url], …]`` from a page: http(s) only, deduplicated, capped."""
+    out: list[list[str]] = []
+    seen: set[str] = set()
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            continue
+        text, url = (" ".join(str(item[0]).split())[:120], str(item[1]).strip()[:2000])
+        if not text or not re.match(r"https?://", url) or url in seen:
+            continue
+        seen.add(url)
+        out.append([text, url])
+        if len(out) >= limit:
+            break
+    return out
 
 
 def _open_tab(
@@ -353,6 +392,11 @@ def describe_browse(view: dict[str, Any]) -> str:
                     f"[… cut at {len(result.get('text') or '')} of {result.get('chars')} "
                     "characters; pass --max-chars to read more]"
                 )
+        links = clean_links(result.get("links"))
+        if links:
+            lines.append("")
+            lines.append("Links on the page (text → URL; cite these, never invent URLs):")
+            lines.extend(f"- {text} → {url}" for text, url in links)
         return "\n".join(lines)
     note = str(result.get("message") or "").strip().rstrip(".")
     code = result.get("code") or ""

@@ -37,10 +37,23 @@ function wikilinks(md: MarkdownIt): void {
 const md = new MarkdownIt({ html: true, linkify: true, breaks: false, typographer: false }).use(
   wikilinks,
 );
+/** Repair the scheme glitches models write ("httpshttps://x", "https://https://x",
+ * "https//x"), so the link still works. */
+export function repairUrl(href: string): string {
+  let h = href.trim();
+  let m: RegExpExecArray | null;
+  while ((m = /^(?:https?:?\/\/|https?)(?=https?:\/\/)/i.exec(h))) h = h.slice(m[0].length);
+  return h.replace(/^(https?)\/\/(?!\/)/i, "$1://");
+}
+
+const defaultNormalizeLink = md.normalizeLink.bind(md);
+md.normalizeLink = (url: string) => defaultNormalizeLink(repairUrl(url));
+
 // "note.md" must not become http://note.md (.md is a real TLD); require a scheme or www.
 md.linkify.set({ fuzzyLink: false });
 
-// External links open in a new tab.
+// External links: a plain click opens the link preview popup (lib/linkPreview),
+// a modifier or middle click still opens a new tab.
 const defaultLinkOpen =
   md.renderer.rules.link_open ?? ((tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options));
 md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
@@ -48,6 +61,7 @@ md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
   if (/^https?:/i.test(href)) {
     tokens[idx].attrSet("target", "_blank");
     tokens[idx].attrSet("rel", "noopener noreferrer");
+    tokens[idx].attrJoin("class", "ext-link");
   }
   return defaultLinkOpen(tokens, idx, options, env, self);
 };

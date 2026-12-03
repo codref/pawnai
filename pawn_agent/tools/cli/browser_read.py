@@ -18,7 +18,7 @@ from pawn_agent.tools.cli._boot import fail, load_agent_config, print_out
 
 def main(argv: list[str] | None = None) -> int:
     from pawn_server.core import device_commands  # noqa: PLC0415
-    from pawn_server.core.browser.routing import resolve_browser  # noqa: PLC0415
+    from pawn_server.core.browser.routing import browser_line, pick_browser  # noqa: PLC0415
 
     parser = argparse.ArgumentParser(prog="browser_read", description="Read a web page.")
     parser.add_argument("op", choices=["open", "text", "close"])
@@ -37,7 +37,12 @@ def main(argv: list[str] | None = None) -> int:
         "--snapshot", action="store_true", help="text: the page outline (links, buttons, refs)"
     )
     parser.add_argument("--max-chars", type=int, default=None, help="Characters to return")
-    parser.add_argument("--device", default=None, help="Browser device name/id, or auto")
+    parser.add_argument(
+        "--device",
+        default=None,
+        help="open: server (default), my-browser (the user's desktop browser), any, or a "
+        "device name; later calls go to the tab's own browser",
+    )
     parser.add_argument("--config", default=None)
     args = parser.parse_args(argv)
     try:
@@ -69,11 +74,14 @@ def main(argv: list[str] | None = None) -> int:
             cfg.db_dsn,
             tool,
             tool_args,
-            device=resolve_browser(cfg, args.device or "", tool),
+            device=pick_browser(cfg, args.device or "", tool, tool_args.get("tab")),
             timeout_s=float(cfg.browse.command_timeout_s),
             fresh_s=float(cfg.devices.presence_fresh_s),
         )
-        print_out(device_commands.describe(view))
+        text = device_commands.describe(view)
+        if op == "open" and view["status"] == "ok":
+            text = f"{browser_line(cfg, view, tool)}\n{text}"
+        print_out(text)
         return 0 if view["status"] == "ok" else 1
     except device_commands.CommandError as exc:
         return fail(str(exc))

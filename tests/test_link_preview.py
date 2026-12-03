@@ -1,0 +1,299 @@
+"""Portal link preview: framing rules, metadata, SSRF guard, endpoint."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+import requests
+from fastapi.testclient import TestClient
+from requests.structures import CaseInsensitiveDict
+
+from pawn_server.core import api_server
+from pawn_server.core import link_preview as lp
+from tests.test_portal_api import env  # noqa: F401 — fixture
+
+PORTAL = "https://pawn.example:4000"
+PUBLIC = lambda _h: ["93.184.216.34"]  # noqa: E731
+
+
+def _framing(headers: dict[str, str], page: str = "https://site.example/a") -> tuple[bool, str]:
+    return lp.framing(CaseInsensitiveDict(headers), page_url=page, portal_origin=PORTAL)
+
+
+@pytest.mark.parametrize(
+    "headers, ok",
+    [
+        ({}, True),
+        ({"X-Frame-Options": "DENY"}, False),
+        ({"X-Frame-Options": "SAMEORIGIN"}, False),
+        ({"Content-Security-Policy": "frame-ancestors 'self'"}, False),
+        ({"Content-Security-Policy": "frame-ancestors 'none'"}, False),
+        ({"Content-Security-Policy": "default-src 'self'; frame-ancestors *"}, True),
+        ({"Content-Security-Policy": "frame-ancestors https:"}, True),
+        ({"Content-Security-Policy": "frame-ancestors https://pawn.example:4000"}, True),
+        ({"Content-Security-Policy": "frame-ancestors https://*.example:*"}, True),
+        ({"Content-Security-Policy": "frame-ancestors https://other.example"}, False),
+        ({"Content-Security-Policy": "frame-ancestors pawn.example"}, False),  # port differs
+        # CSP frame-ancestors wins over X-Frame-Options
+        ({"Content-Security-Policy": "frame-ancestors *", "X-Frame-Options": "DENY"}, True),
+        ({"Content-Security-Policy": "script-src 'self'", "X-Frame-Options": "DENY"}, False),
+    ],
+)
+def test_framing_rules(headers: dict[str, str], ok: bool) -> None:
+    framable, reason = _framing(headers)
+    assert framable is ok
+    assert bool(reason) is (not ok)
+
+
+def test_mixed_content_is_not_framable() -> None:
+    framable, reason = _framing({}, page="http://plain.example/")
+    assert not framable and "mixed content" in reason
+    assert lp.framing({}, page_url="http://plain.example/", portal_origin="http://lan:8000")[0]
+
+
+def test_parse_meta_prefers_open_graph() -> None:
+    html = """<html><head><title> Plain  title </title>
+    <meta property="og:title" content="OG title">
+    <meta name="description" content="Plain description">
+    <meta property="og:image" content="/img/card.png">
+    <meta property="og:site_name" content="Site">
+    <link rel="shortcut icon" href="//cdn.example/fav.ico">
+    </head><body>x</body></html>"""
+    meta = lp.parse_meta(html, "https://site.example/post/1")
+    assert meta == {
+        "title": "OG title",
+        "description": "Plain description",
+        "site_name": "Site",
+        "image": "https://site.example/img/card.png",
+        "icon": "https://cdn.example/fav.ico",
+    }
+    bare = lp.parse_meta("<title>Only &amp; title", "https://s.example/")
+    assert bare["title"] == "Only & title" and bare["icon"] == "https://s.example/favicon.ico"
+
+
+@pytest.mark.parametrize(
+    "url, ips, err",
+    [
+        ("ftp://x.example/", ["93.184.216.34"], "only http"),
+        ("javascript:alert(1)", [], "only http"),
+        ("http://intranet/", ["192.168.1.61"], "private"),
+        ("http://localhost:8000/", ["127.0.0.1"], "private"),
+        ("http://meta/", ["169.254.169.254"], "private"),
+        ("http://v6/", ["::1"], "private"),
+        ("http://mapped/", ["::ffff:10.0.0.1"], "private"),
+        ("http://mixed/", ["93.184.216.34", "10.0.0.2"], "private"),
+    ],
+)
+def test_check_url_refuses(url: str, ips: list[str], err: str) -> None:
+    with pytest.raises(lp.PreviewError, match=err):
+        lp.check_url(url, resolve=lambda _h: ips)
+
+
+def test_check_url_allows_public_and_opt_in_private() -> None:
+    assert lp.check_url("https://site.example/x", resolve=PUBLIC) == "https://site.example/x"
+    assert lp.check_url("http://192.168.1.61:8000/", allow_private=True)
+
+
+class _Resp:
+    def __init__(self, status: int, headers: dict[str, str], body: bytes = b"") -> None:
+        self.status_code = status
+        self.headers = CaseInsensitiveDict(headers)
+        self.body = body
+        self.raw = None
+        self.closed = False
+
+    def iter_content(self, size: int) -> Any:
+        for i in range(0, len(self.body), size):
+            yield self.body[i : i + size]
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _Session:
+    def __init__(self, pages: dict[str, _Resp]) -> None:
+        self.pages = pages
+        self.asked: list[str] = []
+
+    def get(self, url: str, **_kw: Any) -> _Resp:
+        self.asked.append(url)
+        if url not in self.pages:
+            raise requests.ConnectionError("nope")
+        return self.pages[url]
+
+
+def test_fetch_follows_redirects_and_reads_meta() -> None:
+    html = b'<title>Hello</title><meta name="description" content="World">'
+    http = _Session(
+        {
+            "https://site.example/a": _Resp(301, {"Location": "/b"}),
+            "https://site.example/b": _Resp(
+                200, {"Content-Type": "text/html; charset=utf-8", "X-Frame-Options": "DENY"}, html
+            ),
+        }
+    )
+    out = lp.fetch_preview(
+        "https://site.example/a", portal_origin=PORTAL, session=http, resolve=PUBLIC
+    )  # type: ignore[arg-type]
+    assert out["url"] == "https://site.example/b" and out["status"] == 200
+    assert out["title"] == "Hello" and out["description"] == "World"
+    assert out["framable"] is False and "DENY" in out["reason"]
+
+
+def test_redirect_to_a_private_address_is_refused() -> None:
+    http = _Session({"https://site.example/a": _Resp(302, {"Location": "http://10.0.0.5/admin"})})
+
+    def resolve(host: str) -> list[str]:
+        return ["10.0.0.5"] if host == "10.0.0.5" else ["93.184.216.34"]
+
+    with pytest.raises(lp.PreviewError, match="private"):
+        lp.fetch_preview(
+            "https://site.example/a", portal_origin=PORTAL, session=http, resolve=resolve
+        )  # type: ignore[arg-type]
+    assert http.asked == ["https://site.example/a"]
+
+
+def test_non_pages_and_errors_are_not_framable() -> None:
+    http = _Session(
+        {
+            "https://site.example/f.zip": _Resp(200, {"Content-Type": "application/zip"}),
+            "https://site.example/doc.pdf": _Resp(200, {"Content-Type": "application/pdf"}),
+            "https://site.example/gone": _Resp(404, {"Content-Type": "text/html"}, b"<title>404"),
+        }
+    )
+
+    def get(url: str) -> dict[str, Any]:
+        return lp.fetch_preview(url, portal_origin=PORTAL, session=http, resolve=PUBLIC)  # type: ignore[arg-type]
+
+    zipped = get("https://site.example/f.zip")
+    assert not zipped["framable"] and "application/zip" in zipped["reason"]
+    assert get("https://site.example/doc.pdf")["framable"]
+    gone = get("https://site.example/gone")
+    assert not gone["framable"] and "404" in gone["reason"]
+
+
+def test_cache_expires_and_evicts() -> None:
+    cache = lp.PreviewCache(size=2, ttl_s=60)
+    for i in range(3):
+        cache.put((f"u{i}", "o"), {"i": i})
+    assert cache.get(("u0", "o")) is None and cache.get(("u2", "o")) == {"i": 2}
+    cache.ttl_s = -1
+    assert cache.get(("u2", "o")) is None
+
+
+def test_endpoint(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    seen: list[tuple[str, str]] = []
+
+    def fake_fetch(url: str, *, portal_origin: str, **_kw: Any) -> dict[str, Any]:
+        seen.append((url, portal_origin))
+        if "lan" in url:
+            raise lp.PreviewError("lan is a private or local address")
+        if "down" in url:
+            raise requests.ConnectTimeout("slow")
+        return {"url": url, "framable": True, "reason": "", "title": "T"}
+
+    monkeypatch.setattr(lp, "fetch_preview", fake_fetch)
+    monkeypatch.setattr(lp, "CACHE", lp.PreviewCache())
+    auth = {"Authorization": "Bearer tok"}
+    with TestClient(api_server.create_app(env.cfg)) as client:
+        path = "/v1/portal/link-preview"
+        assert (
+            client.get(path, params={"url": "https://a.example", "origin": PORTAL}).status_code
+            == 401
+        )
+        ok = client.get(path, params={"url": "https://a.example", "origin": PORTAL}, headers=auth)
+        assert ok.status_code == 200 and ok.json()["framable"] is True
+        client.get(path, params={"url": "https://a.example", "origin": PORTAL}, headers=auth)
+        assert seen == [("https://a.example", PORTAL)]  # second answer from the cache
+        bad = client.get(path, params={"url": "https://a.example", "origin": "evil"}, headers=auth)
+        assert bad.status_code == 422
+        lan = client.get(path, params={"url": "http://lan/", "origin": PORTAL}, headers=auth)
+        assert lan.status_code == 422 and "private" in lan.json()["detail"]
+        down = client.get(
+            path, params={"url": "https://down.example", "origin": PORTAL}, headers=auth
+        )
+        assert down.status_code == 200
+        assert down.json()["framable"] is False and "ConnectTimeout" in down.json()["error"]
+        env.cfg.portal.link_preview.enabled = False
+        off = client.get(path, params={"url": "https://a.example", "origin": PORTAL}, headers=auth)
+        assert off.status_code == 404
+
+
+def _read_cfg(**browse: Any) -> Any:
+    from types import SimpleNamespace
+
+    from pawn_agent.utils.config import BrowseConfig, PortalConfig
+
+    return SimpleNamespace(
+        db_dsn="sqlite://",
+        portal=PortalConfig(),
+        browse=BrowseConfig(**browse),
+        devices=SimpleNamespace(presence_fresh_s=600),
+    )
+
+
+def test_read_page_uses_the_server_browser_and_closes_the_tab(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(lp, "READ_CACHE", lp.PreviewCache())
+    monkeypatch.setattr(lp, "_resolve", PUBLIC)
+    calls: list[tuple[str, dict, str]] = []
+
+    def run(_dsn: str, tool: str, args: dict, *, device: str, **_kw: Any) -> dict:
+        calls.append((tool, args, device))
+        if args["op"] == "open":
+            return {
+                "status": "ok",
+                "result": {
+                    "op": "open",
+                    "tab": "42",
+                    "url": "https://news.example/",
+                    "title": "News",
+                    "text": "1. Story",
+                    "links": [["Story", "https://a.example/1"], ["bad", "javascript:x"]],
+                },
+            }
+        return {"status": "ok", "result": {"op": "close"}}
+
+    cfg = _read_cfg()
+    out = lp.read_page("https://news.example/", cfg=cfg, run=run)
+    assert out["title"] == "News" and out["text"] == "1. Story"
+    assert out["links"] == [["Story", "https://a.example/1"]]
+    assert [(t, a["op"], d) for t, a, d in calls] == [
+        ("browse_read", "open", "server"),
+        ("browse_read", "close", "server"),
+    ]
+    assert calls[0][1]["max_chars"] >= 20_000 and calls[1][1]["tab"] == "42"
+    lp.read_page("https://news.example/", cfg=cfg, run=run)
+    assert len(calls) == 2  # cached
+
+
+def test_read_page_refuses_private_and_reports_browser_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(lp, "READ_CACHE", lp.PreviewCache())
+    monkeypatch.setattr(lp, "_resolve", lambda h: ["10.0.0.1"] if h == "lan" else ["93.184.216.34"])
+
+    def failing(*_a: Any, **_kw: Any) -> dict:
+        return {"status": "error", "result": {"op": "open", "message": "bot check"}}
+
+    with pytest.raises(lp.PreviewError, match="private"):
+        lp.read_page("http://lan/", cfg=_read_cfg(), run=failing)
+    with pytest.raises(lp.PreviewError, match="bot check"):
+        lp.read_page("https://x.example/", cfg=_read_cfg(), run=failing)
+
+
+def test_read_endpoint(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    from pawn_agent.utils.config import BrowseConfig
+
+    monkeypatch.setattr(lp, "read_page", lambda url, cfg: {"url": url, "text": "hi", "links": []})
+    auth = {"Authorization": "Bearer tok"}
+    env.cfg.browse = BrowseConfig()
+    with TestClient(api_server.create_app(env.cfg)) as client:
+        path = "/v1/portal/link-preview/read"
+        off = client.post(path, json={"url": "https://a.example"}, headers=auth)
+        assert off.status_code == 409  # browse.server.enabled is false by default
+        env.cfg.browse.server.enabled = True
+        ok = client.post(path, json={"url": "https://a.example"}, headers=auth)
+        assert ok.status_code == 200 and ok.json()["text"] == "hi"

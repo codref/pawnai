@@ -82,6 +82,8 @@ import {
   type ModelCatalog,
   type PortalApi,
   type ReindexResult,
+  type LinkPreview,
+  type LinkRead,
   type SearchResults,
   type TagNode,
   type TagTrees,
@@ -1054,6 +1056,42 @@ export class MockApi implements PortalApi {
     for (const a of this.annotations) a.tags = rewrite(a.tags);
     for (const [k, t] of this.fileTags) this.fileTags.set(k, rewrite(t));
     return changed;
+  }
+
+  async linkPreview(url: string): Promise<LinkPreview> {
+    await sleep(150);
+    const host = new URL(url).hostname;
+    // Wikipedia frames in the mock; everything else shows the card.
+    const framable = host.endsWith("wikipedia.org");
+    return {
+      url,
+      framable,
+      reason: framable ? "" : "the site does not allow being shown inside other sites (CSP frame-ancestors)",
+      status: 200,
+      content_type: "text/html",
+      title: `A page on ${host}`,
+      description: "Mock preview: title and description come from the page's metadata.",
+      site_name: host,
+      image: "",
+      icon: "",
+    };
+  }
+
+  async linkRead(url: string): Promise<LinkRead> {
+    await sleep(400);
+    const host = new URL(url).hostname;
+    return {
+      url,
+      title: `A page on ${host}`,
+      status: 200,
+      text: `Mock reader view of ${url}.\n\nPawn's server browser would read the page text here.`,
+      truncated: false,
+      links: [
+        ["Wikipedia: Web browser", "https://en.wikipedia.org/wiki/Web_browser"],
+        [`Home of ${host}`, `https://${host}/`],
+      ],
+      challenge: false,
+    };
   }
 
   async search(q: string): Promise<SearchResults> {

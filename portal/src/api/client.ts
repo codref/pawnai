@@ -73,6 +73,8 @@ import {
   type MessageCreate,
   type ModelCatalog,
   type PortalApi,
+  type LinkPreview,
+  type LinkRead,
   type SearchResults,
   type TagTrees,
   type VaultEvents,
@@ -336,6 +338,14 @@ export class HttpApi implements PortalApi {
 
   search(q: string, limit = 30): Promise<SearchResults> {
     return this.json<SearchResults>("GET", `/v1/portal/search${qs({ q, limit })}`);
+  }
+
+  linkPreview(url: string, origin: string): Promise<LinkPreview> {
+    return this.json<LinkPreview>("GET", `/v1/portal/link-preview${qs({ url, origin })}`);
+  }
+
+  linkRead(url: string): Promise<LinkRead> {
+    return this.json<LinkRead>("POST", "/v1/portal/link-preview/read", { url });
   }
 
   forkChat(chatId: string, messageId: string, title?: string): Promise<Fork> {
