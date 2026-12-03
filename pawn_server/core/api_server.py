@@ -3140,7 +3140,9 @@ async def pawn_voice(body: PawnVoiceRequest, cfg: Any = Depends(_get_cfg)) -> St
     """
     from pawn_agent.core.voice_profile import (  # noqa: PLC0415
         VOICE_NUDGE,
+        VOICE_TOOL_NUDGE,
         VoiceProfile,
+        bare_tool_call,
         parse_access,
         split_voice_reply,
         voice_answer_body,
@@ -3225,6 +3227,13 @@ async def pawn_voice(body: PawnVoiceRequest, cfg: Any = Depends(_get_cfg)) -> St
 
         async def _run_with(model: str, on_progress: Any) -> Any:
             result = await _turn(message, model, on_progress)
+            body_text = voice_answer_body(result.response or "")
+            if voice.access == "full" and bare_tool_call(body_text, voice.tools()):
+                # The agent wrote the command as prose: nothing ran. Ask once for a run block.
+                logger.info("pawn voice %r: bare tool command in answer, nudging once", conversation)
+                result = await _turn(
+                    VOICE_TOOL_NUDGE.get(lang[:2], VOICE_TOOL_NUDGE["en"]), model, on_progress
+                )
             if not voice_answer_body(result.response or ""):
                 # The agent stopped on tool results: ask once for the spoken answer.
                 logger.info("pawn voice %r: no answer after tools, nudging once", conversation)

@@ -74,6 +74,12 @@ class VoiceProfile:
                 "- Full access is unlocked: you may use tools. Summarise results in a few "
                 "spoken sentences; never read out raw listings (they belong on the screen)."
             )
+            lines.append(
+                "- To use a tool, reply with only a ```run block, exactly as described above. "
+                "The block is never spoken: the device runs it and gives you the result. The "
+                "no-markdown, no-code rule is only for your final spoken answer. Never write a "
+                "tool command as plain text: it would be read aloud and nothing would run."
+            )
         lines.append(
             "- The voice device obeys two control tags. End your reply with [[END]] when the "
             "user wants to stop talking, end the conversation or stop you listening. End it "
@@ -111,6 +117,14 @@ VOICE_NUDGE = {
     "eventuali dettagli dopo [[SCREEN]].",
     "en": "(Voice device reminder) Answer my last request now in one or two sentences to be spoken "
     "aloud, interpreting the tool results you already have. Put any details after [[SCREEN]].",
+}
+# Asked once when the answer is a tool command written as prose (nothing ran).
+VOICE_TOOL_NUDGE = {
+    "it": "(Promemoria del dispositivo vocale) Hai scritto un comando come testo normale, quindi "
+    "non è stato eseguito. Per usare lo strumento rispondi solo con un blocco ```run, poi "
+    "rispondi a voce con il risultato.",
+    "en": "(Voice device reminder) You wrote a tool command as plain text, so nothing ran. To use "
+    "the tool, reply with only a ```run block, then answer aloud with the result.",
 }
 _ON_SCREEN = {"it": "Ti ho messo i dettagli sullo schermo.", "en": "I've put the details on the screen."}
 _REST_ON_SCREEN = {"it": "Il resto è sullo schermo.", "en": "The rest is on the screen."}
@@ -226,3 +240,22 @@ def _speech_sentences(text: str) -> list[str]:
     lines = [ln if ln[-1] in ".!?…:;," else ln + "." for ln in lines]
     s = re.sub(r"\s+", " ", " ".join(lines)).strip()
     return [p for p in _SENT_RE.split(s) if p]
+
+
+def bare_tool_call(body: str, tool_names) -> bool:
+    """True when the answer is a tool command written as prose instead of a ```run block.
+
+    E.g. ``session_analyze --session-id amb-1`` or ``\`sessions_list\```: the agent meant to
+    call the tool but nothing ran, and the command must not be spoken.
+    """
+    names = {n for n in tool_names if n}
+    if not names:
+        return False
+    for line in _FENCE_RE.sub("", body or "").strip().splitlines():
+        line = line.strip().strip("`").strip()
+        if not line or line.startswith("```"):
+            continue
+        head, _, rest = line.partition(" ")
+        if head.rstrip(":") in names and (not rest or rest.lstrip().startswith("-") or len(rest.split()) == 1):
+            return True
+    return False

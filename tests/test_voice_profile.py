@@ -222,3 +222,23 @@ def test_voice_prompt_budget_follows_setting() -> None:
     extra = VoiceProfile(max_sentences=4).system_extra()
     assert "up to about 4 sentences" in extra and "dimmi di più" in extra
     assert VoiceProfile(max_sentences=4).fingerprint() != VoiceProfile().fingerprint()
+
+
+def test_full_access_prompt_explains_run_blocks_are_not_spoken() -> None:
+    extra = VoiceProfile(access="full").system_extra()
+    assert "```run" in extra
+    assert "Never write a tool command as plain text" in extra
+    assert "```run" not in VoiceProfile(access="chat").system_extra()
+
+
+def test_bare_tool_call_detects_commands_written_as_prose() -> None:
+    from pawn_agent.core.voice_profile import bare_tool_call
+
+    names = VoiceProfile(access="full").tools()
+    assert bare_tool_call("session_analyze --session-id amb-261203-1801-work.", names)
+    assert bare_tool_call("`sessions_list --limit 1`", names)
+    assert bare_tool_call("Let me check.\nsessions_list", names)
+    assert bare_tool_call("session_transcript amb-1", names)
+    assert not bare_tool_call("You had three sessions this week.", names)
+    assert not bare_tool_call("```run\nsessions_list\n```", names)
+    assert not bare_tool_call("session_analyze --session-id x", [])
