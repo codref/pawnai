@@ -7,8 +7,9 @@ memory, no tools: one request, one model call. See docs/EDGE_PROTOCOL.md.
 * ``POST /intent``  ``{system, text, schema, model?}`` → ``{content, model, ms}``
 * ``POST /phrase``  ``{messages, temperature?, top_p?, max_tokens?, stop?, model?}``
   → SSE ``delta {text}`` … ``done {model, ms}`` | ``error {message}``
-* ``POST /asr``     multipart ``file`` (WAV), ``language?``, ``prompt?``, ``model?``
-  → ``{text, ms, model}``
+* ``POST /asr``     multipart ``file`` (WAV), ``language?``, ``prompt?``, ``model?``,
+  ``languages?`` (comma list), ``prompts?`` (JSON per language)
+  → ``{text, ms, model, language, language_prob}``
 * ``POST /warm``    ``{parts: [llm, tts, asr], models?, asr_model?}`` → ``{ok, parts}`` (returns at once)
 
 Speech stays on ``POST /v1/audio/speech`` (Kokoro, ``response_format=pcm``).
@@ -361,19 +362,89 @@ class EdgeASR:
         self._models.clear()
 
     def transcribe(
-        self, cfg: Any, size: str, audio: Any, *, language: str = "", prompt: str = ""
-    ) -> str:
+        self,
+        cfg: Any,
+        size: str,
+        audio: Any,
+        *,
+        language: str = "",
+        prompt: str = "",
+        languages: tuple[str, ...] = (),
+        prompts: Optional[dict[str, str]] = None,
+    ) -> dict[str, Any]:
+        """``{text, language, language_prob}``.
+
+        ``language`` forces the decode language. Otherwise ``languages`` (two or
+        more) restricts Whisper's language ID to that set — a short Italian
+        command must not come out as Portuguese — and the winner is decoded with
+        ``prompts[winner]``. With neither, Whisper detects freely.
+        """
+        prompts = prompts or {}
         model = self.model(cfg, size)
         with self._lock(size):
-            segments, _info = model.transcribe(
+            prob = 1.0
+            if not language and len(languages) == 1:
+                language = languages[0]
+            elif not language and languages:
+                language, prob = _pick_language(model, audio, languages)
+            segments, info = model.transcribe(
                 audio,
                 language=language or None,
-                initial_prompt=prompt or None,
+                initial_prompt=(prompt or prompts.get(language, "")) or None,
                 beam_size=1,
                 vad_filter=True,
                 condition_on_previous_text=False,
             )
-            return " ".join(seg.text.strip() for seg in segments).strip()
+            text = " ".join(seg.text.strip() for seg in segments).strip()
+        if not language:  # free detection: report what Whisper chose
+            language = getattr(info, "language", None) or ""
+            prob = float(getattr(info, "language_probability", 0.0) or 0.0)
+        return {"text": text, "language": language or None, "language_prob": round(prob, 3)}
+
+
+def _pick_language(model: Any, audio: Any, languages: tuple[str, ...]) -> tuple[str, float]:
+    """Most likely of ``languages`` (probabilities renormalised over the set).
+
+    On a detection failure (e.g. no speech for the VAD) the first one wins with
+    probability 0, so the client keeps its own idea of the language.
+    """
+    try:
+        from faster_whisper.vad import VadOptions  # noqa: PLC0415
+
+        # detect_language, unlike transcribe, wants VadOptions (not a dict).
+        _top, _p, all_probs = model.detect_language(
+            audio,
+            vad_filter=True,
+            vad_parameters=VadOptions(min_silence_duration_ms=300, speech_pad_ms=200),
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("edge ASR: language detection failed: %s", exc)
+        return languages[0], 0.0
+    probs = {str(code): float(p) for code, p in (all_probs or ())}
+    sub = {code: probs.get(code, 0.0) for code in languages}
+    total = sum(sub.values())
+    if total <= 0:
+        return languages[0], 0.0
+    best = max(sub, key=sub.__getitem__)
+    return best, sub[best] / total
+
+
+def parse_languages(raw: str) -> tuple[str, ...]:
+    """``"it, EN,fr_FR"`` → ``("it", "en", "fr")`` (order kept, duplicates dropped)."""
+    codes = (c.strip().lower().replace("-", "_").split("_")[0] for c in (raw or "").split(","))
+    return tuple(dict.fromkeys(c for c in codes if c))
+
+
+def parse_prompts(raw: str) -> dict[str, str]:
+    if not (raw or "").strip():
+        return {}
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=422, detail=f"prompts must be a JSON object: {exc}") from exc
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=422, detail="prompts must be a JSON object")
+    return {str(k).strip().lower(): str(v or "") for k, v in data.items()}
 
 
 _asr = EdgeASR()
@@ -457,20 +528,31 @@ def build_router(
         language: str = Form(default=""),
         prompt: str = Form(default=""),
         model: str = Form(default=""),
+        languages: str = Form(default=""),
+        prompts: str = Form(default=""),
         cfg: Any = Depends(get_cfg),
     ) -> dict:
         size = resolve_asr_size(cfg, model)
+        allowed = parse_languages(languages)
+        per_language = parse_prompts(prompts)
         audio = decode_wav(await file.read())
         started = time.perf_counter()
         try:
-            text = await asyncio.to_thread(
-                _asr.transcribe, cfg, size, audio, language=language.strip(), prompt=prompt
+            out = await asyncio.to_thread(
+                _asr.transcribe,
+                cfg,
+                size,
+                audio,
+                language=language.strip().lower(),
+                prompt=prompt,
+                languages=allowed,
+                prompts=per_language,
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("edge ASR failed: %s", exc)
             raise HTTPException(status_code=502, detail=f"ASR failed: {exc}") from exc
         return {
-            "text": text,
+            **out,
             "ms": round((time.perf_counter() - started) * 1000.0, 1),
             "model": f"faster-whisper/{size}",
         }

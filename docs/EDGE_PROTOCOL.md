@@ -102,8 +102,20 @@ anything else is downmixed and resampled), plus optional `language`, `prompt`
 `edge.asr_model`).
 
 ```json
-{"text": "accendi la luce in cucina", "ms": 640.2, "model": "faster-whisper/small"}
+{"text": "accendi la luce in cucina", "ms": 640.2, "model": "faster-whisper/small",
+ "language": "it", "language_prob": 1.0}
 ```
+
+**Several languages.** Instead of `language`, the assistant may send
+`languages` (comma list, e.g. `it,en,fr`) and `prompts` (a JSON object, one
+initial prompt per language). Whisper's language ID is then restricted to that
+set — free detection often calls a short Italian command Portuguese or
+Galician — and the winner is decoded with its own prompt. `language_prob` is
+the winner's probability renormalised over the set; the assistant decides
+whether that is enough to switch its reply language. A single entry in
+`languages` (or an explicit `language`) skips detection and reports 1.0. With
+neither, Whisper detects freely and reports its own guess. `language` is
+`null` only when nothing could be detected. Bad `prompts` JSON is a **422**.
 
 This is a small faster-whisper model, separate from the server-wide
 transcription engine (Parakeet or large-v3) used for recordings. Commands need

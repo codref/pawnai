@@ -303,9 +303,19 @@ def _wav(seconds: float = 0.5, rate: int = 16000, channels: int = 1) -> bytes:
 
 
 class FakeWhisper:
+    # Whisper's language ID: Portuguese wins overall, English among it/en/fr.
+    probs = {"pt": 0.5, "en": 0.3, "it": 0.15, "fr": 0.05}
+
     def __init__(self, size: str) -> None:
         self.size = size
         self.calls: list[dict] = []
+        self.detect_calls = 0
+
+    def detect_language(self, audio: Any, **kwargs: Any) -> tuple[str, float, list]:
+        self.detect_calls += 1
+        assert not isinstance(kwargs.get("vad_parameters"), dict)  # faster-whisper wants VadOptions
+        ranked = sorted(self.probs.items(), key=lambda kv: -kv[1])
+        return ranked[0][0], ranked[0][1], ranked
 
     def transcribe(self, audio: Any, **kwargs: Any) -> tuple[list, None]:
         self.calls.append({"samples": len(audio), **kwargs})
@@ -342,6 +352,50 @@ def test_asr_golden(whisper: dict[str, FakeWhisper]) -> None:
     assert call["language"] == "it"
     assert call["initial_prompt"] == "luce, cucina, timer"
     assert call["samples"] == 8000
+
+
+def test_asr_multilingual_golden(whisper: dict[str, FakeWhisper]) -> None:
+    golden = json.loads((CONTRACTS / "asr.json").read_text(encoding="utf-8"))["multilingual"]
+    form = dict(golden["form"], prompts=json.dumps(golden["form"]["prompts"]))
+    resp = _client().post(
+        "/v1/pawn/edge/asr", data=form, files={"file": ("utt.wav", _wav(), "audio/wav")}, headers=AUTH
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert set(golden["response"]) <= set(body)
+    assert body["language"] == "en"
+    assert body["language_prob"] == pytest.approx(0.3 / 0.5, abs=1e-3)  # renormalised over it/en/fr
+    call = whisper["small"].calls[0]
+    assert call["language"] == "en"
+    assert call["initial_prompt"] == golden["form"]["prompts"]["en"]
+
+
+def test_asr_forced_or_single_language_skips_detection(whisper: dict[str, FakeWhisper]) -> None:
+    client = _client()
+    for data in ({"language": "it", "languages": "it,en"}, {"languages": "fr"}):
+        resp = client.post(
+            "/v1/pawn/edge/asr", data=data, files={"file": ("utt.wav", _wav(), "audio/wav")}, headers=AUTH
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["language_prob"] == 1.0
+    fake = whisper["small"]
+    assert fake.detect_calls == 0
+    assert [c["language"] for c in fake.calls] == ["it", "fr"]
+
+
+def test_asr_rejects_bad_prompts(whisper: dict[str, FakeWhisper]) -> None:
+    resp = _client().post(
+        "/v1/pawn/edge/asr",
+        data={"languages": "it,en", "prompts": "[1, 2]"},
+        files={"file": ("utt.wav", _wav(), "audio/wav")},
+        headers=AUTH,
+    )
+    assert resp.status_code == 422
+
+
+def test_parse_languages() -> None:
+    assert edge_api.parse_languages(" it, EN,fr_FR,it ,") == ("it", "en", "fr")
+    assert edge_api.parse_languages("") == ()
 
 
 def test_asr_default_size_and_resample(whisper: dict[str, FakeWhisper]) -> None:
