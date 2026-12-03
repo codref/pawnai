@@ -1,14 +1,20 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { Notify } from "quasar";
-import { renderMarkdown } from "@/lib/markdown";
+import { renderMarkdown, splitBlocks } from "@/lib/markdown";
 import { useFilesStore } from "@/stores/files";
 import { openFile } from "@/router";
+import BlockView from "./blocks/BlockView.vue";
 
-const props = defineProps<{ source: string; fromKey?: string }>();
+const props = defineProps<{ source: string; fromKey?: string; chatId?: string }>();
 const files = useFilesStore();
 const root = ref<HTMLElement | null>(null);
-const html = computed(() => renderMarkdown(props.source));
+/** Markdown with `pawn-block` fences cut out as live blocks. */
+const segments = computed(() =>
+  splitBlocks(props.source).map((s) => (s.kind === "md" ? { ...s, html: renderMarkdown(s.text) } : s)),
+);
+const single = computed(() => (segments.value.length === 1 && segments.value[0].kind === "md" ? segments.value[0].html : null));
+const html = computed(() => segments.value.map((s) => (s.kind === "md" ? s.html : "")).join(""));
 
 async function onClick(ev: MouseEvent): Promise<void> {
   const a = (ev.target as HTMLElement).closest("a.wikilink") as HTMLAnchorElement | null;
@@ -42,5 +48,12 @@ watch(html, markMissing);
 <template>
   <!-- The rendered body is what annotation anchors are measured on. -->
   <!-- eslint-disable-next-line vue/no-v-html -->
-  <div ref="root" class="markdown" data-pawn-anchor-root @click="onClick" v-html="html" />
+  <div v-if="single !== null" ref="root" class="markdown" data-pawn-anchor-root @click="onClick" v-html="single" />
+  <div v-else ref="root" class="markdown" data-pawn-anchor-root @click="onClick">
+    <template v-for="(s, i) in segments" :key="i">
+      <!-- eslint-disable-next-line vue/no-v-html -->
+      <div v-if="s.kind === 'md'" v-html="s.html" />
+      <BlockView v-else :spec="s.spec" :chat-id="chatId" />
+    </template>
+  </div>
 </template>

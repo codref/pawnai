@@ -105,6 +105,7 @@ import logging
 import threading
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator, List, Optional, Union
 
@@ -978,6 +979,11 @@ app.include_router(_build_brainmap_router(_get_cfg, _require_token))
 from pawn_server.core.boards_api import build_router as _build_boards_router  # noqa: E402
 
 app.include_router(_build_boards_router(_get_cfg, _require_token))
+
+# Pulses tab (/v1/portal/pulses) — docs/PORTAL.md "Pulses".
+from pawn_server.core.pulses_api import build_router as _build_pulses_router  # noqa: E402
+
+app.include_router(_build_pulses_router(_get_cfg, _require_token))
 
 # Quick drops timeline (/v1/portal/drops) — docs/PORTAL.md "Drops".
 from pawn_server.core.drops_api import build_router as _build_drops_router  # noqa: E402
@@ -2868,14 +2874,21 @@ def pawn_chat_stream(
         run_id: Optional[str] = None,
         written: Optional[list[str]] = None,
         proposals: Optional[list[dict]] = None,
+        pulse_events: Optional[list[dict]] = None,
     ) -> AsyncIterator[str]:
         yield _sse_event("answer", {"content": content})
         if proposals:
             yield _sse_event("board", {"board": board, "proposals": proposals, "run_id": run_id})
+        if pulse_events:
+            yield _sse_event("pulses", {"events": pulse_events, "run_id": run_id})
         if hooks is not None:
             if written:
                 yield _sse_event("files", {"paths": written, "run_id": run_id})
-            extra_ctx = {"board_proposals": [p["id"] for p in proposals]} if proposals else None
+            extra_ctx: Optional[dict] = (
+                {"board_proposals": [p["id"] for p in proposals]} if proposals else None
+            )
+            if pulse_events:
+                extra_ctx = {**(extra_ctx or {}), "pulse_events": pulse_events}
             pairs = await hooks.on_answer(
                 content, run_id=run_id, written_files=written or [], extra_context=extra_ctx
             )
@@ -3034,6 +3047,7 @@ def pawn_chat_stream(
         from pawn_server.core.vault_events import vault_events  # noqa: PLC0415
 
         seq_before = vault_events.seq
+        turn_started = datetime.now(timezone.utc).replace(tzinfo=None)
         run_id: Optional[str] = None
         async for event, data in stream_turn(_run, keepalive_seconds=keepalive):
             if event == "keepalive":
@@ -3060,13 +3074,35 @@ def pawn_chat_stream(
                         )
                     except Exception as exc:
                         logger.warning("board proposals not collected: %s", exc)
+                pulse_events = await asyncio.to_thread(
+                    _turn_pulse_events, cfg.db_dsn, conversation, turn_started
+                )
                 async for chunk in _answer(
-                    strip_tool_trail(data.response or ""), run_id, written, proposals
+                    strip_tool_trail(data.response or ""),
+                    run_id,
+                    written,
+                    proposals,
+                    pulse_events,
                 ):
                     yield chunk
         yield _sse_event("done", {"conversation": conversation, "run_id": run_id})
 
     return _gen()
+
+
+def _turn_pulse_events(dsn: str, conversation: str, since: datetime) -> list[dict]:
+    """Pulse changes the agent made during this turn (shown as cards under the answer)."""
+    try:
+        from pawn_server.core.pulses import list_events  # noqa: PLC0415
+
+        events = list_events(dsn, conversation=conversation, since=since, actor="agent")
+    except Exception as exc:  # noqa: BLE001 — no pulse tables yet
+        logger.debug("pulse events not collected: %s", exc)
+        return []
+    return [
+        {"id": e["id"], "pulse_id": e["pulse_id"], "kind": e["kind"], "text": e["text"]}
+        for e in reversed(events)
+    ]
 
 
 def _voice_models(cfg: Any, requested: Optional[str]) -> list[str]:
@@ -3230,7 +3266,9 @@ async def pawn_voice(body: PawnVoiceRequest, cfg: Any = Depends(_get_cfg)) -> St
             body_text = voice_answer_body(result.response or "")
             if voice.access == "full" and bare_tool_call(body_text, voice.tools()):
                 # The agent wrote the command as prose: nothing ran. Ask once for a run block.
-                logger.info("pawn voice %r: bare tool command in answer, nudging once", conversation)
+                logger.info(
+                    "pawn voice %r: bare tool command in answer, nudging once", conversation
+                )
                 result = await _turn(
                     VOICE_TOOL_NUDGE.get(lang[:2], VOICE_TOOL_NUDGE["en"]), model, on_progress
                 )

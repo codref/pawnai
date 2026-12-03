@@ -62,8 +62,10 @@ pawn-server browser open https://example.com   # smoke test through the worker
 | `browser_close --tab ID` | Closes the tab |
 | `recipe_propose` | Saves a recipe note and dry-runs it (see below) |
 | `recipe_run --recipe SLUG` | Runs a saved recipe now and prints its JSON |
-| `pulse_propose --recipe SLUG …` | Proposes a pulse; it waits for your approval |
-| `pulses_list` | Pulses with status, schedule, last run, last alert, errors |
+| `pulse_propose --recipe SLUG …` | Proposes a pulse; it waits for your approval. The pulse belongs to the chat it was proposed in |
+| `pulses_list` | Pulses with status, schedule, last run, last alert, errors; this chat's first (`--all` for every one) |
+| `pulse_show --pulse ID` | One pulse: recipe, recent runs and events, a sample of what it last saw |
+| `pulse_update --pulse ID …` | `--pause`, `--resume`, `--run-now`, `--every`/`--cron`, `--when … --expr/--criteria`, `--interrupt`/`--no-interrupt`, `--name`, `--device`; `--delete --confirm ID`. Never approves |
 
 All of them take `--device`: `server` (Pawn's headless browser), `my-browser`
 (your desktop browser through `pawnai-assistant`, only while it is online),
@@ -214,8 +216,83 @@ pawn-server pulses delete <id>
 ```
 
 Pulses fire from `pawn-server serve` next to the scheduler
-(`agent_scheduler.enabled` and `browse.pulses.enabled`). Needs migration 0038
-(`alembic upgrade head`).
+(`agent_scheduler.enabled` and `browse.pulses.enabled`). Needs migrations 0038
+and 0039 (`alembic upgrade head`).
+
+### Pulses in chat
+
+A pulse belongs to the conversation that proposed it
+(`browse_pulses.origin_conversation`; the pulse tools get it as a fixed
+`--conversation` argument because agents are built per conversation). You
+manage it by talking there:
+
+- **Changes are applied at once.** "Only under 400", "check every 2h", "pause
+  it", "run it now", "stop pinging me": the agent calls `pulse_update`. None of
+  these widen what the browser may do (that is the recipe hash, which only
+  you approve), so they need no approval. Each change shows as a card under
+  the answer with **Undo**. Deleting needs your yes in chat first.
+- **The pulse talks back in the chat.** Alerts, repairs, pauses and an
+  unreachable browser are posted as pulse cards (portal chats); an alert card
+  lists the matched entries as clickable cards with **Discuss** (quotes them in
+  the message box). Routine and requested runs post nothing: the chat's
+  **pulse dock** (a strip under the header, one chip per pulse with its unread
+  count) shows them, and opens the feed over the thread. Consecutive cards of
+  one pulse fold into the latest. Alerts are still Inbox items: **Keep / Drop / Mute** on
+  the card triage that same item, so the `llm` labels are recorded either way.
+  Proposals and changed recipes get **Approve / Reject** on the card.
+- **The agent hears about it.** Every turn in that conversation starts with a
+  "Pulses from this chat" block (any source: portal, Matrix, queue): the
+  pulses and their state, then what happened since its last turn (alerts,
+  repairs, your approvals and undos), each told once.
+- Everything lands in an event log (`browse_pulse_events`: kind, actor
+  agent/user/system, text, before/after for changes, the last 200 per pulse),
+  which is the history in the portal's **Pulses** tab
+  ([PORTAL.md](PORTAL.md#pulses)).
+
+### Feeds
+
+Every good run is also folded into the pulse's **feed**
+(`pawn_server/core/pulse_feed.py`, migration 0040): `browse_pulse_entries`
+keeps each entry's latest data, first/last seen, changed, gone and alerted
+times, read/saved state and a short history of its numbers (an HN score, a
+price); `browse_pulse_runs` keeps per-run counts and numeric aggregates for
+charts. The diff that decides alerts is unchanged (`state.last`).
+
+`browse_pulses.display` says how a feed renders: title and link fields, typed
+columns (`text|number|link|date|image|tag`, `hidden`, `chart: spark`), default
+sort, `table` or `cards`, and run charts (`count`, `new`, `field.max`…). It is
+inferred from the first run and changed by the user (**Save view** in the
+feed) or the agent (`pulse_update --display JSON`) without re-approval, as an
+undoable `edited` event.
+
+The agent reads feeds with `pulse_feed --pulse ID [--status unread|alerted|new|saved|gone] [--since 24h] [--q]`
+and marks entries with `pulse_mark`; `pulse_show` and the "Pulses from this
+chat" brief include entry lines (`title — url (score …)`), so Pawn can talk
+about the content. In an answer, a fenced `pawn-block` renders a live block:
+
+~~~
+```pawn-block
+{"type": "pulse", "pulse": "ID", "status": "unread"}
+```
+~~~
+
+(also `table` with `rows`, `chart` with `points`, `stat` with `items`).
+
+**Subscriptions** (`browse_pulse_subscriptions`, `pawn_server/core/pulse_subs.py`)
+send a pulse's news to other chats or boards: on every alert or as a digest
+(`cron`, default 08:00), optionally with **react**: in a chat Pawn runs one
+turn about the entries (reads links, says what matters); on a board it runs a
+board-chat turn (`BoardProfile`) that may only propose. Reactions are
+rate-limited by `browse.pulses.react_min_interval_s` (1800). The agent sets
+them up with `pulse_subscribe`; the Pulses tab has a **Subscribers** section,
+and the dock a **Pawn reacts here** toggle. A board that subscribes shows the
+pulse's alerted / saved / unread entries as **wire cards** (`wire:{entry id}`);
+strings from a wire card are kept on the board (`spec.wires`, the card gets
+pinned) rather than written as emergence links.
+
+A pulse made from the CLI or Matrix has no portal chat; **Start a chat** in the
+Pulses tab (or **Open chat** on its Inbox item) opens one grounded in the
+pulse and its recipe note, and links it when the pulse had no conversation.
 
 ## Your desktop browser
 

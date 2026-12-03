@@ -218,6 +218,10 @@ def format_progress_status(
     if kind == "tool":
         name = str(attrs.get("gen_ai.tool.name") or "").strip() or "?"
         return f"Ran `{name}`…"
+    if kind == "step_limit":
+        from pawn_server.core.progress import describe_progress  # noqa: PLC0415
+
+        return describe_progress(kind, attrs)
     if kind == "llm" and tools_ran:
         return "Thinking…"
     return None

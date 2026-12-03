@@ -75,7 +75,9 @@ def format_session_stats(snap: dict[str, Any]) -> str:
     pending = snap.get("pending_extracts", 0)
     if pending:
         lines.append(f"- **pending extracts**: {pending}")
-    lines.append(f"- **max_steps**: {snap.get('max_steps', '?')}")
+    soft = snap.get("soft_max_steps")
+    steps_s = f"{snap.get('max_steps', '?')}" + (f" (wrap-up nudge at {soft})" if soft else "")
+    lines.append(f"- **max_steps**: {steps_s}")
 
     last = snap.get("last_metrics") or {}
     if last:
@@ -179,6 +181,8 @@ class SallmChatSession:
             "pending_extracts": pending,
             "max_steps": getattr(agent, "max_steps", None)
             or getattr(self._cfg.sallm, "max_steps", "?"),
+            "soft_max_steps": getattr(agent, "soft_max_steps", None)
+            or getattr(self._cfg.sallm, "soft_max_steps", None),
             "last_metrics": dict(self.last_metrics) if self.last_metrics else {},
         }
 
@@ -280,6 +284,8 @@ class SallmChatSession:
             self.last_metrics = dict(metrics)
 
         answer = str(result.get("answer") or "")
+        if result.get("stopped") == "max_steps" and self._voice is None:
+            answer = (answer.rstrip() + "\n\n" + step_limit_notice(self._agent)).strip()
         tool_lines: list[str] = []
         for step in result.get("steps") or []:
             if not isinstance(step, dict) or step.get("kind") != "action":
@@ -299,6 +305,15 @@ class SallmChatSession:
         self.last_metrics = {}
         self.last_vault_paths = []
         await asyncio.to_thread(self._agent.clear)
+
+
+def step_limit_notice(agent: Any) -> str:
+    """Line appended to an answer cut off by the hard step limit."""
+    limit = getattr(agent, "max_steps", "?")
+    return (
+        f"_Stopped at the step limit ({limit} tool steps). Say “continue” to "
+        "pick up from here, or raise `agent.sallm.max_steps` in Settings._"
+    )
 
 
 def strip_tool_trail(raw: str) -> str:

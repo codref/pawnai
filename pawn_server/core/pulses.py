@@ -37,7 +37,7 @@ from typing import Any, Callable, Optional
 
 from sqlalchemy import select
 
-from pawn_agent.utils.db import BrowsePulse, _get_session
+from pawn_agent.utils.db import BrowsePulse, BrowsePulseEvent, _get_session
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +85,10 @@ def pulse_view(row: BrowsePulse) -> dict[str, Any]:
         "next_run_at": row.next_run_at.isoformat() if row.next_run_at else None,
         "last_run_at": row.last_run_at.isoformat() if row.last_run_at else None,
         "last_alert_at": row.last_alert_at.isoformat() if row.last_alert_at else None,
+        "origin_conversation": row.origin_conversation,
+        "display": dict(row.display) if row.display else None,
+        "run_requested": bool(state.get("run_requested")),
+        "created_at": row.created_at.isoformat() if row.created_at else None,
     }
 
 
@@ -116,6 +120,30 @@ def next_run(row: BrowsePulse, after: Optional[datetime] = None) -> datetime:
     return when.astimezone(timezone.utc).replace(tzinfo=None)
 
 
+def check_condition(condition_kind: str, condition: Optional[str]) -> None:
+    if condition_kind not in CONDITION_KINDS:
+        raise PulseError(f"condition must be one of {', '.join(CONDITION_KINDS)}")
+    if condition_kind == "code":
+        compile_condition(condition or "")
+    if condition_kind == "llm" and not (condition or "").strip():
+        raise PulseError("an llm condition needs criteria text")
+
+
+def check_schedule(every: Optional[str], cron: Optional[str], min_interval_s: int) -> Optional[int]:
+    """Validate one of *every* / *cron*; returns the interval in seconds (or None)."""
+    if bool(every) == bool(cron):
+        raise PulseError("give exactly one of every (30m, 1h, 1d) or cron")
+    interval = parse_every(every) if every else None
+    if interval is not None and interval < min_interval_s:
+        raise PulseError(f"pulses run at most every {_human_seconds(min_interval_s)}")
+    if cron:
+        from croniter import croniter  # type: ignore[import-untyped]  # noqa: PLC0415
+
+        if not croniter.is_valid(cron):
+            raise PulseError(f"invalid cron expression {cron!r}")
+    return interval
+
+
 def create_pulse(
     dsn: str,
     *,
@@ -130,30 +158,23 @@ def create_pulse(
     condition: Optional[str] = None,
     interrupt: bool = False,
     min_interval_s: int = 300,
+    origin_conversation: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Record a proposed pulse. Nothing runs until :func:`approve_pulse`."""
-    if condition_kind not in CONDITION_KINDS:
-        raise PulseError(f"condition must be one of {', '.join(CONDITION_KINDS)}")
-    if condition_kind == "code":
-        compile_condition(condition or "")
-    if condition_kind == "llm" and not (condition or "").strip():
-        raise PulseError("an llm condition needs criteria text")
-    if bool(every) == bool(cron):
-        raise PulseError("give exactly one of every (30m, 1h, 1d) or cron")
-    interval = parse_every(every) if every else None
-    if interval is not None and interval < min_interval_s:
-        raise PulseError(f"pulses run at most every {_human_seconds(min_interval_s)}")
-    if cron:
-        from croniter import croniter  # type: ignore[import-untyped]  # noqa: PLC0415
+    """Record a proposed pulse. Nothing runs until :func:`approve_pulse`.
 
-        if not croniter.is_valid(cron):
-            raise PulseError(f"invalid cron expression {cron!r}")
+    *origin_conversation* is the chat that proposed it: its events go there.
+    A chat that proposes the same recipe again while its earlier proposal is
+    still waiting (typically after editing the recipe) updates that proposal
+    in place instead of adding a second one; the view then has ``replaced``.
+    """
+    check_condition(condition_kind, condition)
+    interval = check_schedule(every, cron, min_interval_s)
     now = _now()
-    row = BrowsePulse(
-        id=uuid.uuid4().hex[:10],
+    origin = (origin_conversation or "").strip() or None
+    fields = dict(
         name=(name or recipe).strip()[:120],
-        recipe=recipe,
         sha256=sha256,
+        pending_sha256=None,
         device=device,
         schedule_kind="interval" if interval else "cron",
         interval_seconds=interval,
@@ -162,7 +183,31 @@ def create_pulse(
         condition_kind=condition_kind,
         condition=(condition or "").strip() or None,
         interrupt=bool(interrupt),
+    )
+    if origin:
+        with _get_session(dsn) as db:
+            open_row = db.scalars(
+                select(BrowsePulse)
+                .where(
+                    BrowsePulse.origin_conversation == origin,
+                    BrowsePulse.recipe == recipe,
+                    BrowsePulse.status == "proposed",
+                )
+                .order_by(BrowsePulse.created_at.desc())
+                .limit(1)
+            ).first()
+            if open_row is not None:
+                for key, value in fields.items():
+                    setattr(open_row, key, value)
+                open_row.updated_at = now
+                db.flush()
+                return {**pulse_view(open_row), "replaced": True}
+    row = BrowsePulse(
+        id=uuid.uuid4().hex[:10],
+        recipe=recipe,
+        **fields,
         status="proposed",
+        origin_conversation=origin,
         state={},
         failures=0,
         repairs=0,
@@ -200,12 +245,16 @@ def list_pulses(dsn: str, *, include_rejected: bool = False) -> list[dict[str, A
         return [pulse_view(r) for r in db.scalars(query).all()]
 
 
-def approve_pulse(dsn: str, pulse_id: str) -> dict[str, Any]:
-    """Start the pulse, approving its recipe hash (or the pending one)."""
+def approve_pulse(dsn: str, pulse_id: str, *, actor: str = "user") -> dict[str, Any]:
+    """Start the pulse, approving its recipe hash (or the pending one).
+
+    Only people approve: the agent's tools never call this.
+    """
     with _get_session(dsn) as db:
         row = _get(db, pulse_id)
         if row.status == "rejected":
             raise PulseError(f"pulse {row.id} was rejected")
+        changed = bool(row.pending_sha256)
         if row.pending_sha256:
             row.sha256 = row.pending_sha256
             row.pending_sha256 = None
@@ -215,10 +264,30 @@ def approve_pulse(dsn: str, pulse_id: str) -> dict[str, Any]:
         row.approved_at = _now()
         row.next_run_at = _now()
         row.updated_at = _now()
-        return pulse_view(row)
+        view = pulse_view(row)
+    record_event(
+        dsn,
+        view,
+        "approved",
+        f"approved the {'changed recipe' if changed else 'pulse'}; it runs now, then "
+        + view["schedule"],
+        actor=actor,
+    )
+    return view
 
 
-def set_status(dsn: str, pulse_id: str, status: str, reason: Optional[str] = None) -> dict:
+_STATUS_EVENTS = {"active": "resumed", "paused": "paused", "rejected": "rejected"}
+
+
+def set_status(
+    dsn: str,
+    pulse_id: str,
+    status: str,
+    reason: Optional[str] = None,
+    *,
+    actor: str = "user",
+) -> dict:
+    """Pause, resume or reject. ``actor="system"`` records no event (callers do)."""
     with _get_session(dsn) as db:
         row = _get(db, pulse_id)
         if status == "active" and row.approved_at is None:
@@ -231,12 +300,551 @@ def set_status(dsn: str, pulse_id: str, status: str, reason: Optional[str] = Non
             row.failures = 0
             row.next_run_at = _now()
         row.updated_at = _now()
+        view = pulse_view(row)
+    if actor != "system" and status in _STATUS_EVENTS:
+        record_event(
+            dsn,
+            view,
+            _STATUS_EVENTS[status],
+            {"active": "resumed it", "paused": "paused it", "rejected": "rejected it"}[status]
+            + (f": {reason}" if reason and status == "paused" else ""),
+            actor=actor,
+        )
+    return view
+
+
+def delete_pulse(dsn: str, pulse_id: str, *, actor: str = "user") -> None:
+    with _get_session(dsn) as db:
+        row = _get(db, pulse_id)
+        view = pulse_view(row)
+        db.delete(row)
+    from pawn_server.core import pulse_feed  # noqa: PLC0415
+
+    pulse_feed.forget(dsn, view["id"])
+    from pawn_server.core import pulse_subs  # noqa: PLC0415
+
+    pulse_subs.forget(dsn, view["id"])
+    record_event(dsn, view, "deleted", "deleted it (the recipe note stays)", actor=actor)
+
+
+def list_for_conversation(dsn: str, conversation: str) -> list[dict[str, Any]]:
+    """Live and proposed pulses that *conversation* started (rejected ones left out)."""
+    if not conversation:
+        return []
+    with _get_session(dsn) as db:
+        rows = db.scalars(
+            select(BrowsePulse)
+            .where(
+                BrowsePulse.origin_conversation == conversation,
+                BrowsePulse.status != "rejected",
+            )
+            .order_by(BrowsePulse.created_at)
+        ).all()
+        return [pulse_view(r) for r in rows]
+
+
+# ── Changes from chat or the Pulses tab ───────────────────────────────────
+
+#: Columns an edit may change, and Undo restores. Never the recipe hashes:
+#: those only change through approval.
+EDITABLE = (
+    "name",
+    "device",
+    "schedule_kind",
+    "interval_seconds",
+    "cron_expression",
+    "condition_kind",
+    "condition",
+    "interrupt",
+    "display",
+)
+
+
+def _snapshot(row: BrowsePulse) -> dict[str, Any]:
+    return {key: getattr(row, key) for key in EDITABLE}
+
+
+def _apply(row: BrowsePulse, values: dict[str, Any]) -> None:
+    schedule_before = (row.schedule_kind, row.interval_seconds, row.cron_expression)
+    condition_before = (row.condition_kind, row.condition)
+    for key, value in values.items():
+        setattr(row, key, value)
+    if (row.condition_kind, row.condition) != condition_before:
+        # A new condition starts fresh: entries alerted under the old one may alert again.
+        row.state = {**(row.state or {}), "alerted": []}
+    if (
+        row.schedule_kind,
+        row.interval_seconds,
+        row.cron_expression,
+    ) != schedule_before and row.status == "active":
+        row.next_run_at = next_run(row)
+    row.updated_at = _now()
+
+
+def describe_change(before: dict[str, Any], after: dict[str, Any]) -> str:
+    def schedule(v: dict[str, Any]) -> str:
+        if v["schedule_kind"] == "interval":
+            return f"every {_human_seconds(int(v['interval_seconds'] or 0))}"
+        return f"cron {v['cron_expression']}"
+
+    def cond(v: dict[str, Any]) -> str:
+        return v["condition_kind"] + (f" ({v['condition']})" if v.get("condition") else "")
+
+    parts = []
+    if schedule(before) != schedule(after):
+        parts.append(f"schedule {schedule(before)} → {schedule(after)}")
+    if cond(before) != cond(after):
+        parts.append(f"alert on {cond(before)} → {cond(after)}")
+    if bool(before["interrupt"]) != bool(after["interrupt"]):
+        parts.append("now interrupts you" if after["interrupt"] else "no longer interrupts you")
+    if before["name"] != after["name"]:
+        parts.append(f"renamed to {after['name']}")
+    if before["device"] != after["device"]:
+        parts.append(f"runs on {after['device'] or 'the default browser'}")
+    if (before.get("display") or {}) != (after.get("display") or {}):
+        parts.append(_describe_display(before.get("display"), after.get("display")))
+    return "; ".join(parts)
+
+
+def _describe_display(before: Optional[dict], after: Optional[dict]) -> str:
+    before, after = before or {}, after or {}
+    bits = []
+    if before.get("title") != after.get("title") or before.get("link") != after.get("link"):
+        bits.append(
+            f"title {after.get('title')}"
+            + (f" linking {after['link']}" if after.get("link") else "")
+        )
+
+    def cols(d: dict) -> list:
+        return [c.get("field") for c in d.get("columns") or [] if not c.get("hidden")]
+
+    if cols(before) != cols(after):
+        bits.append("columns " + ", ".join(cols(after)))
+    if before.get("sort") != after.get("sort") and after.get("sort"):
+        sort = after["sort"]
+        bits.append(f"sorted by {sort.get('field')}" + (" desc" if sort.get("desc") else ""))
+    if before.get("view") != after.get("view"):
+        bits.append(f"shown as {after.get('view')}")
+    if before.get("charts") != after.get("charts"):
+        bits.append(
+            "charts "
+            + (", ".join(f"{c['kind']} {c['y']}" for c in after.get("charts") or []) or "off")
+        )
+    return "display: " + ("; ".join(bits) or "changed")
+
+
+def update_pulse(
+    dsn: str,
+    pulse_id: str,
+    *,
+    every: Optional[str] = None,
+    cron: Optional[str] = None,
+    condition_kind: Optional[str] = None,
+    condition: Optional[str] = None,
+    interrupt: Optional[bool] = None,
+    name: Optional[str] = None,
+    device: Optional[str] = None,
+    display: Optional[Any] = None,
+    min_interval_s: int = 300,
+    actor: str = "agent",
+) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
+    """Change how a pulse runs or alerts. Returns ``(view, edited event or None)``.
+
+    None of these widen what the browser may do (that is the recipe hash, which
+    only changes through approval), so the agent applies them itself; each
+    change is an ``edited`` event the user can undo.
+    """
+    with _get_session(dsn) as db:
+        row = _get(db, pulse_id)
+        if row.status == "rejected":
+            raise PulseError(f"pulse {row.id} was rejected")
+        values: dict[str, Any] = {}
+        if every or cron:
+            interval = check_schedule(every, cron, min_interval_s)
+            values.update(
+                schedule_kind="interval" if interval else "cron",
+                interval_seconds=interval,
+                cron_expression=cron or None,
+            )
+        if condition_kind is not None or condition is not None:
+            kind = condition_kind or row.condition_kind
+            text = condition if condition is not None else row.condition
+            if kind in ("new", "changed"):
+                text = None
+            check_condition(kind, text)
+            values.update(condition_kind=kind, condition=(text or "").strip() or None)
+        if interrupt is not None:
+            values["interrupt"] = bool(interrupt)
+        if name is not None and name.strip():
+            values["name"] = name.strip()[:120]
+        if device is not None:
+            values["device"] = device.strip()
+        if display is not None:
+            from pawn_server.core import pulse_feed  # noqa: PLC0415
+
+            try:
+                values["display"] = pulse_feed.clean_display(display)
+            except pulse_feed.DisplayError as exc:
+                raise PulseError(str(exc)) from exc
+        before = _snapshot(row)
+        _apply(row, values)
+        after = _snapshot(row)
+        view = pulse_view(row)
+    if before == after:
+        return view, None
+    event = record_event(
+        dsn,
+        view,
+        "edited",
+        describe_change(before, after),
+        actor=actor,
+        data={"before": before, "after": after},
+    )
+    return view, event
+
+
+def undo_event(dsn: str, event_id: str, *, actor: str = "user") -> dict[str, Any]:
+    """Put back what an ``edited`` event changed. Returns the pulse view."""
+    with _get_session(dsn) as db:
+        event = db.get(BrowsePulseEvent, event_id)
+        if event is None:
+            raise PulseError(f"no pulse event {event_id!r}")
+        data = dict(event.data or {})
+        if event.kind != "edited" or "before" not in data:
+            raise PulseError("only changes can be undone")
+        if data.get("undone"):
+            raise PulseError("that change was already undone")
+        row = _get(db, event.pulse_id)
+        current = _snapshot(row)
+        _apply(row, {k: v for k, v in data["before"].items() if k in EDITABLE})
+        event.data = {**data, "undone": True}
+        view = pulse_view(row)
+        restored = _snapshot(row)
+    record_event(
+        dsn,
+        view,
+        "undone",
+        "undid: " + (describe_change(current, restored) or "nothing to change"),
+        actor=actor,
+        data={"event_id": event_id},
+    )
+    return view
+
+
+def request_run(dsn: str, pulse_id: str, *, actor: str = "user") -> dict[str, Any]:
+    """Run an active pulse at the next tick of the pulse loop (no waiting here)."""
+    with _get_session(dsn) as db:
+        row = _get(db, pulse_id)
+        if row.status != "active":
+            raise PulseError(f"pulse {row.id} is {row.status}; only active pulses run")
+        row.state = {
+            **(row.state or {}),
+            "run_requested": {"actor": actor, "at": _now().isoformat()},
+        }
+        row.next_run_at = _now()
+        row.updated_at = _now()
         return pulse_view(row)
 
 
-def delete_pulse(dsn: str, pulse_id: str) -> None:
+def link_conversation(dsn: str, pulse_id: str, conversation: str) -> dict[str, Any]:
+    """Give a pulse without a chat (CLI, Matrix) this one, unless it has one."""
     with _get_session(dsn) as db:
-        db.delete(_get(db, pulse_id))
+        row = _get(db, pulse_id)
+        if not row.origin_conversation:
+            row.origin_conversation = conversation
+            row.updated_at = _now()
+        return pulse_view(row)
+
+
+# ── Events ────────────────────────────────────────────────────────────────
+
+EVENT_KEEP = 200
+#: Kinds that post a card in the origin chat when the system does them. The
+#: agent's own changes ride on its answer; the user's show on the card they
+#: clicked (and reach the agent next turn).
+POSTED = {
+    "alert",
+    "repaired",
+    "repair_pending",
+    "recipe_changed",
+    "paused",
+    "offline",
+    "run",
+}
+
+
+def event_view(row: BrowsePulseEvent) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "pulse_id": row.pulse_id,
+        "kind": row.kind,
+        "actor": row.actor,
+        "text": row.text,
+        "item_id": row.item_id,
+        "data": row.data or {},
+        "conversation": row.conversation,
+        "delivered": row.delivered_at is not None,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+    }
+
+
+def record_event(
+    dsn: str,
+    pulse: dict[str, Any],
+    kind: str,
+    text: str,
+    *,
+    actor: str = "system",
+    item_id: Optional[str] = None,
+    data: Optional[dict[str, Any]] = None,
+    post: Optional[bool] = None,
+    tell_agent: bool = True,
+) -> Optional[dict[str, Any]]:
+    """Log what happened to *pulse*; post a chat card for system events. Never raises.
+
+    The agent's own events count as delivered (it did them); so do events with
+    ``tell_agent=False`` (routine runs). ``post`` defaults to system events of a
+    :data:`POSTED` kind.
+    """
+    now = _now()
+    try:
+        with _get_session(dsn) as db:
+            row = BrowsePulseEvent(
+                id=uuid.uuid4().hex[:12],
+                pulse_id=pulse["id"],
+                kind=kind,
+                actor=actor,
+                text=(text or "")[:2000],
+                item_id=item_id,
+                data=data or None,
+                conversation=pulse.get("origin_conversation"),
+                delivered_at=now if (actor == "agent" or not tell_agent) else None,
+                created_at=now,
+            )
+            db.add(row)
+            db.flush()
+            view = event_view(row)
+            if kind == "run":
+                _prune(db, pulse["id"])
+    except Exception as exc:  # noqa: BLE001 — events are a log; never break the pulse
+        logger.warning("pulse %s event %s not recorded: %s", pulse.get("id"), kind, exc)
+        return None
+    if post if post is not None else (actor == "system" and kind in POSTED):
+        post_card(dsn, pulse, view)
+    return view
+
+
+def _prune(db: Any, pulse_id: str) -> None:
+    ids = db.scalars(
+        select(BrowsePulseEvent.id)
+        .where(BrowsePulseEvent.pulse_id == pulse_id)
+        .order_by(BrowsePulseEvent.created_at.desc())
+        .offset(EVENT_KEEP)
+    ).all()
+    for old in ids:
+        db.delete(db.get(BrowsePulseEvent, old))
+
+
+def list_events(
+    dsn: str,
+    *,
+    pulse_id: Optional[str] = None,
+    conversation: Optional[str] = None,
+    since: Optional[datetime] = None,
+    actor: Optional[str] = None,
+    undelivered: bool = False,
+    limit: int = 50,
+) -> list[dict[str, Any]]:
+    with _get_session(dsn) as db:
+        query = select(BrowsePulseEvent)
+        if pulse_id:
+            query = query.where(BrowsePulseEvent.pulse_id == pulse_id)
+        if conversation:
+            query = query.where(BrowsePulseEvent.conversation == conversation)
+        if since is not None:
+            query = query.where(BrowsePulseEvent.created_at >= since)
+        if actor:
+            query = query.where(BrowsePulseEvent.actor == actor)
+        if undelivered:
+            query = query.where(BrowsePulseEvent.delivered_at.is_(None))
+        rows = db.scalars(query.order_by(BrowsePulseEvent.created_at.desc()).limit(limit)).all()
+        return [event_view(r) for r in rows]
+
+
+def get_event(dsn: str, event_id: str) -> dict[str, Any]:
+    with _get_session(dsn) as db:
+        row = db.get(BrowsePulseEvent, event_id)
+        if row is None:
+            raise PulseError(f"no pulse event {event_id!r}")
+        return event_view(row)
+
+
+def _card_line(pulse: dict[str, Any], event: dict[str, Any]) -> str:
+    label = {
+        "alert": "alert",
+        "repaired": "repaired",
+        "repair_pending": "repair waits for you",
+        "recipe_changed": "recipe changed",
+        "paused": "paused",
+        "offline": "browser offline",
+        "run": "ran",
+    }.get(event["kind"], event["kind"])
+    return f"**Pulse {pulse['name']}** · {label}: {event['text']}"
+
+
+def post_card(dsn: str, pulse: dict[str, Any], event: dict[str, Any]) -> Optional[str]:
+    """Append a pulse card to the portal chat that started *pulse*, if there is one."""
+    conversation = pulse.get("origin_conversation")
+    if not conversation:
+        return None
+    try:
+        from sqlalchemy import func  # noqa: PLC0415
+
+        from pawn_server.core.portal_models import PortalChat, PortalMessage  # noqa: PLC0415
+
+        with _get_session(dsn) as db:
+            chat = db.scalar(select(PortalChat).where(PortalChat.conversation_key == conversation))
+            if chat is None:
+                return None
+            last = db.scalar(
+                select(func.max(PortalMessage.seq)).where(PortalMessage.chat_id == chat.id)
+            )
+            now = _now()
+            msg = PortalMessage(
+                id=uuid.uuid4().hex,
+                chat_id=chat.id,
+                seq=(last + 1) if last is not None else 0,
+                role="assistant",
+                content=_card_line(pulse, event),
+                context={
+                    "pulse": {
+                        "id": pulse["id"],
+                        "name": pulse["name"],
+                        "event_id": event["id"],
+                        "kind": event["kind"],
+                        "item_id": event.get("item_id"),
+                    }
+                },
+                created_at=now,
+            )
+            db.add(msg)
+            chat.last_message_at = now
+            chat.updated_at = now
+            db.flush()
+            return msg.id
+    except Exception as exc:  # noqa: BLE001 — no portal tables, or a DB hiccup
+        logger.info("pulse card for %s not posted: %s", pulse.get("id"), exc)
+        return None
+
+
+_ACTOR_WORDS = {"user": "the user", "agent": "you", "system": "Pawn"}
+
+
+def conversation_brief(dsn: str, conversation: str, *, limit: int = 12) -> str:
+    """The "Pulses from this chat" block for the next agent turn, or "".
+
+    Lists the conversation's pulses, then what happened since the agent last
+    heard (alerts, repairs, the user's approvals and undos), and marks those
+    events delivered so each is told once.
+    """
+    pulses = list_for_conversation(dsn, conversation)
+    if not pulses:
+        return ""
+    lines = [
+        "Pulses started in this conversation. Manage them with pulse_show / pulse_update "
+        "(pause, resume, run now, schedule, condition, interrupt); approving a recipe is "
+        "only the user's; ask before deleting.",
+    ]
+    for p in pulses[:limit]:
+        bits = [f"- `{p['id']}` {p['name']}: {p['status']}", p["schedule"]]
+        bits.append(
+            "alert on " + p["condition_kind"] + (f" ({p['condition']})" if p["condition"] else "")
+        )
+        if p["interrupt"]:
+            bits.append("interrupts")
+        if p["last_run_at"]:
+            bits.append(f"last run {p['last_run_at'][:16]}")
+        if p["last_alert_at"]:
+            bits.append(f"last alert {p['last_alert_at'][:16]}")
+        if p["pending_sha256"]:
+            bits.append("a changed recipe waits for the user's approval")
+        if p["paused_reason"]:
+            bits.append(f"paused: {p['paused_reason']}")
+        lines.append(" · ".join(bits))
+    names = {p["id"]: p["name"] for p in pulses}
+    fresh = list(reversed(list_events(dsn, conversation=conversation, undelivered=True)))
+    if fresh:
+        lines.append("")
+        lines.append("Since your last turn:")
+        displays = {p["id"]: p.get("display") for p in pulses}
+        for ev in fresh:
+            who = _ACTOR_WORDS.get(ev["actor"], ev["actor"])
+            name = names.get(ev["pulse_id"], ev["pulse_id"])
+            item = f" (inbox item {ev['item_id'][:8]})" if ev.get("item_id") else ""
+            lines.append(f"- {name}, {ev['kind']} by {who}: {ev['text'][:400]}{item}")
+            lines.extend(_entry_lines(ev, displays.get(ev["pulse_id"])))
+        _mark_delivered(dsn, [ev["id"] for ev in fresh])
+    return "\n".join(lines)
+
+
+def _entry_lines(event: dict[str, Any], display: Optional[dict[str, Any]]) -> list[str]:
+    """The entries an alert matched, one ``title — url (score …)`` line each."""
+    entries = (event.get("data") or {}).get("entries") or []
+    if event.get("kind") != "alert" or not entries:
+        return []
+    from pawn_server.core.pulse_feed import entry_line  # noqa: PLC0415
+
+    out = [f"    - {entry_line(e, display)}" for e in entries[:10] if isinstance(e, dict)]
+    more = int((event.get("data") or {}).get("matches") or len(entries)) - len(out)
+    if more > 0:
+        out.append(f"    - … {more} more (pulse_feed --pulse {event['pulse_id']} --status alerted)")
+    return out
+
+
+def _mark_delivered(dsn: str, ids: list[str]) -> None:
+    if not ids:
+        return
+    with _get_session(dsn) as db:
+        for row in db.scalars(select(BrowsePulseEvent).where(BrowsePulseEvent.id.in_(ids))):
+            row.delivered_at = _now()
+
+
+def pulse_detail(cfg: Any, pulse_id: str, *, sample: int = 50) -> dict[str, Any]:
+    """Everything the tab and ``pulse_show`` need about one pulse."""
+    with _get_session(cfg.db_dsn) as db:
+        row = _get(db, pulse_id)
+        view = pulse_view(row)
+        state = dict(row.state or {})
+    entries = list((state.get("last") or {}).values())[:sample]
+    recipe: dict[str, Any] = {"slug": view["recipe"]}
+    try:
+        from pawn_core.vault_config import vault_store_from_config  # noqa: PLC0415
+        from pawn_server.core.browser.recipes import load_recipe, recipe_path  # noqa: PLC0415
+
+        loaded = load_recipe(cfg, vault_store_from_config(cfg), view["recipe"])
+        schema = (
+            loaded.schema.get("items") if loaded.schema.get("type") == "array" else loaded.schema
+        )
+        recipe.update(
+            name=loaded.name,
+            path=recipe_path(cfg, loaded.slug),
+            start_url=loaded.start_url,
+            origins=loaded.origins,
+            read_only=loaded.read_only,
+            id_field=loaded.id_field,
+            steps=loaded.steps,
+            sha256=loaded.sha256,
+            approved=loaded.sha256 == view["sha256"],
+            fields=sorted(((schema or {}).get("properties") or {}).keys()),
+        )
+    except Exception as exc:  # noqa: BLE001 — the note may be gone
+        recipe["error"] = str(exc)
+    return {
+        **view,
+        "recipe_info": recipe,
+        "sample": [{k: v for k, v in e.items() if k != "_page"} for e in entries],
+        "events": list_events(cfg.db_dsn, pulse_id=view["id"], limit=60),
+    }
 
 
 def is_approved(dsn: str, recipe: str, sha256: str) -> bool:
@@ -606,7 +1214,7 @@ def make_item(
     if count > 20:
         lines.append(f"- … and {count - 20} more")
     keys = ",".join(sorted(_digest(e) for e, _ in matches))
-    return itemdb.insert_item(
+    item = itemdb.insert_item(
         cfg.db_dsn,
         source_kind="pulse",
         source_ref=pulse["id"],
@@ -624,15 +1232,58 @@ def make_item(
             "matches": [e for e, _ in matches[:50]],
         },
     )
+    item["_event"] = record_event(
+        cfg.db_dsn,
+        pulse,
+        "alert",
+        text[len(pulse["name"]) + 2 :] if text.startswith(f"{pulse['name']}: ") else text,
+        item_id=item["id"],
+        data={
+            "matches": count,
+            "url": url,
+            "entries": [{k: v for k, v in e.items() if k != "_page"} for e, _ in matches[:20]],
+            "why": [why for _, why in matches[:20]],
+        },
+    )
+    return item
 
 
-def proposal_item(cfg: Any, pulse: dict[str, Any], text: str, reason: str) -> Optional[dict]:
-    """An inbox item the user can approve (kind ``pulse_proposal``)."""
+def proposal_item(
+    cfg: Any,
+    pulse: dict[str, Any],
+    text: str,
+    reason: str,
+    *,
+    kind: str = "proposed",
+    actor: str = "agent",
+) -> Optional[dict]:
+    """An inbox item the user can approve (kind ``pulse_proposal``).
+
+    Also logs *kind* (``proposed`` by the agent, or ``recipe_changed`` /
+    ``repair_pending`` by the system, which posts a card in the origin chat).
+    """
     from pawn_agent.core.coworker import db as itemdb  # noqa: PLC0415
 
     sha = pulse.get("pending_sha256") or pulse["sha256"]
+    item: Optional[dict] = None
     try:
-        return itemdb.insert_item(
+        # One open proposal per pulse: an older one for another hash is stale
+        # (it could no longer be approved); one for this hash is refreshed.
+        for old in itemdb.list_items(
+            cfg.db_dsn,
+            statuses=list(itemdb.OPEN_STATUSES),
+            kind="pulse_proposal",
+            source_kind="pulse",
+            source_ref=pulse["id"],
+        ):
+            if item is None and (old.get("payload") or {}).get("sha256") == sha:
+                item = itemdb.update_item(cfg.db_dsn, old["id"], text=text[:500], reason=reason)
+            else:
+                itemdb.update_item(cfg.db_dsn, old["id"], status="dismissed")
+    except Exception as exc:  # noqa: BLE001 — no coworker tables
+        logger.info("pulse proposal items not checked: %s", exc)
+    try:
+        item = item or itemdb.insert_item(
             cfg.db_dsn,
             source_kind="pulse",
             source_ref=pulse["id"],
@@ -646,14 +1297,27 @@ def proposal_item(cfg: Any, pulse: dict[str, Any], text: str, reason: str) -> Op
         )
     except Exception as exc:  # noqa: BLE001 — approval still works from the CLI
         logger.info("pulse proposal item skipped: %s", exc)
-        return None
+    record_event(
+        cfg.db_dsn,
+        pulse,
+        kind,
+        f"{text} {reason}".strip(),
+        actor=actor,
+        item_id=item["id"] if item else None,
+        data={"sha256": sha},
+    )
+    return item
 
 
-def info_item(cfg: Any, pulse: dict[str, Any], text: str, reason: str) -> None:
+def info_item(
+    cfg: Any, pulse: dict[str, Any], text: str, reason: str, *, kind: str = "notice"
+) -> None:
+    """A pulse notice in the Inbox (repair, pause, offline), logged as *kind*."""
     from pawn_agent.core.coworker import db as itemdb  # noqa: PLC0415
 
+    item: Optional[dict] = None
     try:
-        itemdb.insert_item(
+        item = itemdb.insert_item(
             cfg.db_dsn,
             source_kind="pulse",
             source_ref=pulse["id"],
@@ -669,6 +1333,13 @@ def info_item(cfg: Any, pulse: dict[str, Any], text: str, reason: str) -> None:
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("pulse item failed: %s", exc)
+    record_event(
+        cfg.db_dsn,
+        pulse,
+        kind,
+        f"{text}. {reason}".strip(),
+        item_id=item["id"] if item else None,
+    )
 
 
 # ── Firing ────────────────────────────────────────────────────────────────
@@ -706,12 +1377,56 @@ async def fire_pulse(
 ) -> dict[str, Any]:
     """Run one pulse now. Returns ``{"outcome": …}`` (never raises for run errors)."""
     from pawn_server.core import device_commands  # noqa: PLC0415
-    from pawn_server.core.browser.recipes import load_recipe, shape_error  # noqa: PLC0415
 
     run = run or device_commands.run_command
-    settings = cfg.browse.pulses
     pulse = await asyncio.to_thread(get_pulse, cfg.db_dsn, pulse_id)
     state = await asyncio.to_thread(_state, cfg.db_dsn, pulse["id"])
+    requested = state.pop("run_requested", None)
+    if requested:
+        await asyncio.to_thread(_save, cfg.db_dsn, pulse["id"], state=state)
+    outcome = await _fire(cfg, pulse, state, run)
+    await asyncio.to_thread(_log_run, cfg.db_dsn, pulse, outcome, requested)
+    return outcome
+
+
+def _run_text(outcome: dict[str, Any]) -> str:
+    kind = outcome.get("outcome")
+    if kind == "baseline":
+        return f"recorded a baseline of {outcome.get('new', 0)} entries; alerts start next run"
+    if kind == "quiet":
+        return (
+            f"nothing to alert ({outcome.get('new', 0)} new, "
+            f"{outcome.get('changed', 0)} changed)"
+        )
+    if kind == "alert":
+        return f"{outcome.get('matches')} matches, see the alert"
+    return f"{kind}: {outcome.get('message') or ''}".strip(": ")
+
+
+def _log_run(
+    dsn: str, pulse: dict[str, Any], outcome: dict[str, Any], requested: Optional[dict]
+) -> None:
+    """Every run goes to the history. A requested run is told to the agent next
+    turn, but posts no chat message: the chat's pulse dock shows it (an alert,
+    if any, has its own card)."""
+    record_event(
+        dsn,
+        pulse,
+        "run",
+        _run_text(outcome),
+        data={**{k: v for k, v in outcome.items() if k != "item"}, "requested": requested},
+        post=False,
+        tell_agent=bool(requested),
+    )
+
+
+async def _fire(
+    cfg: Any, pulse: dict[str, Any], state: dict[str, Any], run: RunCommand
+) -> dict[str, Any]:
+    from pawn_server.core import device_commands  # noqa: PLC0415
+    from pawn_server.core.browser.recipes import load_recipe, shape_error  # noqa: PLC0415
+
+    settings = cfg.browse.pulses
     started = _now()
     with _get_session(cfg.db_dsn) as db:
         upcoming = next_run(_get(db, pulse["id"]), started)
@@ -755,6 +1470,7 @@ async def fire_pulse(
                 pulse,
                 f"Pulse {pulse['name']} could not reach its browser",
                 f"{offline} runs in a row: {result.get('message') or status}",
+                kind="offline",
             )
         return {"outcome": "offline", "message": result.get("message") or status}
 
@@ -801,6 +1517,18 @@ async def fire_pulse(
     if pulse["condition_kind"] in ("code", "llm"):
         fresh["alerted"] = alerted
     await asyncio.to_thread(_save, cfg.db_dsn, pulse["id"], state=fresh, failures=0, repairs=0)
+    from pawn_server.core import pulse_feed  # noqa: PLC0415
+
+    match_field = id_field if isinstance(output, list) else "_page"
+    await asyncio.to_thread(
+        pulse_feed.ingest,
+        cfg.db_dsn,
+        pulse["id"],
+        output,
+        id_field,
+        alerted=[_key(e, match_field) for e, _ in matches],
+        schema=recipe.schema if recipe is not None else None,
+    )
     if recipe is not None and not recipe.schema:
         # Recipes saved before schemas existed learn one from their first good run.
         await asyncio.to_thread(_learn_schema, cfg, recipe, output)
@@ -817,6 +1545,19 @@ async def fire_pulse(
         from pawn_server.core.notify import notify  # noqa: PLC0415
 
         await notify(cfg, kind="pulse", text=item["text"], link=url, item_id=item["id"])
+    from pawn_server.core import pulse_subs  # noqa: PLC0415
+
+    try:
+        current = await asyncio.to_thread(get_pulse, cfg.db_dsn, pulse["id"])
+        await pulse_subs.deliver_alert(
+            cfg,
+            current,
+            [{k: v for k, v in e.items() if k != "_page"} for e, _ in matches],
+            event=item.get("_event"),
+            item_id=item["id"],
+        )
+    except Exception as exc:  # noqa: BLE001 — subscribers never break the pulse
+        logger.warning("pulse %s subscribers not reached: %s", pulse["id"], exc)
     return {"outcome": "alert", "matches": len(matches), "item": item["short_id"]}
 
 
@@ -865,6 +1606,8 @@ async def _recipe_changed(cfg: Any, pulse: dict, state: dict, message: str) -> d
         updated,
         f"Approve the edited recipe for pulse {pulse['name']}?",
         f"Recipe {pulse['recipe']} changed (new hash {recipe.sha256[:12]}).",
+        kind="recipe_changed",
+        actor="system",
     )
     return {"outcome": "recipe_changed"}
 
@@ -881,9 +1624,15 @@ async def _failed(cfg: Any, pulse: dict, state: dict, error: str) -> dict[str, A
             logger.warning("pulse %s repair failed: %s", pulse["id"], exc)
             error = f"{error}; repair failed: {exc}"
     if failures >= int(settings.pause_after_failures):
-        await asyncio.to_thread(set_status, cfg.db_dsn, pulse["id"], "paused", error[:500])
+        await asyncio.to_thread(
+            set_status, cfg.db_dsn, pulse["id"], "paused", error[:500], actor="system"
+        )
         info_item(
-            cfg, pulse, f"Pulse {pulse['name']} is paused: its recipe stopped working", error[:500]
+            cfg,
+            pulse,
+            f"Pulse {pulse['name']} is paused: its recipe stopped working",
+            error[:500],
+            kind="paused",
         )
         return {"outcome": "paused", "message": error}
     return {"outcome": "failed", "message": error}
@@ -1032,6 +1781,7 @@ async def repair_pulse(
             updated,
             f"Pawn repaired the recipe for pulse {pulse['name']}",
             f"Last error: {error[:300]}. The new script returned valid data.",
+            kind="repaired",
         )
         return {"outcome": "repaired"}
     updated = await asyncio.to_thread(
@@ -1047,6 +1797,8 @@ async def repair_pulse(
         updated,
         f"Approve the repaired recipe for pulse {pulse['name']}?",
         f"Last error: {error[:300]}. The recipe can act on pages, so it needs you.",
+        kind="repair_pending",
+        actor="system",
     )
     return {"outcome": "repair_pending"}
 
@@ -1063,6 +1815,12 @@ async def run_pulse_tick(cfg: Any) -> int:
         except Exception:  # noqa: BLE001 — one broken pulse must not stop the others
             logger.exception("pulse %s failed", pulse_id)
         fired += 1
+    from pawn_server.core import pulse_subs  # noqa: PLC0415
+
+    try:
+        await pulse_subs.run_digests(cfg)
+    except Exception:  # noqa: BLE001
+        logger.exception("pulse digests failed")
     return fired
 
 

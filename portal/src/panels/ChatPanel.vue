@@ -1,6 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { api, HttpError, type Chat, type ChatDetail, type ChatImage, type MessageContext } from "@/api";
+import {
+  api,
+  HttpError,
+  type Chat,
+  type ChatDetail,
+  type ChatImage,
+  type MessageContext,
+  type PulseEventRef,
+} from "@/api";
 import { useAnnotationsStore } from "@/stores/annotations";
 import { isSideChat, useChatsStore } from "@/stores/chats";
 import { useComposerStore } from "@/stores/composer";
@@ -19,6 +27,9 @@ import { TASK_PROMPT } from "@/lib/actions";
 import MarkdownView from "@/components/MarkdownView.vue";
 import AnnotationLayer from "@/components/AnnotationLayer.vue";
 import ChatComposer from "@/components/ChatComposer.vue";
+import PulseCard from "@/components/PulseCard.vue";
+import PulseDock from "@/components/PulseDock.vue";
+import { usePulsesStore } from "@/stores/pulses";
 
 // Embedded beside a board (`board` set, no tab of its own): every turn sends the
 // board's selected cards; the ghosts a turn proposes reload the board.
@@ -29,6 +40,7 @@ const tabs = useTabsStore();
 const composer = useComposerStore();
 const boards = useBoardsStore();
 const boardStore = props.board ? useBrainmapStore(props.board) : null;
+const pulses = usePulsesStore();
 
 /** Tab status and pinning only apply when the chat has a tab of its own. */
 function setTab(status: Parameters<typeof tabs.setStatus>[1]): void {
@@ -41,6 +53,7 @@ function pinTab(): void {
 interface UiMessage {
   key: string;
   id: string | null;
+  seq?: number;
   role: string;
   content: string;
   context: MessageContext;
@@ -92,7 +105,94 @@ watch(messages, loadPersistedImages, { deep: false });
 let abort: AbortController | null = null;
 
 function toUi(m: ChatDetail["messages"][number]): UiMessage {
-  return { key: m.id, id: m.id, role: m.role, content: m.content, context: m.context ?? {} };
+  return { key: m.id, id: m.id, seq: m.seq, role: m.role, content: m.content, context: m.context ?? {} };
+}
+
+// ── pulse cards ──────────────────────────────────────────────────────────
+// A pulse posts cards here (alerts, repairs, a requested run) between turns;
+// the agent's own changes come with its answer (`pulse_events`).
+
+/** The card a pulse posted (`context.pulse`), as an event ref. */
+function postedPulse(m: UiMessage): PulseEventRef | null {
+  const p = m.context.pulse as Record<string, unknown> | undefined;
+  if (!p || typeof p.id !== "string") return null;
+  return {
+    id: String(p.event_id ?? ""),
+    pulse_id: p.id,
+    kind: String(p.kind ?? ""),
+    name: typeof p.name === "string" ? p.name : undefined,
+    item_id: typeof p.item_id === "string" ? p.item_id : null,
+  };
+}
+
+/** Consecutive cards from one pulse fold into the last one (unless unfolded). */
+const unfolded = ref<Set<string>>(new Set());
+const folds = computed(() => {
+  const hidden = new Set<string>();
+  const counts: Record<string, number> = {};
+  let run: UiMessage[] = [];
+  const flush = (): void => {
+    if (run.length > 1) {
+      const last = run[run.length - 1];
+      if (!unfolded.value.has(last.key)) {
+        for (const m of run.slice(0, -1)) hidden.add(m.key);
+        counts[last.key] = run.length - 1;
+      }
+    }
+    run = [];
+  };
+  for (const m of messages.value) {
+    const ref = postedPulse(m);
+    if (ref && run.length && postedPulse(run[0])?.pulse_id === ref.pulse_id) run.push(m);
+    else {
+      flush();
+      if (ref) run = [m];
+    }
+  }
+  flush();
+  return { hidden, counts };
+});
+
+function unfold(key: string): void {
+  unfolded.value = new Set([...unfolded.value, key]);
+}
+
+function turnPulses(m: UiMessage): PulseEventRef[] {
+  const list = m.context.pulse_events;
+  return Array.isArray(list) ? (list as PulseEventRef[]) : [];
+}
+
+function lastSeq(): number {
+  return messages.value.reduce((max, m) => (m.seq !== undefined && m.seq > max ? m.seq : max), -1);
+}
+
+const POLL_MS = 30_000;
+let pollTimer: ReturnType<typeof setInterval> | null = null;
+
+/** Pick up cards that pulses posted since the last look (only for chats with pulses). */
+async function pollPulseCards(): Promise<void> {
+  if (streaming.value || document.visibilityState !== "visible" || !chat.value?.pulse_count) return;
+  try {
+    const fresh = await api().chatMessagesSince(props.id, lastSeq());
+    const known = new Set(messages.value.map((m) => m.id).filter(Boolean));
+    const added = fresh.filter((m) => !known.has(m.id)).map(toUi);
+    if (!added.length || streaming.value) return;
+    const stick = nearBottom();
+    messages.value.push(...added);
+    for (const m of added) {
+      const ref = postedPulse(m);
+      if (ref) void pulses.refresh(ref.pulse_id);
+    }
+    chats.touched();
+    if (stick) void scrollToBottom();
+  } catch {
+    /* offline or deleted: the next poll tries again */
+  }
+}
+
+function startPulsePoll(): void {
+  if (pollTimer || !chat.value?.pulse_count) return;
+  pollTimer = setInterval(() => void pollPulseCards(), POLL_MS);
 }
 
 async function load(): Promise<void> {
@@ -214,9 +314,12 @@ async function send(attached: File[] = []): Promise<void> {
       },
       {
         onMessage: (m) => {
-          if (m.role === "user") u.id = m.id;
-          else {
+          if (m.role === "user") {
+            u.id = m.id;
+            u.seq = m.seq;
+          } else {
             r.id = m.id;
+            r.seq = m.seq;
             release();
           }
         },
@@ -248,6 +351,10 @@ async function send(attached: File[] = []): Promise<void> {
           r.context = { ...r.context, board_proposals: b.proposals.map((p) => p.id) };
           if (boardStore) void boardStore.load();
         },
+        onPulses: (events) => {
+          r.context = { ...r.context, pulse_events: events };
+          for (const pid of new Set(events.map((e) => e.pulse_id))) void pulses.refresh(pid);
+        },
         onJob: () => {
           r.note = "Queued as a background job; the answer will land in the jobs list.";
         },
@@ -264,7 +371,8 @@ async function send(attached: File[] = []): Promise<void> {
     }
   } finally {
     release();
-    void refreshMeta();
+    await refreshMeta();
+    startPulsePoll();
   }
 }
 
@@ -428,8 +536,22 @@ watch(
   { immediate: true },
 );
 
+// "Change…" in the Pulses tab opens this chat with a draft.
+watch(
+  () => composer.drafts[props.id],
+  (d) => {
+    if (!d) return;
+    const text = composer.takeDraft(props.id);
+    draft.value = draft.value.trim() ? `${draft.value.trimEnd()}\n\n${text}` : text;
+    pinTab();
+    void nextTick(() => input.value?.focus());
+  },
+  { immediate: true },
+);
+
 onMounted(async () => {
   await load();
+  startPulsePoll();
   input.value?.focus();
   if (props.initialPrompt && !messages.value.length) {
     draft.value = props.initialPrompt;
@@ -454,6 +576,7 @@ async function boardFromChat(): Promise<void> {
 }
 onBeforeUnmount(() => {
   abort?.abort();
+  if (pollTimer) clearInterval(pollTimer);
   Object.values(imageUrls.value).forEach((u) => URL.revokeObjectURL(u));
 });
 </script>
@@ -507,6 +630,8 @@ onBeforeUnmount(() => {
         </q-btn>
       </div>
 
+      <PulseDock v-if="chat?.pulse_count && chat.conversation_key" :chat-id="id" :conversation-key="chat.conversation_key" />
+
       <div v-if="origin && origin.kind && origin.kind !== 'board'" class="origin-bar row items-center no-wrap q-px-md q-py-xs border-b">
         <q-icon
           :name="origin.kind === 'file' ? 'find_in_page' : origin.kind === 'item_task' ? 'task_alt' : 'question_answer'"
@@ -542,6 +667,7 @@ onBeforeUnmount(() => {
 
           <div
             v-for="m in messages"
+            v-show="!folds.hidden.has(m.key)"
             :key="m.key"
             v-target="messageTarget(m)"
             class="msg q-mb-md"
@@ -583,7 +709,7 @@ onBeforeUnmount(() => {
                 <div v-for="(p, i) in m.progress" :key="i">· {{ p }}</div>
               </details>
 
-              <MarkdownView v-if="m.content" :source="m.content" />
+              <MarkdownView v-if="m.content && !postedPulse(m)" :source="m.content" :chat-id="id" />
               <q-banner v-if="m.error" dense rounded class="pawn-banner danger q-mt-xs">
                 <template #avatar><q-icon name="error_outline" /></template>
                 {{ m.error }}
@@ -593,6 +719,13 @@ onBeforeUnmount(() => {
               <div v-if="m.context.night" class="text-caption text-muted q-mt-xs">
                 <q-icon name="bedtime" size="14px" /> Night shift
               </div>
+              <div v-if="m.context.pulse_react" class="text-caption text-muted q-mt-xs">
+                <q-icon name="monitor_heart" size="14px" /> Pawn read
+                {{ (m.context.pulse_react as { name?: string }).name || "a pulse" }} on its own
+              </div>
+              <div v-if="m.context.pulse_digest" class="text-caption text-muted q-mt-xs">
+                <q-icon name="monitor_heart" size="14px" /> Digest
+              </div>
               <div
                 v-if="Array.isArray(m.context.board_proposals) && m.context.board_proposals.length"
                 class="q-mt-sm text-caption text-muted"
@@ -601,6 +734,14 @@ onBeforeUnmount(() => {
                 {{ m.context.board_proposals.length }} ghost{{ m.context.board_proposals.length > 1 ? "s" : "" }}
                 on the board: accept or burn them there.
               </div>
+              <PulseCard
+                v-if="postedPulse(m)"
+                :event="postedPulse(m)!"
+                :chat-id="id"
+                :folded="folds.counts[m.key] ?? 0"
+                @unfold="unfold(m.key)"
+              />
+              <PulseCard v-for="e in turnPulses(m)" :key="e.id" :event="e" :chat-id="id" />
               <div v-if="m.context.written_files?.length" class="q-mt-sm row items-center q-gutter-xs">
                 <span class="text-caption text-muted">Wrote</span>
                 <q-chip
@@ -620,7 +761,7 @@ onBeforeUnmount(() => {
                 </q-chip>
               </div>
 
-              <div v-if="m.content && !m.pending" class="msg-actions">
+              <div v-if="m.content && !m.pending && !postedPulse(m)" class="msg-actions">
                 <q-btn flat dense round size="xs" icon="content_copy" aria-label="Copy" @click="copy(m.content)">
                   <q-tooltip>Copy Markdown</q-tooltip>
                 </q-btn>

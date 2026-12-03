@@ -12,7 +12,16 @@ import pytest
 import sqlalchemy as sa
 
 from pawn_agent.utils.config import BrowseConfig, DevicesConfig
-from pawn_agent.utils.db import BrowsePulse, CoworkerDecision, CoworkerItem, EmLabel
+from pawn_agent.utils.db import (
+    BrowsePulse,
+    BrowsePulseEntry,
+    BrowsePulseEvent,
+    BrowsePulseRun,
+    BrowsePulseSubscription,
+    CoworkerDecision,
+    CoworkerItem,
+    EmLabel,
+)
 from pawn_core.config import VaultConfig
 from pawn_core.database import Base
 from pawn_core.vault import VaultStore
@@ -20,6 +29,7 @@ from pawn_server.core import device_commands, pulses
 from pawn_server.core.browser import commands as browse_commands
 from pawn_server.core.browser import recipes
 from pawn_server.core.browser.runtime import BrowseError
+from pawn_server.core.portal_models import PORTAL_TABLES, PortalMessage
 from tests.test_vault_store import FakeS3Client
 
 SCRIPT = "return await page.$$eval('.r', rs => rs.map(r => ({id: r.id, price: r.dataset.p})));"
@@ -295,6 +305,11 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             CoworkerItem.__table__,
             CoworkerDecision.__table__,
             EmLabel.__table__,
+            BrowsePulseEvent.__table__,
+            BrowsePulseEntry.__table__,
+            BrowsePulseRun.__table__,
+            BrowsePulseSubscription.__table__,
+            *PORTAL_TABLES,
         ],
     )
     engine.dispose()
@@ -505,6 +520,49 @@ def test_inbox_approve_and_reject(env: SimpleNamespace) -> None:
     item2 = pulses.proposal_item(env.cfg, other, "Start pulse TV2?", "why")
     assert "Rejected" in actions._resolve_pulse(env.cfg, item2, "reject", None)
     assert pulses.get_pulse(env.cfg.db_dsn, other["id"])["status"] == "rejected"
+
+
+def test_reproposing_from_a_chat_updates_the_waiting_proposal(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    from pawn_agent.core.coworker import db as itemdb
+    from pawn_agent.tools.cli import recipes as cli
+
+    monkeypatch.setattr(cli, "load_agent_config", lambda _: env.cfg)
+    key = ["--conversation", "chat:k1"]
+    assert cli.main(["pulse", "--recipe", "tv-55", "--every", "1h", *key]) == 0
+    [first] = pulses.list_for_conversation(env.cfg.db_dsn, "chat:k1")
+    capsys.readouterr()
+
+    # The agent edits the recipe, then proposes it again from the same chat.
+    edited = _recipe(script=SCRIPT.replace("'.r'", "'.row'"))
+    assert edited.sha256 != env.recipe.sha256
+    recipes.save_recipe(env.cfg, env.store, edited)
+    args = ["pulse", "--recipe", "tv-55", "--every", "2h", "--when", "code"]
+    assert cli.main([*args, "--expr", "num(price) < 300", *key]) == 0
+    assert "Updated the waiting proposal" in capsys.readouterr().out
+    [again] = pulses.list_for_conversation(env.cfg.db_dsn, "chat:k1")
+    assert again["id"] == first["id"] and again["sha256"] == edited.sha256
+    assert again["schedule"] == "every 2h" and again["condition"] == "num(price) < 300"
+
+    open_items = itemdb.list_items(
+        env.cfg.db_dsn, statuses=list(itemdb.OPEN_STATUSES), kind="pulse_proposal"
+    )
+    assert [i["payload"]["sha256"] for i in open_items] == [edited.sha256]
+
+    # Same hash again: the one open item is refreshed, not duplicated.
+    assert cli.main([*args, "--expr", "num(price) < 250", *key]) == 0
+    open_items = itemdb.list_items(
+        env.cfg.db_dsn, statuses=list(itemdb.OPEN_STATUSES), kind="pulse_proposal"
+    )
+    assert len(open_items) == 1 and "250" in open_items[0]["text"]
+
+    # Another chat, or a pulse already approved, still gets a new proposal.
+    other = ["--conversation", "chat:k2"]
+    assert cli.main(["pulse", "--recipe", "tv-55", "--every", "1h", *other]) == 0
+    pulses.approve_pulse(env.cfg.db_dsn, first["id"])
+    assert cli.main(["pulse", "--recipe", "tv-55", "--every", "1h", *key]) == 0
+    assert len(pulses.list_for_conversation(env.cfg.db_dsn, "chat:k1")) == 2
 
 
 def test_repair_auto_approves_read_only_recipes(
@@ -849,3 +907,185 @@ def test_quiet_pulse_alerts_go_to_the_morning_note() -> None:
     assert lines[0] == "## Pulses"
     assert "- TV: OLED `b2` — https://shop.example/s" in lines
     assert render_pulses(quiet * 6, limit=10)[-2] == "- … and 2 more in the Inbox"
+
+
+# ── Pulses in chat: events, cards, edits, undo, the per-turn brief ────────
+
+
+def _portal_chat(env: SimpleNamespace) -> dict[str, Any]:
+    from pawn_server.core.portal_api import _chat_out, new_chat
+
+    with pulses._get_session(env.cfg.db_dsn) as db:
+        return _chat_out(new_chat(db, title="Watch TVs"))
+
+
+def _chat_messages(env: SimpleNamespace, chat_id: str) -> list[PortalMessage]:
+    with pulses._get_session(env.cfg.db_dsn) as db:
+        rows = db.query(PortalMessage).filter_by(chat_id=chat_id).order_by(PortalMessage.seq).all()
+        db.expunge_all()
+        return rows
+
+
+def test_update_pulse_edits_logs_and_undoes(env: SimpleNamespace) -> None:
+    pulse = _pulse(env, condition_kind="code", condition="num(price) < 500")
+    with pulses._get_session(env.cfg.db_dsn) as db:
+        pulses._get(db, pulse["id"]).state = {"alerted": ["a"], "count": 2}
+    view, event = pulses.update_pulse(
+        env.cfg.db_dsn, pulse["id"], every="2h", condition="num(price) < 400"
+    )
+    assert view["schedule"] == "every 2h" and view["condition"] == "num(price) < 400"
+    assert event is not None and event["kind"] == "edited" and event["actor"] == "agent"
+    assert "schedule every 1h → every 2h" in event["text"]
+    assert "num(price) < 500" in event["text"] and "num(price) < 400" in event["text"]
+    assert event["delivered"] is True  # the agent did it: nothing to tell it
+    with pulses._get_session(env.cfg.db_dsn) as db:
+        assert pulses._get(db, pulse["id"]).state["alerted"] == []  # new condition, fresh start
+    # Same values again: no event.
+    assert pulses.update_pulse(env.cfg.db_dsn, pulse["id"], every="2h")[1] is None
+    # Never below the minimum, never an invalid expression, never the recipe hash.
+    with pytest.raises(pulses.PulseError, match="at most every"):
+        pulses.update_pulse(env.cfg.db_dsn, pulse["id"], every="1m")
+    with pytest.raises(pulses.PulseError):
+        pulses.update_pulse(env.cfg.db_dsn, pulse["id"], condition="__import__('os')")
+    with pytest.raises(pulses.PulseError, match="criteria"):
+        pulses.update_pulse(env.cfg.db_dsn, pulse["id"], condition_kind="llm", condition="")
+    # "new" drops the expression.
+    _, plain = pulses.update_pulse(env.cfg.db_dsn, pulse["id"], condition_kind="new")
+    assert pulses.get_pulse(env.cfg.db_dsn, pulse["id"])["condition"] is None
+    assert plain is not None
+
+    restored = pulses.undo_event(env.cfg.db_dsn, event["id"])
+    assert restored["schedule"] == "every 1h" and restored["condition"] == "num(price) < 500"
+    assert restored["sha256"] == env.recipe.sha256
+    with pytest.raises(pulses.PulseError, match="already undone"):
+        pulses.undo_event(env.cfg.db_dsn, event["id"])
+    kinds = [e["kind"] for e in pulses.list_events(env.cfg.db_dsn, pulse_id=pulse["id"])]
+    assert kinds[0] == "undone" and "approved" in kinds
+
+
+def test_resume_waits_for_a_changed_recipe(env: SimpleNamespace) -> None:
+    pulse = _pulse(env)
+    with pulses._get_session(env.cfg.db_dsn) as db:
+        row = pulses._get(db, pulse["id"])
+        row.status, row.pending_sha256 = "paused", "b" * 64
+    with pytest.raises(pulses.PulseError, match="waiting for approval"):
+        pulses.set_status(env.cfg.db_dsn, pulse["id"], "active", actor="agent")
+    with pytest.raises(pulses.PulseError, match="only active"):
+        pulses.request_run(env.cfg.db_dsn, pulse["id"])
+
+
+def test_alerts_post_cards_in_the_origin_chat_but_runs_do_not(
+    env: SimpleNamespace,
+) -> None:
+    chat = _portal_chat(env)
+    pulse = _pulse(
+        env,
+        condition_kind="code",
+        condition="num(price) < 500",
+        origin_conversation=chat["conversation_key"],
+    )
+    runner = Runner()
+    runner.outputs = [
+        [{"id": "a", "price": "€ 699"}],
+        [{"id": "a", "price": "€ 499"}],
+        [{"id": "a", "price": "€ 489"}],
+    ]
+    assert _fire(env, pulse["id"], runner)["outcome"] == "baseline"
+    assert _chat_messages(env, chat["id"]) == []  # routine runs stay in the history
+    assert _fire(env, pulse["id"], runner)["outcome"] == "alert"
+    [card] = _chat_messages(env, chat["id"])
+    assert card.role == "assistant" and card.content.startswith("**Pulse TV deals** · alert:")
+    assert card.context["pulse"]["kind"] == "alert" and card.context["pulse"]["item_id"]
+    assert card.context["pulse"]["id"] == pulse["id"]
+
+    pulses.request_run(env.cfg.db_dsn, pulse["id"], actor="user")
+    assert pulses.get_pulse(env.cfg.db_dsn, pulse["id"])["run_requested"] is True
+    assert _fire(env, pulse["id"], runner)["outcome"] == "quiet"
+    # The requested run shows in the chat's pulse dock, not as a message…
+    assert len(_chat_messages(env, chat["id"])) == 1
+    assert pulses.get_pulse(env.cfg.db_dsn, pulse["id"])["run_requested"] is False
+    # …and the agent hears about it on its next turn.
+    assert "run by Pawn: nothing to alert" in pulses.conversation_brief(
+        env.cfg.db_dsn, chat["conversation_key"]
+    )
+    runs = pulses.list_events(env.cfg.db_dsn, pulse_id=pulse["id"])
+    assert sum(1 for e in runs if e["kind"] == "run") == 3
+
+
+def test_conversation_brief_tells_each_event_once(env: SimpleNamespace) -> None:
+    key = "chat:abc"
+    pulse = _pulse(env, origin_conversation=key)  # approved by the user
+    pulses.update_pulse(env.cfg.db_dsn, pulse["id"], every="3h")  # the agent's own change
+    pulses.info_item(env.cfg, pulse, "Pawn repaired the recipe", "it works again", kind="repaired")
+    brief = pulses.conversation_brief(env.cfg.db_dsn, key)
+    assert f"`{pulse['id']}` TV deals: active · every 3h" in brief
+    assert "Since your last turn:" in brief
+    assert "approved by the user" in brief and "repaired by Pawn" in brief
+    assert "edited" not in brief.split("Since your last turn:")[1]
+    again = pulses.conversation_brief(env.cfg.db_dsn, key)
+    assert "TV deals" in again and "Since your last turn" not in again
+    assert pulses.conversation_brief(env.cfg.db_dsn, "chat:other") == ""
+
+
+def test_turn_prompt_carries_the_brief(env: SimpleNamespace) -> None:
+    from pawn_agent.core.agent_runner import _with_pulse_brief
+
+    _pulse(env, origin_conversation="chat:xyz")
+    prompt = asyncio.run(_with_pulse_brief(env.cfg, "chat:xyz", "hello"))
+    assert prompt.startswith("## Pulses from this chat\n") and prompt.endswith("\n\nhello")
+    assert asyncio.run(_with_pulse_brief(env.cfg, "chat:none", "hello")) == "hello"
+
+
+def test_tools_get_their_conversation() -> None:
+    from pawn_agent.core.sallm_tools import bind_conversation, build_pawn_clitools
+
+    tools = bind_conversation(build_pawn_clitools(), "chat:k1")
+    for name in ("pulse_propose", "pulses_list", "pulse_show", "pulse_update"):
+        assert tools[name].argv[-2:] == ["--conversation", "chat:k1"], name
+    assert "--conversation" not in tools["recipe_run"].argv
+    assert bind_conversation({}, "chat:k1") == {}
+
+
+def test_chat_tools_propose_list_show_update_delete(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    from pawn_agent.tools.cli import recipes as cli
+
+    monkeypatch.setattr(cli, "load_agent_config", lambda _: env.cfg)
+    key = ["--conversation", "chat:k1"]
+    assert cli.main(["pulse", "--recipe", "tv-55", "--every", "1h", *key]) == 0
+    [mine] = pulses.list_for_conversation(env.cfg.db_dsn, "chat:k1")
+    _pulse(env, name="Elsewhere")
+    capsys.readouterr()
+
+    assert cli.main(["list", *key]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("Pulses from this conversation:") and "1 more elsewhere" in out
+    assert cli.main(["list", "--all", *key]) == 0
+    assert "Elsewhere" in capsys.readouterr().out
+
+    assert cli.main(["show", "--pulse", mine["id"], *key]) == 0
+    out = capsys.readouterr().out
+    assert "recipe tv-55 on https://shop.example/s?q=tv" in out and "proposed (agent)" in out
+
+    # Proposed: the agent cannot resume (approve) it.
+    assert cli.main(["update", "--pulse", mine["id"], "--resume", *key]) == 1
+    pulses.approve_pulse(env.cfg.db_dsn, mine["id"])
+    capsys.readouterr()
+    args = ["update", "--pulse", mine["id"], "--every", "2h", "--when", "code"]
+    assert cli.main([*args, "--expr", "num(price) < 300", "--interrupt", *key]) == 0
+    out = capsys.readouterr().out
+    assert "changed: schedule every 1h → every 2h" in out and "now interrupts you" in out
+    assert cli.main(["update", "--pulse", mine["id"], "--pause", *key]) == 0
+    assert pulses.get_pulse(env.cfg.db_dsn, mine["id"])["status"] == "paused"
+    assert cli.main(["update", "--pulse", mine["id"], "--resume", "--run-now", *key]) == 0
+    assert pulses.get_pulse(env.cfg.db_dsn, mine["id"])["run_requested"] is True
+
+    assert cli.main(["update", "--pulse", mine["id"], "--delete", *key]) == 1
+    captured = capsys.readouterr()
+    assert "delete needs --confirm" in captured.out + captured.err
+    assert cli.main(["update", "--pulse", mine["id"], "--delete", "--confirm", "nope"]) == 1
+    assert cli.main(["update", "--pulse", mine["id"], "--delete", "--confirm", mine["id"]]) == 0
+    assert pulses.list_for_conversation(env.cfg.db_dsn, "chat:k1") == []
+    kinds = [e["kind"] for e in pulses.list_events(env.cfg.db_dsn, pulse_id=mine["id"])]
+    assert kinds[0] == "deleted" and "edited" in kinds and "paused" in kinds

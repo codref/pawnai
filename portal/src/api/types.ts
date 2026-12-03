@@ -70,6 +70,8 @@ export interface Message {
 export interface ChatDetail extends Chat {
   messages: Message[];
   side_chats: Chat[];
+  /** Live pulses this chat started (the panel polls for their cards). */
+  pulse_count?: number;
 }
 
 export interface ChatListParams {
@@ -425,8 +427,184 @@ export interface ChatStreamHandlers {
   onChat?: (chat: { id: string; title: string; tags: string[] }) => void;
   /** Board chats: ghosts the turn proposed on the board. */
   onBoard?: (data: { board: string; proposals: BoardProposal[] }) => void;
+  /** Pulses the agent created or changed during the turn (shown as cards). */
+  onPulses?: (events: PulseEventRef[]) => void;
   onError?: (message: string) => void;
   onDone?: (data: Record<string, unknown>) => void;
+}
+
+// ── pulses ────────────────────────────────────────────────────────────────
+
+export type PulseStatus = "proposed" | "active" | "paused" | "rejected";
+
+export interface Pulse {
+  id: string;
+  name: string;
+  recipe: string;
+  sha256: string;
+  pending_sha256: string | null;
+  device: string;
+  schedule: string;
+  condition_kind: "new" | "changed" | "code" | "llm" | string;
+  condition: string | null;
+  interrupt: boolean;
+  status: PulseStatus | string;
+  paused_reason: string | null;
+  failures: number;
+  repairs: number;
+  entries: number | null;
+  last_error: string | null;
+  next_run_at: string | null;
+  last_run_at: string | null;
+  last_alert_at: string | null;
+  origin_conversation: string | null;
+  display?: PulseDisplay | null;
+  run_requested?: boolean;
+  created_at: string | null;
+}
+
+export type PulseColumnType = "text" | "number" | "link" | "date" | "image" | "tag";
+
+export interface PulseColumn {
+  field: string;
+  type: PulseColumnType;
+  label?: string;
+  hidden?: boolean;
+  /** `spark`: a sparkline of the entry's history next to the value. */
+  chart?: "spark";
+}
+
+export interface PulseChart {
+  kind: "line" | "bar" | "spark";
+  /** A run counter (`count`, `new`, `changed`, `gone`, `alerted`) or `field.max|min|avg|sum`. */
+  y: string;
+}
+
+/** How a pulse's feed renders (`browse_pulses.display`). */
+export interface PulseDisplay {
+  title: string | null;
+  link: string | null;
+  image?: string | null;
+  columns: PulseColumn[];
+  sort?: { field: string | null; desc: boolean };
+  view: "table" | "cards";
+  charts: PulseChart[];
+  inferred?: boolean;
+}
+
+export type PulseEntryStatus = "current" | "all" | "unread" | "alerted" | "saved" | "gone" | "new";
+
+export interface PulseEntry {
+  key: string;
+  data: Record<string, unknown>;
+  first_seen_at: string | null;
+  last_seen_at: string | null;
+  changed_at: string | null;
+  gone_at: string | null;
+  alerted_at: string | null;
+  read: boolean;
+  saved: boolean;
+  /** Appeared / changed in the latest run. */
+  fresh: boolean;
+  updated: boolean;
+  history: ({ t: string } & Record<string, number | string>)[];
+}
+
+export interface PulseEntries {
+  entries: PulseEntry[];
+  total: number;
+  totals: Record<PulseEntryStatus, number>;
+  display: PulseDisplay | null;
+  previous_run_at: string | null;
+}
+
+export interface PulseRun {
+  t: string;
+  count: number;
+  new: number;
+  changed: number;
+  gone: number;
+  alerted: number;
+  metrics: Record<string, { min: number; max: number; avg: number; sum: number }>;
+}
+
+export type PulseMark = "read" | "unread" | "save" | "unsave";
+
+/** Who else gets a pulse's news (`browse_pulse_subscriptions`). */
+export interface PulseSubscription {
+  id: string;
+  pulse_id: string;
+  target_kind: "chat" | "board";
+  target_ref: string;
+  mode: "alert" | "digest";
+  cron_expression: string | null;
+  react: boolean;
+  last_delivered_at: string | null;
+  label?: string | null;
+  chat_id?: string | null;
+  /** The chat's conversation key (a board's: its board chat). */
+  conversation?: string | null;
+}
+
+export interface PulseSubscribe {
+  target_kind: "chat" | "board";
+  /** A portal chat id or conversation key, or a board name. */
+  target_ref: string;
+  mode?: "alert" | "digest";
+  cron?: string | null;
+  react?: boolean;
+}
+
+export interface PulseRow extends Pulse {
+  open_alerts?: number;
+  unread?: number;
+  subscribers?: PulseSubscription[];
+  proposal_item_id?: string | null;
+  chat?: { id: string; title: string } | null;
+}
+
+export interface PulseEvent {
+  id: string;
+  pulse_id: string;
+  kind: string;
+  actor: "agent" | "user" | "system" | string;
+  text: string;
+  item_id: string | null;
+  data: Record<string, unknown>;
+  conversation: string | null;
+  delivered: boolean;
+  created_at: string | null;
+}
+
+export interface PulseRecipeInfo {
+  slug: string;
+  name?: string;
+  path?: string;
+  start_url?: string;
+  origins?: string[];
+  read_only?: boolean;
+  id_field?: string;
+  steps?: string;
+  sha256?: string;
+  approved?: boolean;
+  fields?: string[];
+  error?: string;
+}
+
+export interface PulseDetail extends PulseRow {
+  recipe_info: PulseRecipeInfo;
+  sample: Record<string, unknown>[];
+  events: PulseEvent[];
+}
+
+/** What a chat message carries about a pulse (`context.pulse` / `pulse_events`). */
+export interface PulseEventRef {
+  id: string;
+  pulse_id: string;
+  kind: string;
+  text?: string;
+  name?: string;
+  item_id?: string | null;
 }
 
 // ── inbox ─────────────────────────────────────────────────────────────────
@@ -1276,7 +1454,9 @@ export type BrainKind =
   | "person"
   | "session"
   | "scrap"
-  | "note";
+  | "note"
+  /** A pulse entry the board watches (external news). */
+  | "wire";
 
 export type BrainRole =
   | "mentions"
@@ -1785,6 +1965,26 @@ export interface PortalApi {
   emergenceSubject(id: string): Promise<EmergenceSubjectDetail>;
   emergenceStatus(id: string, status: EmergenceStatus): Promise<{ subject: EmergenceSubject }>;
   emergenceCouncil(id: string): Promise<{ started: string }>;
+
+  /** Messages after *afterSeq* (cards pulses posted since the last look). */
+  chatMessagesSince(id: string, afterSeq: number): Promise<Message[]>;
+
+  listPulses(status?: string): Promise<PulseRow[]>;
+  getPulse(id: string): Promise<PulseDetail>;
+  pulseAction(id: string, action: "pause" | "resume" | "run" | "approve" | "reject"): Promise<unknown>;
+  deletePulse(id: string): Promise<void>;
+  undoPulseEvent(eventId: string): Promise<Pulse>;
+  pulseChat(id: string): Promise<{ chat_id: string; created: boolean; pulse: Pulse }>;
+  pulseEntries(
+    id: string,
+    opts?: { status?: PulseEntryStatus; q?: string; since?: string; limit?: number },
+  ): Promise<PulseEntries>;
+  markPulseEntries(id: string, action: PulseMark, keys?: string[] | null): Promise<{ changed: number; unread: number }>;
+  pulseSeries(id: string): Promise<PulseRun[]>;
+  pulseEvent(eventId: string): Promise<PulseEvent>;
+  subscribePulse(id: string, body: PulseSubscribe): Promise<{ subscription: PulseSubscription }>;
+  unsubscribePulse(subId: string): Promise<{ subscription: PulseSubscription }>;
+  setPulseDisplay(id: string, display: PulseDisplay): Promise<{ pulse: Pulse; event: PulseEvent | null }>;
 
   getJob(id: string): Promise<Job>;
   jobEvents(onJob: (job: Job) => void, signal?: AbortSignal): Promise<void>;

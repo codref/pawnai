@@ -8,6 +8,8 @@ import { kindMeta } from "@/lib/brainmap/boards";
 import { hashSeed } from "@/lib/brainmap/physics";
 import { kindLabel } from "@/lib/inbox";
 import { formatClock } from "@/lib/audio";
+import { hostOf } from "@/lib/blocks";
+import { openPreview } from "@/lib/linkPreview";
 
 const props = withDefaults(
   defineProps<{
@@ -85,6 +87,7 @@ const verbs = computed(() => {
   const a = new Set(props.node.actions);
   const out: { verb: string; icon: string; label: string; hot?: boolean }[] = [];
   if (a.has("accept")) out.push({ verb: "accept", icon: "verified", label: "Accept" });
+  if (props.node.kind === "wire" && a.has("pin")) out.push({ verb: "pin", icon: "push_pin", label: "Keep it on this board" });
   if (sendable.value) out.push({ verb: "pin_to", icon: "move_to_inbox", label: "Send to a board (drag it onto one, or P)" });
   for (const v of ITEM_VERBS) if (a.has(v.verb)) out.push(v);
   if (a.has("spill")) out.push({ verb: "spill", icon: "unfold_more_double", label: "Pull the thread" });
@@ -92,6 +95,15 @@ const verbs = computed(() => {
   if (a.has("dismiss")) out.push({ verb: "dismiss", icon: "local_fire_department", label: "Burn", hot: true });
   else if (a.has("ignore")) out.push({ verb: "ignore", icon: "local_fire_department", label: "Burn", hot: true });
   return out;
+});
+
+const wireUrl = computed(() => (props.node.kind === "wire" && typeof props.node.meta.url === "string" ? props.node.meta.url : ""));
+const wireFields = computed(() => {
+  if (props.node.kind !== "wire") return [];
+  const f = (props.node.meta.fields ?? {}) as Record<string, unknown>;
+  return Object.entries(f)
+    .filter(([k, v]) => !["id", "title", "name", "url", "link"].includes(k) && (typeof v === "number" || (typeof v === "string" && v.length <= 24 && !v.startsWith("http"))))
+    .slice(0, 3);
 });
 
 const time = computed(() => {
@@ -143,6 +155,8 @@ const time = computed(() => {
       <div class="hdr">
         <span class="stamp">{{ stamp }}</span>
         <span v-if="node.meta.new" class="chip new">NEW</span>
+        <span v-if="node.kind === 'wire' && node.status === 'alert'" class="chip hot">ALERT</span>
+        <span v-else-if="node.kind === 'wire' && node.status === 'new'" class="chip new">UNREAD</span>
         <span v-if="filedOn" class="chip filed">FILED<q-tooltip>On {{ filedOn }}</q-tooltip></span>
         <span v-if="node.meta.proposal_id" class="chip ghost">{{ node.origin === "night" ? "NIGHT SHIFT" : "PAWN PROPOSES" }}</span>
         <span v-if="direction" class="chip" :class="direction.toLowerCase()">{{ direction }}</span>
@@ -165,6 +179,11 @@ const time = computed(() => {
           :title="`${a.health}: ${a.text}`"
         />
         <span class="label">ASSUMPTIONS</span>
+      </div>
+      <div v-if="node.kind === 'wire'" class="wire" @pointerdown.stop>
+        <span class="feed">◈ {{ node.meta.pulse_name || "pulse" }}</span>
+        <a v-if="wireUrl" class="host" :href="wireUrl" target="_blank" rel="noopener noreferrer" @click.prevent="openPreview(wireUrl)">{{ hostOf(wireUrl) }}</a>
+        <span v-for="[k, v] in wireFields" :key="k" class="field">{{ k }} {{ v }}</span>
       </div>
       <div v-if="node.quote && (node.kind === 'item' || node.kind === 'scrap')" class="quote">“{{ node.quote }}”</div>
       <div v-else-if="node.body && (node.kind === 'hypothesis' || node.kind === 'note')" class="quote">{{ node.body }}</div>
@@ -397,6 +416,32 @@ const time = computed(() => {
 .kind-note {
   background: linear-gradient(135deg, #22201a, #17150f);
   border-color: rgba(244, 241, 222, 0.28);
+}
+.kind-wire {
+  background:
+    repeating-linear-gradient(0deg, rgba(61, 255, 240, 0.035) 0 1px, transparent 1px 3px),
+    linear-gradient(135deg, #0d1c1f, #0a1214);
+  border-color: rgba(61, 255, 240, 0.35);
+}
+.wire {
+  margin-top: 5px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-family: var(--pawn-mono);
+  font-size: 10.5px;
+  color: #7fd9d2;
+}
+.wire .host {
+  color: #3dfff0;
+  text-decoration: none;
+  text-shadow: 0 0 6px rgba(61, 255, 240, 0.5);
+}
+.wire .host:hover {
+  text-decoration: underline;
+}
+.wire .field {
+  color: #b8cfd6;
 }
 .kind-scrap {
   font-size: 11.5px;

@@ -6,6 +6,7 @@ Does not own: queue ack/nack or schedule-fire status (callers handle that).
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import logging
 from dataclasses import dataclass
@@ -115,11 +116,12 @@ async def run_agent_turn(
             return AgentRunResult(run_id=run_id, response=reply)
 
         vault_paths: list[str] = []
+        turn_prompt = await _with_pulse_brief(cfg, session_id, prompt)
         with lineage_env(run_id, depth=depth, event_id=event_id or run_id):
             try:
                 reply = await registry.handle_turn(
                     session_id,
-                    prompt,
+                    turn_prompt,
                     effective_cfg,
                     cfg.db_dsn,
                     on_progress=on_progress,
@@ -142,6 +144,25 @@ async def run_agent_turn(
     except Exception as exc:
         update_agent_run(cfg.db_dsn, run_id, "failed", error=str(exc))
         raise
+
+
+async def _with_pulse_brief(cfg: Any, session_id: str, prompt: str) -> str:
+    """Prefix the turn with this conversation's pulses and their news, if any.
+
+    Pulses belong to the chat that proposed them (docs/BROWSE.md); this is how
+    the agent there learns about alerts, repairs and the user's approvals
+    between turns. Never fails the turn.
+    """
+    try:
+        from pawn_server.core.pulses import conversation_brief  # noqa: PLC0415
+
+        brief = await asyncio.to_thread(conversation_brief, cfg.db_dsn, session_id)
+    except Exception as exc:  # noqa: BLE001 — no pulse tables yet, or a DB hiccup
+        logger.debug("pulse brief skipped for %s: %s", session_id, exc)
+        return prompt
+    if not brief:
+        return prompt
+    return f"## Pulses from this chat\n{brief}\n\n{prompt}"
 
 
 def _publish_vault_writes(paths: list[str], *, source: str, run_id: str) -> None:

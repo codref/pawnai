@@ -10,8 +10,10 @@ Assumption: CliTool children inherit the server/CLI process environment, so
 
 from __future__ import annotations
 
+import dataclasses
 import sys
 from pathlib import Path
+from typing import Any
 
 from sallm import CliTool
 
@@ -22,6 +24,39 @@ _CLI_DIR = Path(__file__).resolve().parent.parent / "tools" / "cli"
 def _cli_argv(script_name: str) -> list[str]:
     """Build argv for ``python path/to/cli/<script_name>``."""
     return [sys.executable, str(_CLI_DIR / script_name)]
+
+
+#: Tools that record or prefer the conversation they run in (see
+#: :func:`bind_conversation`).
+CONVERSATION_TOOLS = (
+    "pulse_propose",
+    "pulses_list",
+    "pulse_show",
+    "pulse_update",
+    "pulse_subscribe",
+)
+
+
+def bind_conversation(
+    tools: dict[str, CliTool] | list[Any], conversation: str
+) -> dict[str, CliTool] | list[Any]:
+    """Fix ``--conversation KEY`` on the tools that need it.
+
+    Agents are built per conversation, so the key is known when the tools are
+    chosen; the tool process never has to guess (or be told by the model).
+    Accepts the registry as a dict or a list (profiles return either).
+    """
+    if not conversation:
+        return tools
+
+    def bind(tool: Any) -> Any:
+        if isinstance(tool, CliTool) and tool.name in CONVERSATION_TOOLS:
+            return dataclasses.replace(tool, argv=[*tool.argv, "--conversation", conversation])
+        return tool
+
+    if isinstance(tools, dict):
+        return {name: bind(tool) for name, tool in tools.items()}
+    return [bind(tool) for tool in tools]
 
 
 def build_pawn_clitools() -> dict[str, CliTool]:
@@ -448,8 +483,10 @@ def build_pawn_clitools() -> dict[str, CliTool]:
             summary=(
                 "Save a reusable browser recipe and dry-run it. Required: --name "
                 "TEXT --start-url URL --steps 'what it does, in plain words' "
-                "--script-file @note with a ```file note block holding the JS "
-                "(body of an async function; `page` is already on the start URL; "
+                "--script-file @script with a ```file script block holding the JS "
+                "(several recipes in one step need one block name each, e.g. "
+                "@cves_js / @threats_js: same-name blocks overwrite each other; "
+                "the JS is the body of an async function; `page` is already on the start URL; "
                 "use page.$$eval / page.locator / page.evaluate; return a list of "
                 "objects each with a stable id, or one object; never use context, "
                 "newPage or browse.*). Optional: --allow HOST,HOST --id-field NAME "
@@ -475,13 +512,73 @@ def build_pawn_clitools() -> dict[str, CliTool]:
                 "each entry; prev.<field> is the last value; functions num, len, "
                 "lower, contains) | llm --criteria 'what matters to the user'. "
                 "--interrupt notifies instead of only adding an inbox Item. Optional: "
-                "--name TEXT --device NAME. Nothing runs until the user approves it."
+                "--name TEXT --device NAME. Nothing runs until the user approves it. "
+                "Proposing the same recipe again from this chat updates its waiting "
+                "proposal rather than adding another pulse."
             ),
         ),
         "pulses_list": CliTool(
             name="pulses_list",
             argv=[*_cli_argv("recipes.py"), "list"],
-            summary="List pulses: status, schedule, condition, last run, last alert, errors.",
+            summary=(
+                "List pulses: status, schedule, condition, last run, last alert, errors. "
+                "This conversation's pulses come first; --all lists every pulse."
+            ),
+        ),
+        "pulse_show": CliTool(
+            name="pulse_show",
+            argv=[*_cli_argv("recipes.py"), "show"],
+            summary=(
+                "One pulse in detail: recipe, schedule, condition, recent runs and "
+                "events, and a sample of the entries it last saw (use it to answer "
+                "'why didn't it alert?'). Required: --pulse ID."
+            ),
+        ),
+        "pulse_update": CliTool(
+            name="pulse_update",
+            argv=[*_cli_argv("recipes.py"), "update"],
+            summary=(
+                "Change a pulse when the user asks: --pulse ID plus any of --pause, "
+                "--resume, --run-now, --every 2h | --cron EXPR, --when new|changed|code "
+                "--expr '…'|llm --criteria '…', --interrupt / --no-interrupt, --name TEXT, "
+                "--device NAME, --display JSON (how its feed renders: {title, link, "
+                "columns: [{field, type: text|number|link|date|image|tag, label, hidden}], "
+                "sort: '-score', view: table|cards, charts: [{kind: line|bar, y: count|new|"
+                "FIELD.max}]}). Applied at once; the user sees a card with Undo. "
+                "--delete needs --confirm ID and the user's yes in chat first. It cannot "
+                "approve recipes: that is only the user's."
+            ),
+        ),
+        "pulse_feed": CliTool(
+            name="pulse_feed",
+            argv=[*_cli_argv("recipes.py"), "feed"],
+            summary=(
+                "Read what a pulse has seen: each entry's [key], title, link, fields, "
+                "score/price trend, when first seen, and ALERT / unread / saved flags. "
+                "Required: --pulse ID. Optional: --status current (default) | unread | "
+                "alerted | new (appeared in the last run) | saved | gone | all, --since "
+                "24h|7d, --q TEXT, --limit N, --json. Use it to talk about the content "
+                "(open a link with browser_read when the title is not enough)."
+            ),
+        ),
+        "pulse_mark": CliTool(
+            name="pulse_mark",
+            argv=[*_cli_argv("recipes.py"), "mark"],
+            summary=(
+                "Mark pulse entries after you covered them: --pulse ID --keys 'K1|K2' "
+                "(the [key]s from pulse_feed) or --all, plus --read | --unread | --save."
+            ),
+        ),
+        "pulse_subscribe": CliTool(
+            name="pulse_subscribe",
+            argv=[*_cli_argv("recipes.py"), "subscribe"],
+            summary=(
+                "Send a pulse's news somewhere else when the user asks: --pulse ID and "
+                "either nothing (this chat) or --board NAME. --digest (daily batch at 8, "
+                "or --cron EXPR) instead of every alert; --react to have Pawn read the "
+                "entries and react (in a chat: a short take on what matters; on a board: "
+                "ghost proposals). --unsubscribe removes it."
+            ),
         ),
         "browser_close": CliTool(
             name="browser_close",

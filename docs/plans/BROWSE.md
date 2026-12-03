@@ -366,6 +366,11 @@ live entirely in this repo; the desktop bridge needs `pawnai-assistant` changes.
    section, and triage labels (`target_kind: pulse`, no embedding, recorded
    with emergence off too) that the `llm` condition reads back as examples.
    Tool names differ from 6.1: `recipe_run` instead of `browser_run`.
+   Then chat-first management (2026-12-03): pulses belong to the chat that
+   proposed them; `pulse_show` / `pulse_update` (applied at once, Undo on a
+   card), an event log (`browse_pulse_events`, migration 0039), cards posted
+   into the chat, a per-turn "Pulses from this chat" brief, and the portal
+   Pulses tab for overview and quick actions.
 4. **Your desktop.** Server side done 2026-12-03: `runs_on` / `--device`
    `my-browser | any` routing (`pawn_server/core/browser/routing.py`), the
    device recipe endpoint, and `contracts/browse/`. The assistant side (bridge,

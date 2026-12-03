@@ -25,6 +25,7 @@ export const KIND_META: Record<BrainKind, KindMeta> = {
   session: { label: "Tape", pin: "#8fa3b8", w: 190, h: 92 },
   scrap: { label: "Evidence", pin: "#ff3b5c", w: 190, h: 96 },
   note: { label: "Note", pin: "#f4f1de", w: 230, h: 132, stamp: "NOTE" },
+  wire: { label: "Wire", pin: "#3dfff0", w: 240, h: 112, stamp: "WIRE" },
 };
 
 export function kindMeta(kind: string): KindMeta {

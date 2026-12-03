@@ -88,3 +88,55 @@ export function renderMarkdown(text: string): string {
   const html = md.render(text ?? "");
   return DOMPurify.sanitize(html, { ADD_ATTR: ["target", "data-wikilink"] });
 }
+
+// ── pawn-block fences ─────────────────────────────────────────────────────
+// ```pawn-block
+// {"type": "pulse", "pulse": "3ff213aad3", "status": "unread"}
+// ```
+// renders a live block (components/blocks/BlockView.vue) instead of a code
+// block: a pulse feed, a sortable table, a chart, a row of numbers. In the
+// vault (Obsidian) the fence stays a plain JSON code block.
+
+export type BlockSpec =
+  | { type: "pulse"; pulse: string; status?: string; mode?: "full" | "compact" }
+  | { type: "table"; rows: Record<string, unknown>[]; columns?: (string | { field: string; label?: string; type?: string })[]; sort?: string; title?: string }
+  | { type: "chart"; kind?: "line" | "bar"; label?: string; points: { t?: string | number; x?: string | number; v?: number; y?: number }[] }
+  | { type: "stat"; items: { label: string; value: string | number; hint?: string }[] };
+
+export type Segment = { kind: "md"; text: string } | { kind: "block"; spec: BlockSpec; raw: string };
+
+const FENCE = /^```pawn-block[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t]*$/gm;
+
+export function parseBlock(raw: string): BlockSpec | null {
+  let spec: unknown;
+  try {
+    spec = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!spec || typeof spec !== "object") return null;
+  const s = spec as Record<string, unknown>;
+  if (s.type === "pulse" && typeof s.pulse === "string" && s.pulse) return s as BlockSpec;
+  if (s.type === "table" && Array.isArray(s.rows)) return s as BlockSpec;
+  if (s.type === "chart" && Array.isArray(s.points)) return s as BlockSpec;
+  if (s.type === "stat" && Array.isArray(s.items)) return s as BlockSpec;
+  return null;
+}
+
+/** Markdown and pawn-block fences, in order; a fence that does not parse stays Markdown. */
+export function splitBlocks(text: string): Segment[] {
+  const src = text ?? "";
+  if (!src.includes("```pawn-block")) return [{ kind: "md", text: src }];
+  const out: Segment[] = [];
+  let last = 0;
+  for (const m of src.matchAll(FENCE)) {
+    const spec = parseBlock(m[1]);
+    if (!spec) continue;
+    const at = m.index ?? 0;
+    if (at > last) out.push({ kind: "md", text: src.slice(last, at) });
+    out.push({ kind: "block", spec, raw: m[1] });
+    last = at + m[0].length;
+  }
+  if (last < src.length) out.push({ kind: "md", text: src.slice(last) });
+  return out.filter((s) => s.kind === "block" || s.text.trim());
+}

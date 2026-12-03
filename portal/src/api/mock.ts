@@ -5,6 +5,7 @@ import { applyByteRange, silentWav, wavBlob } from "@/lib/wav";
 import { MockBrainmap, mockObservationId } from "./mockBrainmap";
 import { MockBoards } from "./mockBoards";
 import { MockDrops } from "./mockDrops";
+import { MockPulses } from "./mockPulses";
 import {
   HttpError,
   type Annotation,
@@ -78,6 +79,17 @@ import {
   type FolderPatch,
   type FolderTree,
   type Message,
+  type Pulse,
+  type PulseDetail,
+  type PulseDisplay,
+  type PulseEntries,
+  type PulseEntryStatus,
+  type PulseEvent,
+  type PulseMark,
+  type PulseRow,
+  type PulseRun,
+  type PulseSubscribe,
+  type PulseSubscription,
   type MessageCreate,
   type ModelCatalog,
   type PortalApi,
@@ -448,6 +460,7 @@ export class MockApi implements PortalApi {
   private brain = new MockBrainmap(() => this.items);
   private boards = new MockBoards(() => this.brain.graph());
   private drops = new MockDrops();
+  private pulses = new MockPulses();
   private overrides: Record<string, unknown> = {};
   private running: Record<string, unknown> = { ...MOCK_YAML };
   private sessionRows: SessionDetail[] = [];
@@ -463,6 +476,51 @@ export class MockApi implements PortalApi {
   constructor() {
     this.seed();
     this.seedAssistants();
+    this.seedPulses();
+  }
+
+  /** A chat that started the mock pulses, with an alert card in it. */
+  private seedPulses(): void {
+    const c = this.addChat("Watch TV prices", null, ["home/shopping"], 15);
+    const pulses = this.pulses.linkAll(c.conversation_key);
+    this.pulses.post = (p, ev) => this.postPulseCard(c.id, p.id, p.name, ev.id, ev.kind, ev.text, ev.item_id);
+    this.pushMessages(c.id, [
+      ["user", "Tell me when a 55 inch TV drops under 500 euro"],
+      ["assistant", "I wrote the recipe **TV 55** and proposed a pulse that checks every hour. Approve it on the card."],
+    ]);
+    const tv = pulses[0];
+    const msgs = this.messages.get(c.id) ?? [];
+    const propose = this.pulses.eventsFor(tv.id).find((e) => e.kind === "proposed");
+    if (propose) msgs[msgs.length - 1].context = { pulse_events: [{ id: propose.id, pulse_id: tv.id, kind: "proposed", text: propose.text }] };
+    const alert = this.pulses.eventsFor(tv.id).find((e) => e.kind === "alert");
+    if (alert) this.postPulseCard(c.id, tv.id, tv.name, alert.id, "alert", alert.text, alert.item_id);
+  }
+
+  private postPulseCard(
+    chatId: string,
+    pulseId: string,
+    name: string,
+    eventId: string,
+    kind: string,
+    text: string,
+    itemId: string | null,
+  ): void {
+    const list = this.messages.get(chatId) ?? [];
+    const label: Record<string, string> = { alert: "alert", run: "ran", paused: "paused", repaired: "repaired", recipe_changed: "recipe changed" };
+    list.push({
+      id: uid(),
+      chat_id: chatId,
+      seq: list.length,
+      role: "assistant",
+      content: `**Pulse ${name}** · ${label[kind] ?? kind}: ${text}`,
+      context: { pulse: { id: pulseId, name, event_id: eventId, kind, item_id: itemId } },
+      run_id: null,
+      model: null,
+      created_at: nowIso(),
+    });
+    this.messages.set(chatId, list);
+    const chat = this.chats.get(chatId);
+    if (chat) chat.last_message_at = nowIso();
   }
 
   private seedAssistants(): void {
@@ -808,7 +866,100 @@ export class MockApi implements PortalApi {
       message_count: msgs.length,
       messages: msgs.map((m) => ({ ...m, context: { ...m.context } })),
       side_chats: [...this.chats.values()].filter((x) => x.parent_chat_id === id),
+      pulse_count: this.pulses.count(c.conversation_key),
     };
+  }
+
+  async chatMessagesSince(id: string, afterSeq: number): Promise<Message[]> {
+    await sleep(40);
+    this.chat(id);
+    return (this.messages.get(id) ?? []).filter((m) => m.seq > afterSeq).map((m) => ({ ...m, context: { ...m.context } }));
+  }
+
+  async listPulses(status?: string): Promise<PulseRow[]> {
+    await sleep(80);
+    const rows = this.pulses.list(status);
+    for (const r of rows) {
+      const chat = [...this.chats.values()].find((c) => c.conversation_key === r.origin_conversation);
+      r.chat = chat ? { id: chat.id, title: chat.title } : null;
+    }
+    return rows;
+  }
+
+  async getPulse(id: string): Promise<PulseDetail> {
+    await sleep(80);
+    const d = this.pulses.detail(id);
+    const chat = [...this.chats.values()].find((c) => c.conversation_key === d.origin_conversation);
+    d.chat = chat ? { id: chat.id, title: chat.title } : null;
+    return d;
+  }
+
+  async pulseAction(id: string, action: "pause" | "resume" | "run" | "approve" | "reject"): Promise<unknown> {
+    await sleep(120);
+    return this.pulses.action(id, action);
+  }
+
+  async deletePulse(id: string): Promise<void> {
+    await sleep(80);
+    this.pulses.remove(id);
+  }
+
+  async pulseEntries(id: string, opts: { status?: PulseEntryStatus; q?: string } = {}): Promise<PulseEntries> {
+    await sleep(60);
+    return this.pulses.entries(id, opts);
+  }
+
+  async markPulseEntries(id: string, action: PulseMark, keys: string[] | null = null): Promise<{ changed: number; unread: number }> {
+    await sleep(40);
+    return this.pulses.mark(id, action, keys);
+  }
+
+  async subscribePulse(id: string, body: PulseSubscribe): Promise<{ subscription: PulseSubscription }> {
+    await sleep(60);
+    const chat = this.chats.get(body.target_ref);
+    const board = body.target_kind === "board" ? (await this.listBoards()).find((b) => b.name === body.target_ref) : null;
+    return {
+      subscription: this.pulses.subscribe(id, body, {
+        label: chat?.title ?? board?.title ?? body.target_ref,
+        conversation: chat?.conversation_key ?? (body.target_kind === "chat" ? body.target_ref : null),
+        chat_id: chat?.id ?? null,
+      }),
+    };
+  }
+
+  async unsubscribePulse(subId: string): Promise<{ subscription: PulseSubscription }> {
+    await sleep(40);
+    return { subscription: this.pulses.unsubscribe(subId) };
+  }
+
+  async pulseEvent(eventId: string): Promise<PulseEvent> {
+    await sleep(30);
+    return this.pulses.event(eventId);
+  }
+
+  async pulseSeries(id: string): Promise<PulseRun[]> {
+    await sleep(40);
+    return this.pulses.series(id);
+  }
+
+  async setPulseDisplay(id: string, display: PulseDisplay): Promise<{ pulse: Pulse; event: PulseEvent | null }> {
+    await sleep(60);
+    return this.pulses.setDisplay(id, display);
+  }
+
+  async undoPulseEvent(eventId: string): Promise<Pulse> {
+    await sleep(80);
+    return this.pulses.undo(eventId);
+  }
+
+  async pulseChat(id: string): Promise<{ chat_id: string; created: boolean; pulse: Pulse }> {
+    await sleep(80);
+    const p = this.pulses.pulse(id);
+    const found = [...this.chats.values()].find((c) => c.conversation_key === p.origin_conversation);
+    if (found) return { chat_id: found.id, created: false, pulse: p };
+    const c = this.addChat(`Pulse: ${p.name}`, null, ["pulse"], 0);
+    c.origin = { kind: "pulse", ref: p.id, quote: p.name };
+    return { chat_id: c.id, created: true, pulse: this.pulses.setChat(id, c.conversation_key) };
   }
 
   async patchChat(id: string, body: ChatPatch): Promise<Chat> {
@@ -945,6 +1096,14 @@ export class MockApi implements PortalApi {
         });
         reply.context = { ...reply.context, board_proposals: [p.id] };
         h.onBoard?.({ board: boardName, proposals: [p] });
+      }
+      const tv = this.pulses.count(chat.conversation_key) ? this.pulses.first() : undefined;
+      if (tv && /pulse|alert|every|under|pause/i.test(text)) {
+        // Mock agent: a pulse change applied in chat, shown as a card with Undo.
+        const ev = this.pulses.edit(tv.id, /every/i.test(text) ? { schedule: "every 2h" } : { condition: "num(price) < 400" });
+        const ref = { id: ev.id, pulse_id: tv.id, kind: ev.kind, text: ev.text };
+        reply.context = { ...reply.context, pulse_events: [ref] };
+        h.onPulses?.([ref]);
       }
       list.push(reply);
       chat.last_message_at = nowIso();

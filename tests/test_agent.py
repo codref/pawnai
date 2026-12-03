@@ -10,7 +10,8 @@ class TestAgentConfig:
         cfg = AgentConfig()
         assert cfg.backend == "copilot"
         assert "postgres" in cfg.db_dsn
-        assert cfg.sallm.max_steps == 8
+        assert cfg.sallm.max_steps == 60
+        assert cfg.sallm.soft_max_steps == 25
         assert cfg.sallm.profile == "large.yaml"
         assert cfg.litellm_model.startswith("openai/")
 

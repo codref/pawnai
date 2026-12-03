@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // Coworker item card shared by the Inbox and, later, the session and Day agenda.
 import type { InboxItem, ItemAction } from "@/api";
-import { openBrainmap, openFile, openSession } from "@/router";
+import { openBrainmap, openFile, openPulses, openSession } from "@/router";
+import { usePulsesStore } from "@/stores/pulses";
 import { relativeTime, fullTime } from "@/lib/time";
 import { vTarget, type Target } from "@/lib/targets";
 import {
@@ -133,6 +134,22 @@ function act(action: ItemAction, arg?: string): void {
           label="Open session"
           @click="openSession(item.source_ref, {}, 'items')"
         />
+        <template v-if="item.source_kind === 'pulse' && item.source_ref">
+          <q-btn
+            flat
+            dense
+            no-caps
+            size="sm"
+            icon="forum"
+            label="Open chat"
+            @click="usePulsesStore().openPulseChat(item.source_ref)"
+          >
+            <q-tooltip>The pulse's chat: change it by talking to Pawn there</q-tooltip>
+          </q-btn>
+          <q-btn flat dense round size="sm" icon="monitor_heart" aria-label="Open in Pulses" @click="openPulses(item.source_ref)">
+            <q-tooltip>Open in Pulses</q-tooltip>
+          </q-btn>
+        </template>
         <q-btn
           v-if="sourceLink && item.source_ref"
           flat

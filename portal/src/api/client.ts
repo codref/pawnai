@@ -105,6 +105,19 @@ import {
   type SpeakerPatch,
   type SpeakerPeopleResult,
   type SpeakerSummary,
+  type Message,
+  type Pulse,
+  type PulseDetail,
+  type PulseDisplay,
+  type PulseEntries,
+  type PulseEntryStatus,
+  type PulseEvent,
+  type PulseEventRef,
+  type PulseMark,
+  type PulseRow,
+  type PulseRun,
+  type PulseSubscribe,
+  type PulseSubscription,
 } from "./types";
 
 export type TokenProvider = () => string;
@@ -169,6 +182,9 @@ export function dispatchChatEvent(ev: SseEvent, h: ChatStreamHandlers): void {
         title: String(data.title ?? ""),
         tags: Array.isArray(data.tags) ? data.tags.map(String) : [],
       });
+      break;
+    case "pulses":
+      h.onPulses?.(Array.isArray(data.events) ? (data.events as PulseEventRef[]) : []);
       break;
     case "board":
       h.onBoard?.({
@@ -897,6 +913,74 @@ export class HttpApi implements PortalApi {
 
   emergenceCouncil(id: string): Promise<{ started: string }> {
     return this.json("POST", `/v1/emergence/subjects/${encodeURIComponent(id)}/council`);
+  }
+
+  async chatMessagesSince(id: string, afterSeq: number): Promise<Message[]> {
+    const body = await this.json<{ data: Message[] }>(
+      "GET",
+      `/v1/portal/chats/${encodeURIComponent(id)}/messages${qs({ after_seq: afterSeq })}`,
+    );
+    return body.data;
+  }
+
+  async listPulses(status?: string): Promise<PulseRow[]> {
+    const body = await this.json<{ data: PulseRow[] }>("GET", `/v1/portal/pulses${qs({ status })}`);
+    return body.data;
+  }
+
+  getPulse(id: string): Promise<PulseDetail> {
+    return this.json<PulseDetail>("GET", `/v1/portal/pulses/${encodeURIComponent(id)}`);
+  }
+
+  pulseAction(id: string, action: "pause" | "resume" | "run" | "approve" | "reject"): Promise<unknown> {
+    return this.json("POST", `/v1/portal/pulses/${encodeURIComponent(id)}/${action}`);
+  }
+
+  async deletePulse(id: string): Promise<void> {
+    await this.json("DELETE", `/v1/portal/pulses/${encodeURIComponent(id)}`);
+  }
+
+  undoPulseEvent(eventId: string): Promise<Pulse> {
+    return this.json<Pulse>("POST", `/v1/portal/pulses/events/${encodeURIComponent(eventId)}/undo`);
+  }
+
+  pulseChat(id: string): Promise<{ chat_id: string; created: boolean; pulse: Pulse }> {
+    return this.json("POST", `/v1/portal/pulses/${encodeURIComponent(id)}/chat`);
+  }
+
+  pulseEntries(
+    id: string,
+    opts: { status?: PulseEntryStatus; q?: string; since?: string; limit?: number } = {},
+  ): Promise<PulseEntries> {
+    return this.json<PulseEntries>(
+      "GET",
+      `/v1/portal/pulses/${encodeURIComponent(id)}/entries${qs({ ...opts })}`,
+    );
+  }
+
+  markPulseEntries(id: string, action: PulseMark, keys: string[] | null = null): Promise<{ changed: number; unread: number }> {
+    return this.json("POST", `/v1/portal/pulses/${encodeURIComponent(id)}/entries/mark`, { action, keys });
+  }
+
+  subscribePulse(id: string, body: PulseSubscribe): Promise<{ subscription: PulseSubscription }> {
+    return this.json("POST", `/v1/portal/pulses/${encodeURIComponent(id)}/subscriptions`, body);
+  }
+
+  unsubscribePulse(subId: string): Promise<{ subscription: PulseSubscription }> {
+    return this.json("DELETE", `/v1/portal/pulses/subscriptions/${encodeURIComponent(subId)}`);
+  }
+
+  pulseEvent(eventId: string): Promise<PulseEvent> {
+    return this.json<PulseEvent>("GET", `/v1/portal/pulses/events/${encodeURIComponent(eventId)}`);
+  }
+
+  async pulseSeries(id: string): Promise<PulseRun[]> {
+    const body = await this.json<{ data: PulseRun[] }>("GET", `/v1/portal/pulses/${encodeURIComponent(id)}/series`);
+    return body.data;
+  }
+
+  setPulseDisplay(id: string, display: PulseDisplay): Promise<{ pulse: Pulse; event: PulseEvent | null }> {
+    return this.json("PATCH", `/v1/portal/pulses/${encodeURIComponent(id)}/display`, { display });
   }
 
   getJob(id: string): Promise<Job> {

@@ -40,5 +40,33 @@ export const useComposerStore = defineStore("composer", () => {
     return q;
   }
 
-  return { notes, quotes, notesFor, addNote, removeNote, clearNotes, addQuote, takeQuotes };
+  /** A draft to put in a chat's composer (e.g. "Change pulse X: " from the Pulses tab). */
+  const drafts = ref<Record<string, string>>({});
+
+  function setDraft(chatId: string, text: string): void {
+    drafts.value = { ...drafts.value, [chatId]: text };
+  }
+
+  function takeDraft(chatId: string): string {
+    const d = drafts.value[chatId] ?? "";
+    if (d) {
+      const { [chatId]: _drop, ...rest } = drafts.value;
+      drafts.value = rest;
+    }
+    return d;
+  }
+
+  return {
+    notes,
+    quotes,
+    drafts,
+    notesFor,
+    addNote,
+    removeNote,
+    clearNotes,
+    addQuote,
+    takeQuotes,
+    setDraft,
+    takeDraft,
+  };
 });

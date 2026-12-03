@@ -33,6 +33,7 @@ function title(tab: Tab): string {
   if (tab.kind === "session") return "Session";
   if (tab.kind === "day") return "Day";
   if (tab.kind === "speakers") return "Speakers";
+  if (tab.kind === "pulses") return "Pulses";
   if (tab.kind === "assistants") return "Assistants";
   if (tab.kind === "drops") return "Drops";
   if (tab.kind === "brainmap") return "Brainmap";
@@ -51,6 +52,7 @@ function icon(tab: Tab): string {
   if (tab.kind === "sessions" || tab.kind === "session") return "graphic_eq";
   if (tab.kind === "day") return "calendar_today";
   if (tab.kind === "speakers") return "record_voice_over";
+  if (tab.kind === "pulses") return "monitor_heart";
   if (tab.kind === "assistants") return "devices";
   if (tab.kind === "drops") return "bolt";
   if (tab.kind === "brainmap") return "hub";

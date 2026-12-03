@@ -7,7 +7,17 @@ import { useFilesStore } from "@/stores/files";
 import { useInboxStore } from "@/stores/inbox";
 import { useJobsStore } from "@/stores/jobs";
 import { useSessionsStore } from "@/stores/sessions";
-import { openAssistants, openBrainmap, openDay, openDrops, openInbox, openSessions, openSettings, openSpeakers } from "@/router";
+import {
+  openAssistants,
+  openBrainmap,
+  openDay,
+  openDrops,
+  openInbox,
+  openPulses,
+  openSessions,
+  openSettings,
+  openSpeakers,
+} from "@/router";
 import { useTabsStore } from "@/stores/tabs";
 import { loadString, saveString } from "@/lib/storage";
 import { applyAppearance, cycleMode, mode, skin, skinLabel } from "@/lib/theme";
@@ -99,6 +109,7 @@ function onGlobalKey(ev: KeyboardEvent): void {
     s: () => openSessions(),
     i: () => openInbox(),
     p: () => openSpeakers(),
+    u: () => openPulses(),
     a: () => openAssistants(),
     b: () => openBrainmap(),
     q: () => openDrops(),
@@ -186,6 +197,11 @@ function signOut(): void {
                 <q-item-section avatar><q-icon :name="ICONS.speakers" /></q-item-section>
                 <q-item-section>Speakers</q-item-section>
                 <q-item-section side class="text-caption text-muted">g p</q-item-section>
+              </q-item>
+              <q-item v-close-popup clickable @click="openPulses()">
+                <q-item-section avatar><q-icon :name="ICONS.pulses" /></q-item-section>
+                <q-item-section>Pulses</q-item-section>
+                <q-item-section side class="text-caption text-muted">g u</q-item-section>
               </q-item>
               <q-item v-close-popup clickable @click="openAssistants()">
                 <q-item-section avatar><q-icon :name="ICONS.assistants" /></q-item-section>

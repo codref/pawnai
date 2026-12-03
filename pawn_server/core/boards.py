@@ -38,6 +38,7 @@ from pawn_server.core.brainmap import BrainmapError
 logger = logging.getLogger(__name__)
 
 KINDS = ("lens", "manual", "question")
+WIRE_PER_PULSE = 12
 PROPOSAL_KINDS = ("string", "card", "group", "pin")
 SURFACE = "board_chat"
 MAX_NODES = 400
@@ -329,7 +330,8 @@ def patch_board(dsn: str, name: str, **fields: Any) -> dict[str, Any]:
             if fields.get(flag) is not None:
                 setattr(row, flag, bool(fields[flag]))
         if fields.get("spec") is not None and row.kind == "lens":
-            row.spec = _clean_spec(fields["spec"])
+            wires = (row.spec or {}).get("wires")
+            row.spec = {**_clean_spec(fields["spec"]), **({"wires": wires} if wires else {})}
         row.updated_at = _now()
         db.flush()
         return board_out(row)
@@ -648,6 +650,13 @@ def decide_proposal(
         frm, to = str(p.get("from") or ""), str(p.get("to") or "")
         if frm.startswith("note:") or to.startswith("note:"):
             receipt = tie_note(dsn, name, frm, to)["receipt"]
+        elif frm.startswith("wire:") or to.startswith("wire:"):
+            try:
+                receipt = tie_wire(dsn, name, frm, to, str(p.get("role") or ""))["receipt"]
+            except BrainmapError as exc:
+                if exc.status != 409:
+                    raise
+                receipt = "Already tied."
         else:
             role = str(p.get("role") or "")
             if role not in bm.LINK_ROLES:
@@ -795,6 +804,127 @@ class _Assembly:
             self.nodes.setdefault(node_id, bm.session_node(ref))
         elif kind == "note" and ref in notes:
             self.nodes[node_id] = note_node(notes[ref])
+        elif kind == "wire":
+            self.add_wires([ref])
+
+    def add_wires(self, entry_ids: Iterable[str], pulses: Optional[dict[str, Any]] = None) -> None:
+        from pawn_server.core import pulse_feed  # noqa: PLC0415
+
+        want = [e for e in entry_ids if e and f"wire:{e}" not in self.hidden]
+        found = pulse_feed.entries_by_id(
+            self.dsn, [e for e in want if f"wire:{e}" not in self.nodes]
+        )
+        for eid, entry in found.items():
+            if self.full():
+                return
+            self.nodes[f"wire:{eid}"] = wire_node(entry, (pulses or {}).get(entry["pulse_id"]))
+
+
+def _pulse_names(dsn: str, ids: Iterable[str]) -> dict[str, Any]:
+    from pawn_server.core import pulses as pulses_mod  # noqa: PLC0415
+
+    out: dict[str, Any] = {}
+    for pid in dict.fromkeys(ids):
+        try:
+            out[pid] = pulses_mod.get_pulse(dsn, pid)
+        except Exception:  # noqa: BLE001 — deleted pulse
+            continue
+    return out
+
+
+def wire_node(entry: dict[str, Any], pulse: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """A pulse entry on a board: external information, read-only, linked."""
+    from pawn_server.core.pulse_feed import entry_line, entry_link, entry_title  # noqa: PLC0415
+
+    display = (pulse or {}).get("display")
+    data = entry["data"]
+    status = "alert" if entry.get("alerted_at") else "new" if not entry.get("read") else "active"
+    return {
+        "id": f"wire:{entry['id']}",
+        "kind": "wire",
+        "title": entry_title(data, display)[:200],
+        "body": entry_line(data, display),
+        "quote": None,
+        "status": status,
+        "origin": "pulse",
+        "proposed": False,
+        "meta": {
+            "pulse_id": entry["pulse_id"],
+            "pulse_name": (pulse or {}).get("name"),
+            "entry_key": entry["key"],
+            "url": entry_link(data, display),
+            "first_seen_at": entry.get("first_seen_at"),
+            "alerted_at": entry.get("alerted_at"),
+            "read": entry.get("read"),
+            "saved": entry.get("saved"),
+            "fields": {k: v for k, v in data.items() if not isinstance(v, (dict, list))},
+            "history": entry.get("history") or [],
+        },
+        "actions": ["pin", "remove"],
+    }
+
+
+def _seed_pulses(a: _Assembly, name: str) -> None:
+    """Wire cards from the pulses this board subscribes to."""
+    from pawn_server.core import pulse_feed, pulse_subs  # noqa: PLC0415
+
+    ids = pulse_subs.board_pulses(a.dsn, name)
+    if not ids:
+        return
+    pulses = _pulse_names(a.dsn, ids)
+    for pid in pulses:
+        entries = pulse_feed.wire_entries(a.dsn, pid, limit=WIRE_PER_PULSE)
+        a.add_wires([e["id"] for e in entries], pulses)
+
+
+def _wire_links(spec: dict[str, Any]) -> list[dict[str, Any]]:
+    return [w for w in spec.get("wires") or [] if isinstance(w, dict) and w.get("from")]
+
+
+def tie_wire(dsn: str, name: str, frm: str, to: str, role: str = "mentions") -> dict[str, Any]:
+    """A string from a wire card: kept on the board (the card gets pinned)."""
+    wire, other = (frm, to) if frm.startswith("wire:") else (to, frm)
+    if other.startswith("wire:"):
+        raise BrainmapError("Two wire cards: tie each one to what it is about instead.")
+    if role not in bm.LINK_ROLES:
+        role = "mentions"
+    with _session(dsn) as db:
+        row = _row(db, name)
+        if row.kind == "items":
+            raise BrainmapError("The Items board shows open Items; make a board to pin cards.")
+        spec = dict(row.spec or {})
+        links = _wire_links(spec)
+        if any(w["from"] == wire and w["to"] == other for w in links):
+            raise BrainmapError("Already tied.", 409)
+        spec["wires"] = links + [
+            {"from": wire, "to": other, "role": role, "at": _now().isoformat()}
+        ]
+        row.spec = spec
+        pins = list(row.pins or [])
+        row.pins = pins + [i for i in (wire, other) if i not in pins and not i.startswith("note:")]
+        row.updated_at = _now()
+        db.flush()
+    eid = f"wirelink:{wire[5:]}:{other}"
+    return {
+        "edge": bm._edge(eid, wire, other, role, "user", cuttable=True),
+        "receipt": "Tied the wire card.",
+    }
+
+
+def cut_wire(dsn: str, name: str, edge_id: str) -> dict[str, Any]:
+    _, entry_id, other = edge_id.split(":", 2)
+    with _session(dsn) as db:
+        row = _row(db, name)
+        spec = dict(row.spec or {})
+        spec["wires"] = [
+            w
+            for w in _wire_links(spec)
+            if not (w["from"] == f"wire:{entry_id}" and w["to"] == other)
+        ]
+        row.spec = spec
+        row.updated_at = _now()
+        db.flush()
+    return {"receipt": "Cut."}
 
 
 def note_node(n: dict[str, Any], *, proposal: Optional[dict[str, Any]] = None) -> dict[str, Any]:
@@ -910,9 +1040,7 @@ def _seed_lens(a: _Assembly, spec: dict[str, Any]) -> None:
         )
     if q and q_vec is None:
         # No embeddings: fall back to a text match on Items.
-        for item in itemdb.list_items(
-            dsn, statuses=[*itemdb.OPEN_STATUSES, *muted], q=q, limit=60
-        ):
+        for item in itemdb.list_items(dsn, statuses=[*itemdb.OPEN_STATUSES, *muted], q=q, limit=60):
             a.add_item(item)
 
 
@@ -955,6 +1083,7 @@ def build(
         _seed_lens(a, spec)
     elif board["kind"] == "question" and board["subject_id"]:
         _seed_question(a, board["subject_id"])
+    _seed_pulses(a, name)
     for nid in board["pins"]:
         a.add_ref(nid, notes)
     for n in notes.values():
@@ -1027,6 +1156,12 @@ def build(
                 a.edges[eid] = bm._edge(
                     eid, f"note:{n['id']}", src, "mentions", "user", cuttable=True
                 )
+    for w in _wire_links(spec):
+        if w["from"] in a.nodes and w["to"] in a.nodes:
+            eid = f"wirelink:{w['from'][5:]}:{w['to']}"
+            a.edges[eid] = bm._edge(
+                eid, w["from"], w["to"], w.get("role") or "mentions", "user", cuttable=True
+            )
     proposals = list_proposals(dsn, name)
     _add_proposals(a, proposals, suggestions, notes)
     _mark_new(a, board, links)
@@ -1070,6 +1205,13 @@ def _resolve_ghost(
         return bm.session_node(ref)
     if kind == "person":
         return {**bm.person_node(ref.replace("-", " ").title()), "id": node_id}
+    if kind == "wire":
+        from pawn_server.core import pulse_feed  # noqa: PLC0415
+
+        entry = pulse_feed.entries_by_id(a.dsn, [ref]).get(ref)
+        if entry is None:
+            return None
+        return wire_node(entry, _pulse_names(a.dsn, [entry["pulse_id"]]).get(entry["pulse_id"]))
     return None
 
 
@@ -1169,9 +1311,11 @@ def _card_line(n: dict[str, Any]) -> str:
     if status and status not in ("active", "live", "new"):
         bits.append(f"({status})")
     facts = []
-    for key in ("owner", "due", "by_when", "speaker", "source_ref"):
+    for key in ("owner", "due", "by_when", "speaker", "source_ref", "pulse_name", "url"):
         if meta.get(key):
             facts.append(f"{key}={meta[key]}")
+    if n["kind"] == "wire" and meta.get("alerted_at"):
+        facts.append("ALERTED")
     if meta.get("momentum") is not None:
         facts.append(
             f"momentum={meta['momentum']:.2f}" if isinstance(meta["momentum"], (int, float)) else ""

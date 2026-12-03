@@ -45,7 +45,11 @@ Config file schema (all keys optional)::
       # come from the catalog above; this section owns memory paths.
       sallm:
         state_dir: .sallm
-        max_steps: 8
+        # Tool steps per turn. At soft_max_steps the agent is told to wrap
+        # up and the user sees a progress note; at max_steps (hard stop) no
+        # more tools run and the agent answers with what is done and left.
+        soft_max_steps: 25
+        max_steps: 60
         # Legacy profile when ``providers`` is omitted. Packaged large.yaml
         # is 10× token budgets. Set "" to use stock sallm ModelProfile limits.
         profile: large.yaml
@@ -174,7 +178,11 @@ class SallmSection(BaseModel):
 
     # Directory for state.db + vectors/ (relative paths resolve from cwd).
     state_dir: str = ".sallm"
-    max_steps: int = 8
+    # Hard stop: tool steps per turn before the agent must answer in plain
+    # text (no more tools). Soft stop: after this many steps the agent is
+    # nudged to wrap up and the user gets a progress note; 0 disables it.
+    max_steps: int = 60
+    soft_max_steps: int = 25
     # sallm CompiledProfile path (YAML/JSON). Relative names resolve from cwd
     # then ``pawn_agent/profiles/``. Default ``large.yaml`` = 10× budgets.
     # Empty string disables the overlay (stock ModelProfile limits).
@@ -565,6 +573,8 @@ class BrowsePulsesConfig(BaseModel):
     offline_alert_after: int = 6
     # Timezone for cron pulses; empty → agent_scheduler.default_timezone.
     timezone: str = ""
+    # Shortest gap between two reactions (agent turns) of one subscription.
+    react_min_interval_s: int = 1800
 
 
 class BrowseConfig(BaseModel):

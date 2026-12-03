@@ -16,6 +16,15 @@ def describe_progress(kind: str, attrs: Optional[dict[str, Any]] = None) -> Opti
         return f"Using skill {skill}…" if skill else None
     if kind == "fallback":
         return str(attrs.get("text") or "").strip() or None
+    if kind == "step_limit":
+        which = str(attrs.get("sallm.step_limit.kind") or "")
+        steps = attrs.get("sallm.step_limit.steps")
+        limit = attrs.get("sallm.step_limit.limit")
+        if which == "soft":
+            return f"Still working after {steps} tool steps (hard stop at {limit})…"
+        if which == "hard":
+            return f"Reached the step limit ({limit}); wrapping up…"
+        return None
     if kind == "tool":
         name = str(attrs.get("gen_ai.tool.name") or "").strip() or "tool"
         return f"Ran {name}"

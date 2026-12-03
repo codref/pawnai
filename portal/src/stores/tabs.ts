@@ -18,6 +18,7 @@ export type TabKind =
   | "session"
   | "day"
   | "speakers"
+  | "pulses"
   | "assistants"
   | "drops"
   | "brainmap"
@@ -32,6 +33,7 @@ const KINDS: readonly TabKind[] = [
   "session",
   "day",
   "speakers",
+  "pulses",
   "assistants",
   "drops",
   "brainmap",

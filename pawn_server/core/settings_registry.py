@@ -168,12 +168,23 @@ FIELDS: list[SettingField] = [
     ),
     SettingField(
         "agent.sallm.max_steps",
-        "Max tool steps",
+        "Max tool steps (hard stop)",
         "agent",
         "int",
-        "ReAct steps per turn before the agent must answer.",
+        "Tool steps per turn; at this limit no more tools run and the agent "
+        "answers with what is done and what is left.",
         apply="new_chats",
         min=1,
+    ),
+    SettingField(
+        "agent.sallm.soft_max_steps",
+        "Tool steps before wrap-up (soft stop)",
+        "agent",
+        "int",
+        "After this many tool steps the agent is told to wrap up and the chat "
+        "shows a notice; the turn continues up to the hard stop. 0 turns it off.",
+        apply="new_chats",
+        min=0,
     ),
     # ── coworker ──
     SettingField(

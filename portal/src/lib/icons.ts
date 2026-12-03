@@ -65,6 +65,7 @@ export const ICONS = {
   more: symOutlinedMoreVert,
   key: symOutlinedKey,
   speakers: symOutlinedRecordVoiceOver,
+  pulses: symOutlinedMonitorHeart,
   assistants: symOutlinedDevices,
   drops: symOutlinedBolt,
   brainmap: symOutlinedHub,

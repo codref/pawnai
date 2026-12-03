@@ -20,6 +20,7 @@ export const router = createRouter({
     { path: "/session/:id", name: "session", component: Empty },
     { path: "/day", name: "day", component: Empty },
     { path: "/speakers", name: "speakers", component: Empty },
+    { path: "/pulses", name: "pulses", component: Empty },
     { path: "/assistants", name: "assistants", component: Empty },
     { path: "/drops", name: "drops", component: Empty },
     { path: "/brainmap/:board", name: "brainmap", component: Empty },
@@ -42,6 +43,8 @@ export const dropsRoute = reactive<{ date: string }>({ date: "" });
 
 /** Selected speaker inside the Speakers tool tab (`?id=`). */
 export const speakersRoute = reactive<{ id: string }>({ id: "" });
+/** Selected pulse inside the Pulses tool tab (`?id=`). */
+export const pulsesRoute = reactive<{ id: string }>({ id: "" });
 
 export type SessionSection = "transcript" | "summary" | "items";
 
@@ -113,6 +116,10 @@ function locationFor(kind: string, ref: string): RouteLocationRaw {
     return { name: "speakers", query: id ? { id } : {} };
   }
   if (kind === "speaker") return { name: "speakers", query: { id: ref } };
+  if (kind === "pulses") {
+    const id = ref && ref !== TOOL_REF ? ref : pulsesRoute.id;
+    return { name: "pulses", query: id ? { id } : {} };
+  }
   if (kind === "assistants") return { name: "assistants" };
   if (kind === "drops") {
     const date = ref && ref !== TOOL_REF ? ref : dropsRoute.date;
@@ -164,7 +171,7 @@ router.afterEach((to) => {
     brainmapRoute.board = board;
     brainmapRoute.focus = queryString(to.query.focus);
     if (tabs.activeId !== tabId("brainmap", board)) tabs.open("brainmap", board, { pin: true });
-  } else if (to.name === "inbox" || to.name === "settings" || to.name === "sessions" || to.name === "day" || to.name === "speakers" || to.name === "assistants" || to.name === "drops") {
+  } else if (to.name === "inbox" || to.name === "settings" || to.name === "sessions" || to.name === "day" || to.name === "speakers" || to.name === "pulses" || to.name === "assistants" || to.name === "drops") {
     if (to.name === "day") {
       const date = queryString(to.query.date);
       const view = queryString(to.query.view);
@@ -174,6 +181,8 @@ router.afterEach((to) => {
       dayRoute.event = event;
     } else if (to.name === "speakers") {
       speakersRoute.id = queryString(to.query.id);
+    } else if (to.name === "pulses") {
+      pulsesRoute.id = queryString(to.query.id);
     } else if (to.name === "drops") {
       dropsRoute.date = queryString(to.query.date);
     }
@@ -255,6 +264,13 @@ export function openSpeakers(id?: string, opts: OpenOptions = {}): void {
   void router.push(routeFor(tab));
 }
 
+/** Pulses tool tab. *id* selects a pulse; omit it to keep the current selection. */
+export function openPulses(id?: string, opts: OpenOptions = {}): void {
+  if (id !== undefined) pulsesRoute.id = id;
+  const tab = useTabsStore().open("pulses", TOOL_REF, { ...opts, pin: true });
+  void router.push(routeFor(tab));
+}
+
 /** Assistants tool tab (voice assistants: phone, laptop). */
 export function openAssistants(opts: OpenOptions = {}): void {
   const tab = useTabsStore().open("assistants", TOOL_REF, { ...opts, pin: true });
@@ -285,6 +301,7 @@ export function openTarget(kind: TabKind, ref: string, opts: OpenOptions = {}): 
   else if (kind === "session") openSession(ref, opts);
   else if (kind === "day") openDay(ref && ref !== TOOL_REF ? { date: ref } : {}, opts);
   else if (kind === "speakers") openSpeakers(ref && ref !== TOOL_REF ? ref : undefined, opts);
+  else if (kind === "pulses") openPulses(ref && ref !== TOOL_REF ? ref : undefined, opts);
   else if (kind === "assistants") openAssistants(opts);
   else if (kind === "drops") openDrops(ref && ref !== TOOL_REF ? ref : undefined, opts);
   else if (kind === "brainmap") openBrainmap(ref || "items", "", opts);

@@ -100,12 +100,18 @@ def build_router(get_cfg: Callable[..., Any], require_token: Callable[..., Any])
     async def board_tie(board: str, body: TieBody, cfg: Any = Depends(get_cfg)) -> dict:
         if body.from_.startswith("note:") or body.to.startswith("note:"):
             return await _call(boards.tie_note, cfg.db_dsn, board, body.from_, body.to)
+        if body.from_.startswith("wire:") or body.to.startswith("wire:"):
+            return await _call(
+                boards.tie_wire, cfg.db_dsn, board, body.from_, body.to, body.role or "mentions"
+            )
         return await _call(bm.tie, cfg, body.from_, body.to, body.role)
 
     @router.delete("/{board}/strings/{edge_id}")
     async def board_cut(board: str, edge_id: str, cfg: Any = Depends(get_cfg)) -> dict:
         if edge_id.startswith("notesrc:"):
             return await _call(boards.cut_note_source, cfg.db_dsn, board, edge_id)
+        if edge_id.startswith("wirelink:"):
+            return await _call(boards.cut_wire, cfg.db_dsn, board, edge_id)
         return await _call(bm.cut, cfg, edge_id)
 
     @router.post("/{board}/suggestions/{suggestion_id}")

@@ -641,6 +641,10 @@ async function onVerb(node: BrainNode, verb: string): Promise<void> {
     return;
   }
   if (verb === "pin_to") return pinTo([node.id]);
+  if (verb === "pin" && node.kind === "wire") {
+    if (await boardsStore.pin(props.board, [node.id])) Notify.create({ message: "Kept on the board.", position: "bottom-right", timeout: 1500 });
+    return;
+  }
   if (verb === "open_board" && node.meta.subject_id) {
     const b = await boardsStore.create({ title: node.title, kind: "lens", spec: { subject_ids: [node.meta.subject_id] } });
     if (b) openBrainmap(b.name);

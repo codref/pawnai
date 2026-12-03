@@ -7,7 +7,7 @@
 import type { BrainGraph, BrainNode } from "@/api";
 import { edgeBetween, isEvidence, isHub } from "./graph";
 
-export type TieMode = "link" | "parent" | "lasso" | "note";
+export type TieMode = "link" | "parent" | "lasso" | "note" | "wire";
 
 export interface TieRole {
   role: string;
@@ -48,6 +48,21 @@ export function canTie(graph: BrainGraph, a: BrainNode, b: BrainNode): TieVerdic
     const note = a.kind === "note" ? a : b;
     const other = note === a ? b : a;
     return { ok: true, mode: "note", from: note.id, to: other.id, roles: [{ role: "mentions", label: "About" }] };
+  }
+  // Wire cards (pulse entries) are outside news: a string says what it bears on,
+  // kept on the board (not a training label).
+  if (a.kind === "wire" || b.kind === "wire") {
+    if (a.kind === "wire" && b.kind === "wire") return { ok: false, reason: "Two wire cards: tie each to what it is about." };
+    if (edgeBetween(graph, a.id, b.id)) return { ok: false, reason: "Already tied." };
+    const wire = a.kind === "wire" ? a : b;
+    const other = wire === a ? b : a;
+    return {
+      ok: true,
+      mode: "wire",
+      from: wire.id,
+      to: other.id,
+      roles: [LINK_ROLES[3], LINK_ROLES[0], LINK_ROLES[1], LINK_ROLES[2]],
+    };
   }
   if (!graph.emergence_enabled) {
     return { ok: false, reason: "Turn on emergence to tie strings: they become training labels." };

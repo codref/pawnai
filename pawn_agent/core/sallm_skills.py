@@ -564,7 +564,8 @@ BROWSE = Skill(
     description=(
         "Using the web: open a URL, read or extract information from a site, "
         "search a site, click through pages, research a question on the web, "
-        "watch a site and alert on changes (recipes and pulses)."
+        "watch a site and alert on changes (recipes and pulses), change, "
+        "pause, run or explain a pulse, or read and discuss what a pulse found."
     ),
     prompt=(
         "Active skill: browse.\n"
@@ -609,14 +610,36 @@ BROWSE = Skill(
         "Watching a page ('tell me when…', 'notify me of new…', 'check every "
         "day…'): first find the data with browser_open/browser_read, then write "
         "a recipe with recipe_propose (a short script that returns a list of "
-        "objects with stable ids, plus the steps in plain words). Read its dry "
-        "run; fix and propose again until the output is right. Then "
+        "objects with stable ids, plus the steps in plain words). Give every "
+        "script its own ```file block name (@cves_js, @threats_js): two blocks "
+        "with the same name in one step give both recipes the last script. "
+        "Read its dry run; fix and propose again until the output is right. "
+        "Once a recipe's dry run is right, do not propose it again. Then "
         "pulse_propose with a schedule and a condition: new entries, changed "
         "ones, a code expression (num(price) < 200), or llm criteria for "
         "judgement calls like 'relevant to my stack'. Tell the user the pulse "
-        "waits for their approval (inbox, or pawn-server pulses approve). Use "
-        "--interrupt only when the user wants to be interrupted. pulses_list "
-        "shows how pulses are doing; recipe_run runs a saved recipe now."
+        "waits for their approval (the card in this chat, or the inbox). Use "
+        "--interrupt only when the user wants to be interrupted. recipe_run "
+        "runs a saved recipe now.\n"
+        "Managing pulses: a pulse belongs to the chat that proposed it; its "
+        "alerts, repairs and pauses show up there and in a 'Pulses from this "
+        "chat' block on the user's turn. When the user asks to change one "
+        "('only under 400', 'check every 2h', 'pause it', 'run it now', 'stop "
+        "pinging me'), call pulse_update yourself and say what changed: they "
+        "can undo it on the card. Use pulse_show to explain why it did or did "
+        "not alert. Never approve a pulse or a changed recipe: only the user "
+        "does. Delete only after the user says yes, with --confirm ID.\n"
+        "Reading a pulse: every pulse keeps a feed of what it saw. When the user "
+        "asks what's new, wants a summary, or quotes entries from a pulse, read "
+        "it with pulse_feed (--status unread / alerted / new, --since 24h) and "
+        "answer from it with each entry as a Markdown link; open a link with "
+        "browser_open when the title is not enough. After covering entries, "
+        "mark them with pulse_mark --read. To show a feed as a live table in "
+        "your answer, write a fenced block:\n"
+        '```pawn-block\n{"type": "pulse", "pulse": "ID", "status": "unread"}\n```\n'
+        "How it renders (title, link, columns, sort, cards or table, charts) is "
+        "pulse_update --display. To send a pulse's news to another chat or a "
+        "board, or have Pawn react to it on its own, use pulse_subscribe."
     ),
     tools=(
         "browser_open",
@@ -627,6 +650,11 @@ BROWSE = Skill(
         "recipe_run",
         "pulse_propose",
         "pulses_list",
+        "pulse_show",
+        "pulse_update",
+        "pulse_feed",
+        "pulse_mark",
+        "pulse_subscribe",
         "note_write",
         "note_drop",
         "knowledge_search",
@@ -658,11 +686,20 @@ BOARD = Skill(
         "thread (--kind group --title --node …), or a card to pin (--kind pin --node). "
         "A few strong proposals, each with --reason, beat many weak ones. Tell the user "
         "what you proposed; they accept or burn the ghosts.\n"
+        "WIRE cards (ids wire:…) are entries from pulses the board watches: news from "
+        "outside (a story, a price, a release). Tie one to what it bears on with a "
+        "string (--from wire:… --to subject:… --role updates|evidence_for|"
+        "evidence_against|mentions), or sum several up in a note card with them as "
+        "--source. pulse_feed --pulse ID reads more of a pulse; browser_open reads a "
+        "wire card's link when its title is not enough.\n"
         "Keep the answer short and concrete. Do not write vault notes."
     ),
     tools=(
         "board_read",
         "board_propose",
+        "pulse_feed",
+        "browser_open",
+        "browser_close",
         "note_read",
         "note_search",
         "knowledge_search",

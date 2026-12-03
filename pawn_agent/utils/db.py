@@ -421,8 +421,109 @@ class BrowsePulse(_Base):
     last_run_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     last_alert_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # The conversation that proposed it (``chat:{uuid}``, ``matrix:…``): its
+    # events are posted there and the agent in it manages the pulse.
+    origin_conversation: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
+    # How its feed renders (title/link field, typed columns, sort, view,
+    # charts). Not part of the recipe hash: changing it needs no approval.
+    display: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
+class BrowsePulseEntry(_Base):
+    """One entry a pulse has seen (its feed): latest data, when, and a numeric history.
+
+    ``key`` is the recipe's id field (``_page`` for one-object recipes).
+    ``gone_at`` is set while the entry is missing from the latest output.
+    ``read_at`` / ``saved`` are the user's (and the agent's) reading state.
+    ``history`` is a capped list of ``{"t": iso, field: number, ...}`` points,
+    appended only when a number changed.
+    """
+
+    __tablename__ = "browse_pulse_entries"
+    __table_args__ = (UniqueConstraint("pulse_id", "key", name="uq_browse_pulse_entries_key"),)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    pulse_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    key: Mapped[str] = mapped_column(String, nullable=False)
+    data: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    history: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    first_seen_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True, index=True)
+    last_seen_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    changed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    gone_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    alerted_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    read_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    saved: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+
+class BrowsePulseRun(_Base):
+    """One successful pulse run: counts and numeric aggregates (the feed's chart)."""
+
+    __tablename__ = "browse_pulse_runs"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    pulse_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    run_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True, index=True)
+    count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    new: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    changed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    gone: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    alerted: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    metrics: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+
+
+class BrowsePulseSubscription(_Base):
+    """Who else gets a pulse's news: a chat or a board (docs/BROWSE.md#feeds).
+
+    ``mode``: ``alert`` (every alert) or ``digest`` (a batch of unread entries
+    at ``cron``). ``react``: a chat runs an agent turn about it; a board runs a
+    board-chat turn that may only propose. The origin chat is an implicit
+    ``chat`` / ``alert`` subscription without a row.
+    """
+
+    __tablename__ = "browse_pulse_subscriptions"
+    __table_args__ = (
+        UniqueConstraint(
+            "pulse_id", "target_kind", "target_ref", name="uq_browse_pulse_subscriptions"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    pulse_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    target_kind: Mapped[str] = mapped_column(String, nullable=False)  # chat | board
+    target_ref: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    mode: Mapped[str] = mapped_column(String, nullable=False, default="alert")
+    cron_expression: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    react: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    last_delivered_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    next_digest_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
+class BrowsePulseEvent(_Base):
+    """What happened to a pulse: shown as chat cards, in the Pulses tab, and to the agent.
+
+    ``kind``: proposed | approved | rejected | alert | repaired | repair_pending |
+    recipe_changed | paused | resumed | offline | edited | deleted | run | undone.
+    ``actor``: agent | user | system. ``edited`` rows keep ``data.before`` /
+    ``data.after`` for Undo. ``delivered_at`` is set once the origin
+    conversation's agent has been told about it (next turn).
+    """
+
+    __tablename__ = "browse_pulse_events"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    pulse_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    kind: Mapped[str] = mapped_column(String, nullable=False)
+    actor: Mapped[str] = mapped_column(String, nullable=False, default="system")
+    text: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    item_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    data: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    conversation: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
+    delivered_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True, index=True)
 
 
 class CoworkerThread(_Base):

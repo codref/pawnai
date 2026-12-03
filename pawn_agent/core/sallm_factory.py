@@ -18,7 +18,7 @@ from sallm.prom import SessionMetrics
 from sallm.trace import Tracer, jsonl_sink, multi_sink, otlp_http_sink
 
 from pawn_agent.core.sallm_skills import build_pawn_skills
-from pawn_agent.core.sallm_tools import build_pawn_clitools
+from pawn_agent.core.sallm_tools import bind_conversation, build_pawn_clitools
 from pawn_agent.profiles import load_profile_from_config
 from pawn_agent.utils.config import AgentConfig
 from pawn_agent.utils.model_catalog import (
@@ -112,7 +112,9 @@ def build_sallm_agent(
         api_key=selection.api_key,
         extra_headers=headers or None,
         think=think_override(selection),
-        tools=voice.tools() if voice is not None else build_pawn_clitools(),
+        tools=bind_conversation(
+            voice.tools() if voice is not None else build_pawn_clitools(), conversation_id
+        ),
         skills=voice.skills() if voice is not None else build_pawn_skills(),
         system=voice.system_extra() if voice is not None else None,
         state_path=state_dir / "state.db",
@@ -127,6 +129,7 @@ def build_sallm_agent(
             use_hyde=False,
         ),
         max_steps=int(cfg.sallm.max_steps),
+        soft_max_steps=int(cfg.sallm.soft_max_steps or 0) or None,
         compiled_profile=compiled,
         trace=trace,
     )

@@ -75,6 +75,11 @@ def test_build_pawn_clitools_names() -> None:
         "recipe_run",
         "pulse_propose",
         "pulses_list",
+        "pulse_show",
+        "pulse_update",
+        "pulse_feed",
+        "pulse_mark",
+        "pulse_subscribe",
     }
 
 

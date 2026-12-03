@@ -179,6 +179,52 @@ def _chat_out(chat: PortalChat, *, message_count: Optional[int] = None) -> dict[
     return out
 
 
+def _pulse_count(db: Session, chat: PortalChat) -> int:
+    """Live pulses this chat started, or that a pulse side chat is about."""
+    try:
+        from pawn_agent.utils.db import BrowsePulse  # noqa: PLC0415
+
+        count = db.scalar(
+            select(func.count()).where(
+                BrowsePulse.origin_conversation == chat.conversation_key,
+                BrowsePulse.status != "rejected",
+            )
+        )
+    except Exception:  # noqa: BLE001 - no pulse tables yet
+        return 0
+    count = int(count or 0) + _subscribed_count(db, chat)
+    if not count and (chat.origin or {}).get("kind") == "pulse":
+        return 1
+    return count
+
+
+def _subscribed_count(db: Session, chat: PortalChat) -> int:
+    """Pulses this chat (or its board) subscribes to."""
+    try:
+        from pawn_agent.utils.db import BrowsePulse, BrowsePulseSubscription  # noqa: PLC0415
+        from pawn_server.core.boards import board_for_origin  # noqa: PLC0415
+
+        board = board_for_origin(chat.origin)
+        target = (
+            (BrowsePulseSubscription.target_kind == "board")
+            & (BrowsePulseSubscription.target_ref == board)
+            if board
+            else (BrowsePulseSubscription.target_kind == "chat")
+            & (BrowsePulseSubscription.target_ref == chat.conversation_key)
+        )
+        return int(
+            db.scalar(
+                select(func.count())
+                .select_from(BrowsePulseSubscription)
+                .join(BrowsePulse, BrowsePulse.id == BrowsePulseSubscription.pulse_id)
+                .where(target, BrowsePulse.status != "rejected")
+            )
+            or 0
+        )
+    except Exception:  # noqa: BLE001 - no subscription table yet
+        return 0
+
+
 def _message_out(msg: PortalMessage) -> dict[str, Any]:
     return {
         "id": msg.id,
@@ -999,6 +1045,27 @@ def _speaker_origin(cfg: Any, origin: dict[str, Any]) -> tuple[Optional[str], li
     return _speaker_summary(cfg, sid), notes
 
 
+def _pulse_origin(cfg: Any, origin: dict[str, Any]) -> tuple[Optional[str], list[dict]]:
+    """A pulse as side-chat grounding: how it runs, what it saw, its recipe note."""
+    try:
+        from pawn_server.core.pulses import pulse_detail  # noqa: PLC0415
+
+        d = pulse_detail(cfg, str(origin.get("ref") or ""), sample=10)
+    except Exception as exc:  # noqa: BLE001 - grounding is best effort
+        logger.debug("pulse origin lookup failed: %s", exc)
+        return None, []
+    lines = [
+        f"Pulse `{d['id']}` {d['name']}: {d['status']}, {d['schedule']}, alert on "
+        + d["condition_kind"]
+        + (f" ({d['condition']})" if d["condition"] else "")
+        + (", interrupts" if d["interrupt"] else ""),
+    ]
+    for ev in d["events"][:8]:
+        lines.append(f"- {(ev['created_at'] or '')[:16]} {ev['kind']}: {ev['text'][:200]}")
+    path = d["recipe_info"].get("path")
+    return "\n".join(lines), ([{"path": path, "inline": True}] if path else [])
+
+
 def _origin_context(
     origin: Optional[dict[str, Any]], cfg: Any = None
 ) -> tuple[Optional[str], list[dict]]:
@@ -1026,6 +1093,8 @@ def _origin_context(
             extra, extra_notes = _day_origin(cfg, origin)
         elif kind == "speaker":
             extra, extra_notes = _speaker_origin(cfg, origin)
+        elif kind == "pulse":
+            extra, extra_notes = _pulse_origin(cfg, origin)
         if extra:
             quote = _merge_quote(quote, extra)
         notes.extend(extra_notes)
@@ -1306,7 +1375,19 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
             out = _chat_out(chat, message_count=len(msgs))
             out["messages"] = [_message_out(m) for m in msgs]
             out["side_chats"] = [_chat_out(c) for c in side]
+            out["pulse_count"] = _pulse_count(db, chat)
             return out
+
+    @router.get("/chats/{chat_id}/messages")
+    def chats_messages(chat_id: str, after_seq: int = -1, cfg: Any = Depends(get_cfg)) -> dict:
+        """Messages after *after_seq* (cards that pulses posted since the last look)."""
+        with _get_session(cfg.db_dsn) as db:
+            chat = _get_chat(db, chat_id)
+            msgs = [m for m in _messages(db, chat_id) if m.seq > after_seq]
+            return {
+                "data": [_message_out(m) for m in msgs],
+                "last_message_at": _iso(chat.last_message_at),
+            }
 
     @router.patch("/chats/{chat_id}")
     def chats_patch(chat_id: str, body: ChatPatch, cfg: Any = Depends(get_cfg)) -> dict:
@@ -1701,7 +1782,10 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
 
         if not cfg.portal.link_preview.enabled:
             raise HTTPException(404, "link preview is off (portal.link_preview.enabled)")
-        if not getattr(getattr(cfg, "browse", None), "server", None) or not cfg.browse.server.enabled:
+        if (
+            not getattr(getattr(cfg, "browse", None), "server", None)
+            or not cfg.browse.server.enabled
+        ):
             raise HTTPException(409, "Pawn's browser is off (browse.server.enabled)")
         try:
             return lp.read_page(body.url, cfg=cfg)
