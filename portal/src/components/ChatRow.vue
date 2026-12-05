@@ -35,7 +35,6 @@ function toggle(): void {
 }
 
 const icon = computed(() => {
-  if (props.chat.pinned) return "push_pin";
   if (side.value) return props.chat.origin?.kind === "file" ? ICONS.sideFile : ICONS.sideChat;
   return ICONS.chat;
 });
@@ -113,6 +112,7 @@ async function remove(): Promise<void> {
     <span v-for="t in chat.tags.slice(0, 1)" :key="t" class="tag-chip ellipsis-1 q-ml-xs row-tag" style="max-width: 90px">
       #{{ t }}
     </span>
+    <q-icon v-if="chat.pinned" name="push_pin" size="12px" class="text-muted q-ml-xs" />
     <span v-if="children.length" class="side-count" @click.stop="toggle">
       <q-icon :name="ICONS.sideChat" size="12px" /> {{ children.length }}
       <q-tooltip>{{ children.length }} side chat(s)</q-tooltip>
@@ -141,7 +141,7 @@ async function remove(): Promise<void> {
       </q-item-section>
       <q-item-section>
         <q-item-label class="ellipsis-1">
-          <q-icon v-if="chat.pinned || side" :name="icon" size="14px" class="q-mr-xs text-muted chat-inline-icon" />
+          <q-icon :name="icon" size="14px" class="q-mr-xs text-muted chat-inline-icon" />
           {{ chat.title || (side && chat.origin?.quote ? `“${chat.origin.quote}”` : "Untitled chat") }}
         </q-item-label>
         <q-item-label v-if="chat.tags.length" caption class="ellipsis-1 row-tag">
@@ -150,6 +150,7 @@ async function remove(): Promise<void> {
       </q-item-section>
       <q-item-section side class="age-side">
         <span class="age">
+          <q-icon v-if="chat.pinned" name="push_pin" size="12px" class="q-mr-xs" />
           <span v-if="children.length && !expanded" class="side-count q-mr-xs">
             <q-icon :name="ICONS.sideChat" size="12px" /> {{ children.length }}
           </span>

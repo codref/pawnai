@@ -8,7 +8,8 @@ import { useFilesStore } from "@/stores/files";
 import { useTabsStore } from "@/stores/tabs";
 import { closeRef, openChat, openClip, openFile, openSession } from "@/router";
 import { confirmAction, promptText } from "@/lib/dialogs";
-import { DND_CHAT, DND_FILE, DND_FOLDER, draggedKeys, hasType, leftElement } from "@/lib/dnd";
+import { DND_BOARD, DND_CHAT, DND_FILE, DND_FOLDER, draggedKeys, hasType, leftElement } from "@/lib/dnd";
+import { SIDEBAR_TYPES, kindShown, mergeItems, type SidebarKind } from "@/lib/sidebarTypes";
 import { ICONS } from "@/lib/icons";
 import type { SegmentOption } from "@/lib/segment";
 import { useComposerStore } from "@/stores/composer";
@@ -22,6 +23,8 @@ import { useBoardsStore } from "@/stores/boards";
 import BoardRow from "./BoardRow.vue";
 import NewBoardDialog from "./NewBoardDialog.vue";
 import ChatRow from "./ChatRow.vue";
+import PinnedChip from "./PinnedChip.vue";
+import PinnedList from "./PinnedList.vue";
 import SegmentedControl from "./SegmentedControl.vue";
 import SelectionBar from "./SelectionBar.vue";
 import TreeList from "./TreeList.vue";
@@ -31,9 +34,26 @@ const files = useFilesStore();
 const tabs = useTabsStore();
 const boards = useBoardsStore();
 
+// ── pinned chip / dock ───────────────────────────────────────────────────
+const pinsDocked = ref(loadJson<boolean>("chat.pinsDocked", false));
+watch(pinsDocked, (v) => saveJson("chat.pinsDocked", v));
+const pinsOpen = ref(loadJson<boolean>("chat.pinsOpen", true));
+watch(pinsOpen, (v) => saveJson("chat.pinsOpen", v));
+
+// ── type filter (chats, boards, …) ───────────────────────────────────────
+const typeFilter = ref<SidebarKind[]>(loadJson<SidebarKind[]>("chat.typeFilter", []));
+watch(typeFilter, (v) => saveJson("chat.typeFilter", v));
+function toggleType(kind: SidebarKind): void {
+  // No filter means every type is shown (every box ticked).
+  const cur = typeFilter.value.length ? typeFilter.value : SIDEBAR_TYPES.map((t) => t.kind);
+  const next = cur.includes(kind) ? cur.filter((k) => k !== kind) : [...cur, kind];
+  // Unticking the last type, or ticking them all, goes back to everything.
+  typeFilter.value = !next.length || next.length === SIDEBAR_TYPES.length ? [] : next;
+}
+const showChats = computed(() => kindShown(typeFilter.value, "chat"));
+const showBoards = computed(() => kindShown(typeFilter.value, "board"));
+
 // ── boards ───────────────────────────────────────────────────────────────
-const boardsOpen = ref(loadJson<boolean>("chat.boardsOpen", true));
-watch(boardsOpen, (v) => saveJson("chat.boardsOpen", v));
 const newBoard = ref<{ folderId: string | null; tags: string[] } | null>(null);
 function openNewBoard(folderId: string | null = null, tags: string[] = []): void {
   newBoard.value = { folderId, tags };
@@ -152,6 +172,12 @@ async function newChat(opts: { folder_id?: string | null; tags?: string[] } = {}
   if (chat) openChat(chat.id, { pin: true });
 }
 
+/** The "New" menu: one entry per sidebar type, in `folderId` (null = Unfiled). */
+function createKind(kind: SidebarKind, folderId: string | null = null): void {
+  if (kind === "board") openNewBoard(folderId);
+  else void newChat({ folder_id: folderId });
+}
+
 async function newFolder(parentId: string | null = null): Promise<void> {
   const name = await promptText(parentId ? "New subfolder" : "New folder");
   if (name) await chats.createFolder(name, parentId);
@@ -174,10 +200,12 @@ const sortLabel = computed(
   () => sortOptions.find((o) => o.value === chats.sort.sort)?.label ?? chats.sort.sort,
 );
 
-// Pinned chats always show on top, so the views list the rest.
 // Side chats nest under their parent row, so the flat lists skip them.
-const unpinned = computed(() => chats.chats.filter((c) => !c.pinned && !chats.nested(c)));
-const pinnedTop = computed(() => chats.pinned.filter((c) => !chats.nested(c)));
+const topChats = computed(() => chats.chats.filter((c) => !chats.nested(c)));
+/** The All view: chats and boards in one list, filtered by type. */
+const allItems = computed(() =>
+  mergeItems(showBoards.value ? boards.userBoards : [], showChats.value ? topChats.value : [], chats.sort),
+);
 
 // ── folders view (QTree) ─────────────────────────────────────────────────
 interface TreeNode extends TreeItem {
@@ -215,34 +243,45 @@ const folderNodes = computed<TreeNode[]>(() => {
       children: kids.map((k) => chatNode(k, depth + 1)),
     };
   };
-  // Boards filed in a folder sit there too; unfiled ones live in the Boards section.
-  const boardsIn = new Map<string, Board[]>();
+  // Boards sit in folders next to chats (pinned ones too, like chats).
+  const boardsIn = new Map<string | null, Board[]>();
   for (const b of boards.userBoards) {
-    if (b.folder_id) boardsIn.set(b.folder_id, [...(boardsIn.get(b.folder_id) ?? []), b]);
+    const k = b.folder_id ?? null;
+    boardsIn.set(k, [...(boardsIn.get(k) ?? []), b]);
   }
   const boardNode = (b: Board): TreeNode => ({ key: `b:${b.name}`, kind: "board", label: b.title, board: b });
-  const build = (f: FolderNode): TreeNode => ({
-    key: `f:${f.id}`,
-    kind: "folder",
-    label: f.name,
-    folder: f,
-    count: f.chat_count + (boardsIn.get(f.id)?.length ?? 0),
-    expandable: true,
-    children: [
-      ...f.children.map(build),
-      ...(boardsIn.get(f.id) ?? []).map(boardNode),
-      ...(byFolder.get(f.id) ?? []).map((c) => chatNode(c)),
-    ],
-  });
+  // One list per folder, chats and boards interleaved by the active sort.
+  const itemsIn = (id: string | null): TreeNode[] =>
+    mergeItems(
+      showBoards.value ? (boardsIn.get(id) ?? []) : [],
+      showChats.value ? (byFolder.get(id) ?? []) : [],
+      chats.sort,
+    ).map((it) => (it.kind === "board" ? boardNode(it.board) : chatNode(it.chat)));
+  const build = (f: FolderNode): TreeNode => {
+    const subfolders = f.children.map(build);
+    const items = itemsIn(f.id);
+    return {
+      key: `f:${f.id}`,
+      kind: "folder",
+      label: f.name,
+      folder: f,
+      // Filtered counts follow what the row would show when opened.
+      count:
+        (showChats.value ? f.chat_count : 0) + (showBoards.value ? (boardsIn.get(f.id)?.length ?? 0) : 0),
+      expandable: true,
+      children: [...subfolders, ...items],
+    };
+  };
+  const unfiled = itemsIn(null);
   return [
     ...chats.folders.map(build),
     {
       key: "unfiled",
       kind: "unfiled",
       label: "Unfiled",
-      count: (byFolder.get(null) ?? []).length,
+      count: unfiled.length,
       expandable: true,
-      children: (byFolder.get(null) ?? []).map((c) => chatNode(c)),
+      children: unfiled,
     },
   ];
 });
@@ -261,7 +300,7 @@ function findFolder(nodes: FolderNode[], id: string): FolderNode | null {
 
 // ── multi-select (Ctrl/Shift-click in the folders tree) ──────────────────
 const picked = ref<string[]>([]);
-const pickable = (node: TreeNode): boolean => node.kind === "chat" || node.kind === "folder";
+const pickable = (node: TreeNode): boolean => node.kind === "chat" || node.kind === "folder" || node.kind === "board";
 watch(
   () => [chats.view, results.value] as const,
   () => (picked.value = []),
@@ -270,9 +309,13 @@ watch(
 async function deletePicked(keys: string[] = picked.value): Promise<void> {
   const chatIds = keys.filter((k) => k.startsWith("c:")).map((k) => k.slice(2));
   const folderIds = keys.filter((k) => k.startsWith("f:")).map((k) => k.slice(2));
-  if (!chatIds.length && !folderIds.length) return;
+  const boardNames = keys.filter((k) => k.startsWith("b:")).map((k) => k.slice(2));
+  if (!chatIds.length && !folderIds.length && !boardNames.length) return;
   const parts = [
     chatIds.length ? `${chatIds.length} chat${chatIds.length > 1 ? "s" : ""} and their messages (this also resets Pawn's memory of them)` : "",
+    boardNames.length
+      ? `${boardNames.length} board${boardNames.length > 1 ? "s" : ""} (their cards stay where they came from)`
+      : "",
     folderIds.length
       ? `${folderIds.length} folder${folderIds.length > 1 ? "s" : ""} (their contents move to the parent folder)`
       : "",
@@ -281,6 +324,9 @@ async function deletePicked(keys: string[] = picked.value): Promise<void> {
   if (!ok) return;
   for (const id of chatIds) {
     if (await chats.deleteChat(id)) closeRef("chat", id);
+  }
+  for (const name of boardNames) {
+    if (await boards.remove(name)) closeRef("brainmap", name);
   }
   for (const id of folderIds) await chats.deleteFolder(id);
   picked.value = [];
@@ -296,18 +342,18 @@ function onFolderDragStart(ev: DragEvent, f: FolderNode): void {
 function folderOfNode(node: TreeNode): string | null {
   if (node.kind === "folder") return node.folder?.id ?? null;
   if (node.kind === "chat") return node.chat?.folder_id ?? null;
+  if (node.kind === "board") return node.board?.folder_id ?? null;
   return null;
 }
 
 function acceptsChatDrag(ev: DragEvent): boolean {
-  return hasType(ev, DND_CHAT) || hasType(ev, DND_FOLDER) || hasType(ev, DND_FILE);
+  return hasType(ev, DND_CHAT) || hasType(ev, DND_BOARD) || hasType(ev, DND_FOLDER) || hasType(ev, DND_FILE);
 }
 
 function onRowDragOver(ev: DragEvent, node: TreeNode): void {
   if (!acceptsChatDrag(ev)) return;
   // A file only lands on a folder (or Unfiled): it starts a chat there.
-  if (hasType(ev, DND_FILE) && node.kind === "chat") return;
-  ev.preventDefault();
+  if (hasType(ev, DND_FILE) && (node.kind === "chat" || node.kind === "board")) return;  ev.preventDefault();
   if (ev.dataTransfer) ev.dataTransfer.dropEffect = hasType(ev, DND_FILE) ? "copy" : "move";
 }
 
@@ -323,19 +369,23 @@ async function dropInto(ev: DragEvent, targetId: string | null): Promise<void> {
   const multi = draggedKeys(ev);
   const chatIds: string[] = [];
   const folderIds: string[] = [];
+  const boardNames: string[] = [];
   if (multi.length) {
     for (const k of multi) {
       if (k.startsWith("c:")) chatIds.push(k.slice(2));
       else if (k.startsWith("f:")) folderIds.push(k.slice(2));
+      else if (k.startsWith("b:")) boardNames.push(k.slice(2));
     }
   } else {
     const chatId = ev.dataTransfer?.getData(DND_CHAT);
     const folderId = ev.dataTransfer?.getData(DND_FOLDER);
+    const boardName = ev.dataTransfer?.getData(DND_BOARD);
     if (chatId) chatIds.push(chatId);
     if (folderId) folderIds.push(folderId);
+    if (boardName) boardNames.push(boardName);
   }
   const filePath = ev.dataTransfer?.getData(DND_FILE);
-  if (chatIds.length || folderIds.length) {
+  if (chatIds.length || folderIds.length || boardNames.length) {
     let moved = false;
     for (const id of folderIds) {
       if (id === targetId) continue;
@@ -352,6 +402,12 @@ async function dropInto(ev: DragEvent, targetId: string | null): Promise<void> {
       const chat = chats.byId.get(id);
       if (chat && (chat.folder_id ?? null) === targetId) continue;
       await chats.moveChat(id, targetId);
+      moved = true;
+    }
+    for (const name of boardNames) {
+      const board = boards.byName.get(name);
+      if (!board || board.kind === "items" || (board.folder_id ?? null) === targetId) continue;
+      await boards.patch(name, targetId ? { folder_id: targetId } : { unfile: true });
       moved = true;
     }
     if (moved) {
@@ -400,7 +456,13 @@ async function deleteFolder(f: FolderNode): Promise<void> {
 }
 
 // ── tags view ────────────────────────────────────────────────────────────
-const selectedChatKey = computed(() => (tabs.active?.kind === "chat" ? `c:${tabs.active.ref}` : null));
+const selectedChatKey = computed(() =>
+  tabs.active?.kind === "chat"
+    ? `c:${tabs.active.ref}`
+    : tabs.active?.kind === "brainmap"
+      ? `b:${tabs.active.ref}`
+      : null,
+);
 
 interface TagTreeNode extends TreeItem {
   label: string;
@@ -456,12 +518,16 @@ function tagMatches(tags: string[], prefix: string): boolean {
   return tags.some((t) => t === prefix || t.startsWith(prefix + "/"));
 }
 const tagBoards = computed(() =>
-  selectedTag.value ? boards.userBoards.filter((b) => tagMatches(b.tags, selectedTag.value)) : [],
+  selectedTag.value && showBoards.value
+    ? boards.userBoards.filter((b) => tagMatches(b.tags, selectedTag.value))
+    : [],
 );
 const tagChats = computed(() =>
-  selectedTag.value
-    ? chats.chats.filter((c) => tagMatches(c.tags, selectedTag.value) && !chats.nested(c))
-    : unpinned.value.filter((c) => !c.tags.length),
+  !showChats.value
+    ? []
+    : selectedTag.value
+      ? topChats.value.filter((c) => tagMatches(c.tags, selectedTag.value))
+      : topChats.value.filter((c) => !c.tags.length),
 );
 
 async function renameTag(path: string): Promise<void> {
@@ -536,12 +602,48 @@ async function deleteClip(c: Clip): Promise<void> {
       <div v-if="query" class="text-caption text-muted q-mt-xs q-px-xs">
         Chats, messages, files (incl. PDFs, docs, images), clips. Filter with <code>#tag</code>.
       </div>
-      <div v-else class="row q-gutter-xs q-mt-xs">
-        <q-btn class="col" unelevated dense color="primary" icon="add" label="New chat" no-caps @click="newChat()" />
-        <q-btn dense flat :icon="ICONS.newFolder" aria-label="New folder" class="head-btn" @click="newFolder()">
-          <q-tooltip>New folder</q-tooltip>
+      <div v-else class="row no-wrap items-center q-gutter-x-xs q-mt-xs">
+        <q-btn-dropdown
+          split
+          class="col new-btn"
+          unelevated
+          dense
+          color="primary"
+          icon="add"
+          label="New chat"
+          no-caps
+          auto-close
+          dropdown-icon="expand_more"
+          @click="newChat()"
+        >
+          <q-list dense style="min-width: 180px">
+            <q-item v-for="t in SIDEBAR_TYPES" :key="t.kind" clickable @click="createKind(t.kind)">
+              <q-item-section avatar><q-icon :name="t.icon" size="18px" /></q-item-section>
+              <q-item-section>New {{ t.label.toLowerCase() }}</q-item-section>
+            </q-item>
+            <q-separator />
+            <q-item clickable @click="newFolder()">
+              <q-item-section avatar><q-icon :name="ICONS.newFolder" size="18px" /></q-item-section>
+              <q-item-section>New folder…</q-item-section>
+            </q-item>
+          </q-list>
+        </q-btn-dropdown>
+        <PinnedChip v-if="!pinsDocked" v-model:docked="pinsDocked" />
+      </div>
+    </div>
+
+    <!-- Docked pins: the chip's flyout kept open, above the scrolling tree. -->
+    <div v-if="pinsDocked && !query" class="border-b pinned-dock">
+      <div class="row items-center no-wrap q-px-sm">
+        <div class="section-label col q-px-none pinned-dock-head" @click="pinsOpen = !pinsOpen">
+          <q-icon :name="pinsOpen ? 'expand_more' : 'chevron_right'" size="14px" />
+          <q-icon name="push_pin" size="13px" />Pinned
+        </div>
+        <q-btn flat dense round size="sm" icon="vertical_align_bottom" aria-label="Undock pinned" @click="pinsDocked = false">
+          <q-tooltip>Back to the chip</q-tooltip>
         </q-btn>
       </div>
+      <PinnedList v-if="pinsOpen" class="q-px-xs q-pb-xs pawn-scroll pinned-dock-list" />
     </div>
 
     <div
@@ -645,43 +747,6 @@ async function deleteClip(c: Clip): Promise<void> {
       </div>
 
       <template v-else>
-        <div v-if="chats.pinned.length || boards.pinned.length" class="q-pa-xs border-b">
-          <div class="section-label"><q-icon name="push_pin" size="13px" />Pinned</div>
-          <BoardRow v-for="b in boards.pinned" :key="b.name" :board="b" dense />
-          <ChatRow v-for="c in pinnedTop" :key="c.id" :chat="c" dense />
-        </div>
-
-        <q-expansion-item
-          v-model="boardsOpen"
-          dense
-          icon="dashboard"
-          :label="`Boards${boards.userBoards.length ? ` (${boards.userBoards.length})` : ''}`"
-          header-class="drawer-section"
-          class="border-b"
-        >
-          <template #header>
-            <q-item-section avatar><q-icon name="dashboard" /></q-item-section>
-            <q-item-section>Boards{{ boards.userBoards.length ? ` (${boards.userBoards.length})` : "" }}</q-item-section>
-            <q-item-section side>
-              <q-btn flat dense round size="sm" icon="add" aria-label="New board" @click.stop="openNewBoard()">
-                <q-tooltip>New board</q-tooltip>
-              </q-btn>
-            </q-item-section>
-          </template>
-          <div class="q-pa-xs">
-            <BoardRow v-if="boards.boards.find((b) => b.kind === 'items')" :board="boards.boards.find((b) => b.kind === 'items')!" dense />
-            <BoardRow
-              v-for="b in boards.userBoards.filter((x) => !x.folder_id && !x.pinned)"
-              :key="b.name"
-              :board="b"
-              dense
-            />
-            <div v-if="boards.loaded && !boards.userBoards.length" class="text-caption text-muted q-px-sm q-py-xs">
-              Make a board to investigate something, and talk to it.
-            </div>
-          </div>
-        </q-expansion-item>
-
         <div class="row items-center no-wrap q-px-sm q-py-xs">
           <SegmentedControl
             :model-value="chats.view"
@@ -692,7 +757,37 @@ async function deleteClip(c: Clip): Promise<void> {
             class="col"
             @update:model-value="chats.setView"
           />
-          <q-btn flat dense round size="sm" :icon="ICONS.sort" class="q-ml-xs" aria-label="Sort">
+          <q-btn
+            flat
+            dense
+            round
+            size="sm"
+            icon="filter_list"
+            class="q-ml-xs"
+            :color="typeFilter.length ? 'primary' : undefined"
+            aria-label="Filter by type"
+          >
+            <q-badge v-if="typeFilter.length" floating rounded color="primary" class="filter-dot" />
+            <q-tooltip>Show: {{ typeFilter.length ? typeFilter.join(", ") + "s" : "everything" }}</q-tooltip>
+            <q-menu>
+              <q-list dense style="min-width: 160px">
+                <q-item v-for="t in SIDEBAR_TYPES" :key="t.kind" clickable @click="toggleType(t.kind)">
+                  <q-item-section avatar>
+                    <q-icon :name="typeFilter.includes(t.kind) || !typeFilter.length ? 'check_box' : 'check_box_outline_blank'" size="18px" />
+                  </q-item-section>
+                  <q-item-section avatar><q-icon :name="t.icon" size="16px" /></q-item-section>
+                  <q-item-section>{{ t.label }}s</q-item-section>
+                </q-item>
+                <template v-if="typeFilter.length">
+                  <q-separator />
+                  <q-item v-close-popup clickable @click="typeFilter = []">
+                    <q-item-section>Show everything</q-item-section>
+                  </q-item>
+                </template>
+              </q-list>
+            </q-menu>
+          </q-btn>
+          <q-btn flat dense round size="sm" :icon="ICONS.sort" aria-label="Sort">
             <q-tooltip>Sort: {{ sortLabel }} ({{ chats.sort.order }})</q-tooltip>
             <q-menu auto-close>
               <q-list dense style="min-width: 160px">
@@ -741,7 +836,7 @@ async function deleteClip(c: Clip): Promise<void> {
         >
           <template #default="{ node, open: isOpen }">
             <ChatRow v-if="node.kind === 'chat' && node.chat" :chat="node.chat" compact />
-            <BoardRow v-else-if="node.kind === 'board' && node.board" :board="node.board" dense />
+            <BoardRow v-else-if="node.kind === 'board' && node.board" :board="node.board" compact />
             <div
               v-else
               class="row items-center no-wrap full-width folder-header"
@@ -758,11 +853,13 @@ async function deleteClip(c: Clip): Promise<void> {
 
               <q-menu context-menu touch-position auto-close>
                 <q-list dense style="min-width: 170px">
-                  <q-item clickable @click="newChat({ folder_id: node.folder?.id ?? null })">
-                    <q-item-section>New chat here</q-item-section>
-                  </q-item>
-                  <q-item v-if="node.folder" clickable @click="openNewBoard(node.folder.id)">
-                    <q-item-section>New board here</q-item-section>
+                  <q-item
+                    v-for="t in SIDEBAR_TYPES"
+                    :key="t.kind"
+                    clickable
+                    @click="createKind(t.kind, node.folder?.id ?? null)"
+                  >
+                    <q-item-section>New {{ t.label.toLowerCase() }} here</q-item-section>
                   </q-item>
                   <template v-if="node.folder">
                     <q-item clickable @click="newFolder(node.folder.id)">
@@ -845,8 +942,11 @@ async function deleteClip(c: Clip): Promise<void> {
 
         <!-- All -->
         <div v-else class="q-pa-xs">
-          <ChatRow v-for="c in unpinned" :key="c.id" :chat="c" dense />
-          <div v-if="!unpinned.length" class="text-caption text-muted q-pa-sm">No chats yet.</div>
+          <template v-for="it in allItems" :key="it.kind === 'chat' ? `c:${it.chat.id}` : `b:${it.board.name}`">
+            <ChatRow v-if="it.kind === 'chat'" :chat="it.chat" dense />
+            <BoardRow v-else :board="it.board" dense />
+          </template>
+          <div v-if="!allItems.length" class="text-caption text-muted q-pa-sm">Nothing here yet.</div>
         </div>
 
         <q-separator class="q-mt-sm" />
@@ -955,8 +1055,22 @@ async function deleteClip(c: Clip): Promise<void> {
   border-radius: 4px;
   padding: 0 4px;
 }
-.head-btn {
-  width: 32px;
+.new-btn :deep(.q-btn-dropdown__arrow-container) {
+  padding: 0 6px;
+}
+.filter-dot {
+  min-height: 6px;
+  min-width: 6px;
+  padding: 0;
+  top: 2px;
+  right: 2px;
+}
+.pinned-dock-head {
+  cursor: pointer;
+  user-select: none;
+}
+.pinned-dock-list {
+  max-height: 30vh;
 }
 .root-drop-pad {
   min-height: 48px;
