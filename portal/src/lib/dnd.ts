@@ -4,6 +4,8 @@ import { ref } from "vue";
 export const DND_CHAT = "application/x-pawn-chat";
 export const DND_FOLDER = "application/x-pawn-folder";
 export const DND_FILE = "application/x-pawn-file";
+/** A user board (its name) dragged in the sidebar, to file it in a folder. */
+export const DND_BOARD = "application/x-pawn-board";
 /** JSON array of tree row keys: set when a multi-selection is dragged. */
 export const DND_MULTI = "application/x-pawn-multi";
 

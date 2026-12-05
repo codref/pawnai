@@ -8,9 +8,10 @@ import { useTabsStore } from "@/stores/tabs";
 import { closeRef, openBrainmap } from "@/router";
 import { confirmAction, promptTags, promptText } from "@/lib/dialogs";
 import { relativeTime } from "@/lib/time";
-import { DND_NODES, draggedNodes, hasType, leftElement } from "@/lib/dnd";
+import { DND_BOARD, DND_NODES, draggedNodes, hasType, leftElement, setDragLabel } from "@/lib/dnd";
 
-const props = defineProps<{ board: Board; dense?: boolean }>();
+/** `compact`: a tree row (TreeList owns padding, hover and selection). */
+const props = defineProps<{ board: Board; dense?: boolean; compact?: boolean }>();
 const boards = useBoardsStore();
 const chats = useChatsStore();
 const tabs = useTabsStore();
@@ -31,6 +32,16 @@ const active = computed(() => tabs.active?.kind === "brainmap" && tabs.active.re
 // Drop target: Inbox items (HTML5 drag) and brainmap cards (pointer drag reads data-board-drop).
 const dropHot = ref(false);
 const droppable = computed(() => props.board.kind !== "items");
+/** The built-in Items board can't be filed, pinned, archived or deleted. */
+const builtin = computed(() => props.board.kind === "items");
+
+function onDragStart(ev: DragEvent): void {
+  if (builtin.value) return;
+  ev.dataTransfer?.setData(DND_BOARD, props.board.name);
+  ev.dataTransfer?.setData("text/plain", props.board.title);
+  if (ev.dataTransfer) ev.dataTransfer.effectAllowed = "move";
+  setDragLabel(ev, props.board.title);
+}
 
 function onDragOver(ev: DragEvent): void {
   if (!droppable.value || !hasType(ev, DND_NODES)) return;
@@ -74,15 +85,18 @@ async function remove(): Promise<void> {
 
 <template>
   <div
-    class="hit board-row"
-    :class="{ active, dense, 'drop-hot': dropHot }"
+    class="board-row"
+    :class="compact ? 'row items-center no-wrap full-width board-compact' : ['hit', { active, dense }]"
     :data-board-drop="droppable ? board.name : undefined"
+    :draggable="!builtin"
+    :data-drop-hot="dropHot || undefined"
+    @dragstart="onDragStart"
     @click="openBrainmap(board.name)"
     @dragover="onDragOver"
     @dragleave="onDragLeave"
     @drop="onDrop"
   >
-    <q-icon :name="icon" class="text-muted hit-icon" />
+    <q-icon :name="icon" class="type-board" :class="compact ? 'row-icon' : 'hit-icon'" />
     <span class="col ellipsis-1">{{ board.title }}</span>
     <q-icon v-if="board.pinned" name="push_pin" size="12px" class="text-muted q-mr-xs" />
     <span v-if="board.updated_at" class="age">{{ relativeTime(board.updated_at) }}</span>
@@ -90,6 +104,7 @@ async function remove(): Promise<void> {
     <q-menu context-menu touch-position auto-close>
       <q-list dense style="min-width: 180px">
         <q-item clickable @click="openBrainmap(board.name)"><q-item-section>Open</q-item-section></q-item>
+        <template v-if="!builtin">
         <q-item clickable @click="rename"><q-item-section>Rename…</q-item-section></q-item>
         <q-item clickable @click="editTags"><q-item-section>Edit tags…</q-item-section></q-item>
         <q-item clickable @click="boards.patch(board.name, { pinned: !board.pinned })">
@@ -119,13 +134,21 @@ async function remove(): Promise<void> {
         </q-item>
         <q-separator />
         <q-item clickable class="text-negative" @click="remove"><q-item-section>Delete…</q-item-section></q-item>
+        </template>
       </q-list>
     </q-menu>
   </div>
 </template>
 
 <style scoped>
-.board-row.drop-hot {
+.board-compact {
+  min-height: 28px;
+}
+.type-board {
+  color: var(--q-accent);
+  opacity: 0.85;
+}
+.board-row[data-drop-hot] {
   outline: 2px dashed var(--q-primary);
   outline-offset: -2px;
 }
