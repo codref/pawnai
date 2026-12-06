@@ -146,3 +146,102 @@ request (lang=it)       → load Italian pipeline → timer reset
 ...idle for 10 min...   → both pipelines unloaded
 next request            → reload on demand
 ```
+
+## XTTS-v2 and cloned voices
+
+Kokoro stays the default engine (fast, in-process, best in English). For
+listening back to text in other languages (library Listen for now), Pawn can
+use **XTTS-v2** (`coqui-tts`), which speaks 17 languages (en, es, fr, de, it,
+pt, pl, tr, ru, nl, cs, ar, zh, ja, hu, ko, hi) and clones a voice from a
+6–30 s sample.
+
+**Not resident.** Every XTTS job runs in its own short-lived process
+(`python -m pawn_core.tts_worker`, driven by `SubprocessTTS` in
+`pawn_core/tts_engines.py`). It loads the model, speaks all chunks of the job
+and exits, so the OS takes back all RAM and VRAM. Only one XTTS job runs at a
+time per server. Loading takes a few seconds per job; that is the price of not
+keeping ~2 GB on the GPU.
+
+**Install and licence.**
+
+```bash
+uv sync --extra xtts        # coqui-tts; torch / transformers are not changed
+pawn-server tts check --load
+```
+
+XTTS-v2 weights are under the **Coqui Public Model License** (non-commercial).
+Pawn will not run XTTS until you accept it. In the portal, **Settings → Speech**
+has every option below: turning on *XTTS-v2 licence* shows the full licence
+text (bundled verbatim in `pawn_server/core/licences.py`) and saves only after
+*I accept*; *Voice per language* edits `library.voices` row by row with the
+voices from `GET /v1/portal/library/voices`. The same keys in YAML:
+
+```yaml
+tts:
+  voices_dir: ""             # empty: {state_dir}/voices
+  xtts:
+    enabled: true
+    accept_license: true     # you accept the Coqui Public Model License
+    python: ""               # interpreter for the worker; empty: the server's
+    model: tts_models/multilingual/multi-dataset/xtts_v2
+    device: cuda             # cuda:1 for the second GPU, or cpu
+    speaker: Ana Florence    # built-in voice when no cloned voice is given
+    timeout_s: 1800
+```
+
+The model downloads once (about 2 GB) into the Coqui cache
+(`~/.local/share/tts/`).
+
+**Voice ids** are `engine:voice`:
+
+| id | meaning |
+|---|---|
+| `kokoro:if_sara` (or plain `if_sara`) | a Kokoro voice |
+| `xtts:davide` | a cloned voice from `voices_dir` |
+| `xtts:@Ana Florence` | a built-in XTTS speaker |
+| `xtts:` | XTTS with `tts.xtts.speaker` |
+
+Library narrations pick the voice as: the voice chosen in the Listen menu,
+then `library.voices[lang]`, then `library.default_voice`, then Kokoro's
+per-language default. A voice whose engine is off or cannot speak the
+language is skipped, so `library.voices: {it: "xtts:davide"}` falls back to
+Kokoro while XTTS is disabled. German and the other XTTS-only languages
+become available as soon as XTTS is on.
+
+```yaml
+library:
+  voices: {it: "xtts:davide", en: af_heart}
+  default_voice: ""
+```
+
+XTTS chunks are kept under 200 characters on sentence boundaries (its
+per-language limit is ~200–270; longer chunks garble).
+
+### Cloning (CLI)
+
+Clone only your own voice or one you have permission to use; `add` asks for
+that confirmation (`--yes` skips it) and records it in `voice.json`.
+
+```bash
+pawn-server tts voices add davide --from me.wav --start 3 --end 21 --note "studio mic"
+pawn-server tts voices add davide --session 2026-11-30-standup --speaker Davide --append
+pawn-server tts voices list
+pawn-server tts voices try davide "Ciao, questa è una prova della mia voce." --lang it --play
+pawn-server tts voices show davide
+pawn-server tts voices remove davide
+pawn-server tts say "Testo da rileggere." --lang it --voice xtts:davide --out /tmp/a.wav --play
+```
+
+- `--from`: any format ffmpeg reads; trimmed to `--start..--end`, at most 30 s.
+- `--session/--speaker`: the speaker's longest turns of at least 2 s that do
+  not overlap anyone else, up to `--max-seconds` (default 20); the speaker is a
+  diarization label (`SPEAKER_00`) or a display name. Session audio on S3 is
+  downloaded for the cut.
+- Samples are stored as 24 kHz mono, high-passed and loudness-normalised
+  (`{voices_dir}/{name}/sample.wav`, `sample-2.wav` with `--append`). Clean,
+  close-mic speech without music or other voices gives the best clone; two or
+  three samples help more than one long one.
+
+Code: `pawn_core/tts_worker.py`, `pawn_core/tts_engines.py`,
+`pawn_server/core/voices.py`, `pawn_server/cli/tts_commands.py`; tests in
+`tests/test_tts_worker.py` and `tests/test_narration.py`.

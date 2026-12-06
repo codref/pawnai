@@ -14,7 +14,9 @@ from pawn_server.core import api_server, settings_api
 
 AUTH = {"Authorization": "Bearer tok"}
 
-_PROFILE = "target_model: gemma4:4b\ninstructions: {}\ndemonstrations: {}\nbudgets: {}\nmetadata: {}\n"
+_PROFILE = (
+    "target_model: gemma4:4b\ninstructions: {}\ndemonstrations: {}\nbudgets: {}\nmetadata: {}\n"
+)
 
 
 @pytest.fixture
@@ -45,7 +47,11 @@ def workdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
                 }
             },
         },
-        "coworker": {"timezone": "Europe/Rome", "briefing_cron": "0 8 * * *", "notify": {"token": "s3cret"}},
+        "coworker": {
+            "timezone": "Europe/Rome",
+            "briefing_cron": "0 8 * * *",
+            "notify": {"token": "s3cret"},
+        },
     }
     (tmp_path / "pawnai.yaml").write_text(yaml.safe_dump(data), encoding="utf-8")
     return tmp_path
@@ -89,7 +95,10 @@ def test_payload_sources_secrets_and_cron(workdir: Path, monkeypatch: pytest.Mon
     assert len(_field(payload, "coworker.briefing_cron")["next"]) == 3
     bg = _field(payload, "agent.default")
     assert bg["value"] == "ollama@gemma4:4b" and bg["source"] == "yaml"
-    assert {m["id"] for m in payload["catalog"]["models"]} == {"ollama@gemma4:4b", "ollama@qwen3:32b"}
+    assert {m["id"] for m in payload["catalog"]["models"]} == {
+        "ollama@gemma4:4b",
+        "ollama@qwen3:32b",
+    }
     assert payload["restart_required"] == []
 
 
@@ -153,7 +162,9 @@ def test_patch_validates_writes_and_applies(workdir: Path) -> None:
 
 def test_reset_reverts(workdir: Path) -> None:
     cfg = load_config()
-    settings_api.apply_patch(cfg, {"coworker.autonomy.mode": "off", "agent.default": "ollama@qwen3:32b"})
+    settings_api.apply_patch(
+        cfg, {"coworker.autonomy.mode": "off", "agent.default": "ollama@qwen3:32b"}
+    )
     payload = settings_api.reset_field(cfg, "coworker.autonomy.mode")
     assert cfg.coworker.autonomy.mode == "suggest_only"
     assert _field(payload, "coworker.autonomy.mode")["source"] == "default"
@@ -170,7 +181,9 @@ def test_http_routes(workdir: Path) -> None:
         assert client.get("/v1/portal/settings").status_code == 401
         body = client.get("/v1/portal/settings", headers=AUTH).json()
         assert [g["id"] for g in body["groups"]][0] == "models"
-        bad = client.patch("/v1/portal/settings", headers=AUTH, json={"coworker.weekly_cron": "nope"})
+        bad = client.patch(
+            "/v1/portal/settings", headers=AUTH, json={"coworker.weekly_cron": "nope"}
+        )
         assert bad.status_code == 422
         assert "coworker.weekly_cron" in bad.json()["detail"]["errors"]
         ok = client.patch("/v1/portal/settings", headers=AUTH, json={"portal.auto_name_every": 3})
@@ -188,9 +201,15 @@ def test_emergence_fields_resolve(workdir: Path) -> None:
     payload = settings_api.settings_payload(cfg)
     assert "emergence" in [g["id"] for g in payload["groups"]]
     rows = [f for f in payload["fields"] if f["group"] == "emergence"]
-    assert {r["path"] for r in rows} >= {"emergence.enabled", "emergence.night_cron", "emergence.fast_model"}
+    assert {r["path"] for r in rows} >= {
+        "emergence.enabled",
+        "emergence.night_cron",
+        "emergence.fast_model",
+    }
     assert _field(payload, "emergence.night_cron")["next"]
-    out = settings_api.apply_patch(cfg, {"emergence.triage_threshold": 0.5, "emergence.fast_model": ""})
+    out = settings_api.apply_patch(
+        cfg, {"emergence.triage_threshold": 0.5, "emergence.fast_model": ""}
+    )
     assert cfg.emergence.triage_threshold == 0.5
     assert _field(out, "emergence.triage_threshold")["source"] == "override"
     with pytest.raises(settings_api.SettingsError):
@@ -227,29 +246,57 @@ def test_scheduler_view(workdir: Path) -> None:
     from pawn_server.core import diagnostics
 
     cfg = load_config()
-    tables = [t.__table__ for t in (AgentRun, AgentSchedule, AgentScheduleFire, AgentScheduleProposal)]
+    tables = [
+        t.__table__ for t in (AgentRun, AgentSchedule, AgentScheduleFire, AgentScheduleProposal)
+    ]
     Base.metadata.create_all(get_engine(cfg.db_dsn), tables=tables)
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     with _get_session(cfg.db_dsn) as db:
         db.add(
             AgentSchedule(
-                id="s1", name="Daily digest", prompt="digest", session_id="x", status="active",
-                schedule_kind="cron", timezone="UTC", cron_expression="0 9 * * *",
-                next_run_at=now + timedelta(hours=2), created_at=now, updated_at=now,
+                id="s1",
+                name="Daily digest",
+                prompt="digest",
+                session_id="x",
+                status="active",
+                schedule_kind="cron",
+                timezone="UTC",
+                cron_expression="0 9 * * *",
+                next_run_at=now + timedelta(hours=2),
+                created_at=now,
+                updated_at=now,
             )
         )
         db.add(
             AgentRun(
-                id="r1", source="schedule", command="run", model="m", status="failed",
-                error="boom", created_at=now, started_at=now, completed_at=now + timedelta(seconds=3),
+                id="r1",
+                source="schedule",
+                command="run",
+                model="m",
+                status="failed",
+                error="boom",
+                created_at=now,
+                started_at=now,
+                completed_at=now + timedelta(seconds=3),
             )
         )
-        db.add(AgentRun(id="r2", source="portal", command="chat", model="m", status="done", created_at=now))
+        db.add(
+            AgentRun(
+                id="r2", source="portal", command="chat", model="m", status="done", created_at=now
+            )
+        )
         db.flush()
         db.add(
             AgentScheduleFire(
-                id="f1", schedule_id="s1", scheduled_for=now, status="failed", agent_run_id="r1",
-                claimed_at=now, started_at=now, completed_at=now + timedelta(seconds=3), created_at=now,
+                id="f1",
+                schedule_id="s1",
+                scheduled_for=now,
+                status="failed",
+                agent_run_id="r1",
+                claimed_at=now,
+                started_at=now,
+                completed_at=now + timedelta(seconds=3),
+                created_at=now,
             )
         )
     worker_status.reset()
@@ -276,3 +323,34 @@ def test_scheduler_view(workdir: Path) -> None:
         assert client.get("/v1/portal/settings/scheduler", headers=AUTH).status_code == 200
         cfgv = client.get("/v1/portal/settings/config", headers=AUTH).json()
         assert cfgv["config"]["api"]["token"] == diagnostics.MASK
+
+
+def test_speech_fields_voices_map_and_licence(workdir: Path) -> None:
+    cfg = load_config(str(workdir / "pawnai.yaml"))
+    payload = settings_api.settings_payload(cfg)
+    groups = [g["id"] for g in payload["groups"]]
+    assert "library" in groups and "speech" in groups
+    lic = _field(payload, "tts.xtts.accept_license")
+    assert lic["group"] == "speech" and lic["value"] is False
+    assert lic["licence"]["title"] == "Coqui Public Model License 1.0.0"
+    assert "non-commercial" in lic["licence"]["text"]
+    assert "it" in _field(payload, "library.voices")["keys"]
+    assert "Ana Florence" in _field(payload, "tts.xtts.speaker")["choices"]
+    out = settings_api.apply_patch(
+        cfg,
+        {
+            "library.voices": "it: xtts:davide\nen: af_heart\nfr: ",
+            "library.default_voice": "XTTS:@Ana Florence",
+            "tts.xtts.accept_license": True,
+            "tts.xtts.speaker": "Daisy Studious",
+        },
+    )
+    assert _field(out, "library.voices")["value"] == {"it": "xtts:davide", "en": "kokoro:af_heart"}
+    assert cfg.library.voices == {"it": "xtts:davide", "en": "kokoro:af_heart"}
+    assert cfg.library.default_voice == "xtts:@Ana Florence"
+    assert cfg.tts.xtts.accept_license is True and cfg.tts.xtts.speaker == "Daisy Studious"
+    with pytest.raises(settings_api.SettingsError) as err:
+        settings_api.apply_patch(cfg, {"library.voices": {"xx": "af_heart"}})
+    assert "Unknown key" in err.value.errors["library.voices"]
+    with pytest.raises(settings_api.SettingsError):
+        settings_api.apply_patch(cfg, {"tts.xtts.speaker": "Nobody"})

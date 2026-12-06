@@ -74,9 +74,21 @@ import {
   type ModelCatalog,
   type PortalApi,
   type LinkPreview,
+  type LibraryBulkOp,
+  type LibraryBulkResult,
+  type LibraryCounts,
+  type LibraryItem,
+  type LibraryListParams,
+  type LibraryLanguages,
+  type LibraryNote,
+  type LibraryPatch,
+  type LibraryTagMerge,
   type LinkRead,
   type SearchResults,
   type TagTrees,
+  type EntryStyle,
+  type EntryStyleSet,
+  type Styles,
   type VaultEvents,
   type Workspace,
   type BulkReidentifyBody,
@@ -352,6 +364,20 @@ export class HttpApi implements PortalApi {
     return body.changed ?? 0;
   }
 
+  getStyles(): Promise<Styles> {
+    return this.json<Styles>("GET", "/v1/portal/styles");
+  }
+
+  async setEntryStyle(body: EntryStyleSet): Promise<EntryStyle | null> {
+    const out = await this.json<{ style: EntryStyle | null }>("PUT", "/v1/portal/styles/entry", body);
+    return out.style;
+  }
+
+  async setTagStyle(tag: string, color: string | null): Promise<string | null> {
+    const out = await this.json<{ color: string | null }>("PUT", "/v1/portal/styles/tag", { tag, color });
+    return out.color;
+  }
+
   search(q: string, limit = 30): Promise<SearchResults> {
     return this.json<SearchResults>("GET", `/v1/portal/search${qs({ q, limit })}`);
   }
@@ -362,6 +388,118 @@ export class HttpApi implements PortalApi {
 
   linkRead(url: string): Promise<LinkRead> {
     return this.json<LinkRead>("POST", "/v1/portal/link-preview/read", { url });
+  }
+
+  // ── library ──
+  libraryList(params: LibraryListParams = {}): Promise<{ items: LibraryItem[]; total: number }> {
+    return this.json("GET", `/v1/portal/library${qs({ ...params })}`);
+  }
+
+  libraryCounts(): Promise<LibraryCounts> {
+    return this.json<LibraryCounts>("GET", "/v1/portal/library/counts");
+  }
+
+  async libraryLookup(url: string): Promise<LibraryItem | null> {
+    const got = await this.json<{ item: LibraryItem | null }>("GET", `/v1/portal/library/lookup${qs({ url })}`);
+    return got.item;
+  }
+
+  librarySave(body: {
+    url: string;
+    origin?: Record<string, unknown>;
+    selection?: string;
+    narrate?: boolean;
+    lang?: string;
+    voice?: string;
+  }): Promise<{ item: LibraryItem; created: boolean }> {
+    return this.json("POST", "/v1/portal/library", body);
+  }
+
+  libraryGet(id: string): Promise<LibraryNote> {
+    return this.json<LibraryNote>("GET", `/v1/portal/library/${encodeURIComponent(id)}`);
+  }
+
+  libraryPatch(id: string, body: LibraryPatch): Promise<LibraryItem> {
+    return this.json<LibraryItem>("PATCH", `/v1/portal/library/${encodeURIComponent(id)}`, body);
+  }
+
+  async libraryDelete(id: string): Promise<void> {
+    await this.raw("DELETE", `/v1/portal/library/${encodeURIComponent(id)}${qs({ confirm: true })}`);
+  }
+
+  libraryBulk(ids: string[], op: LibraryBulkOp, args: Record<string, unknown> = {}): Promise<LibraryBulkResult> {
+    return this.json<LibraryBulkResult>("POST", "/v1/portal/library/bulk", { ids, op, args });
+  }
+
+  async libraryUndo(token: string): Promise<void> {
+    await this.raw("POST", "/v1/portal/library/undo", { token });
+  }
+
+  async libraryDuplicates(): Promise<LibraryItem[][]> {
+    return (await this.json<{ groups: LibraryItem[][] }>("GET", "/v1/portal/library/duplicates")).groups;
+  }
+
+  async libraryMerge(keep: string, ids: string[]): Promise<LibraryItem> {
+    return (await this.json<{ item: LibraryItem }>("POST", "/v1/portal/library/merge", { keep, ids })).item;
+  }
+
+  libraryTags(suggest = false): Promise<{
+    tags: { tag: string; count: number }[];
+    rejected: string[];
+    merges?: LibraryTagMerge[];
+  }> {
+    return this.json("GET", `/v1/portal/library/tags${qs({ suggest: suggest || undefined })}`);
+  }
+
+  libraryRenameTag(from: string, to: string): Promise<LibraryBulkResult> {
+    return this.json<LibraryBulkResult>("POST", "/v1/portal/library/tags/rename", { from, to });
+  }
+
+  async libraryUpsertCollection(body: {
+    name: string;
+    new_name?: string;
+    position?: number;
+    color?: string;
+  }): Promise<void> {
+    await this.raw("POST", "/v1/portal/library/collections", body);
+  }
+
+  async libraryDeleteCollection(name: string): Promise<void> {
+    await this.raw("DELETE", `/v1/portal/library/collections/${encodeURIComponent(name)}`);
+  }
+
+  async libraryCheck(ids?: string[]): Promise<void> {
+    await this.raw("POST", "/v1/portal/library/check", { ids: ids ?? null });
+  }
+
+  async libraryEnrich(id: string): Promise<void> {
+    await this.raw("POST", `/v1/portal/library/${encodeURIComponent(id)}/enrich`);
+  }
+
+  async libraryReread(id: string): Promise<LibraryItem> {
+    return (await this.json<{ item: LibraryItem }>("POST", `/v1/portal/library/${encodeURIComponent(id)}/reread`)).item;
+  }
+
+  async libraryNarrate(id: string, lang = "", voice = ""): Promise<void> {
+    const body = lang || voice ? { lang, voice } : undefined;
+    await this.raw("POST", `/v1/portal/library/${encodeURIComponent(id)}/narrate`, body);
+  }
+
+  libraryUpload(file: File, opts: { collection?: string; tags?: string[] } = {}): Promise<{ item: LibraryItem; created: boolean }> {
+    const form = new FormData();
+    form.append("file", file, file.name);
+    if (opts.collection) form.append("collection", opts.collection);
+    if (opts.tags?.length) form.append("tags", opts.tags.join(","));
+    return this.json("POST", "/v1/portal/library/upload", form);
+  }
+
+  libraryLanguages(): Promise<LibraryLanguages> {
+    return this.json<LibraryLanguages>("GET", "/v1/portal/library/voices");
+  }
+
+  async libraryAudioUrl(id: string): Promise<string> {
+    const resp = await this.raw("GET", `/v1/portal/library/${encodeURIComponent(id)}/audio`);
+    return URL.createObjectURL(await resp.blob());
   }
 
   forkChat(chatId: string, messageId: string, title?: string): Promise<Fork> {

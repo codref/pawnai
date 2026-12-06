@@ -13,6 +13,7 @@ import { notifyError } from "@/lib/errors";
 import { loadJson, saveJson } from "@/lib/storage";
 import BrainBoard from "@/components/brainmap/BrainBoard.vue";
 import ChatPanel from "@/panels/ChatPanel.vue";
+import EntryBanner from "@/components/style/EntryBanner.vue";
 
 const props = withDefaults(defineProps<{ board: string; tabId: string; active?: boolean }>(), { active: true });
 const tabs = useTabsStore();
@@ -21,6 +22,7 @@ const store = useBrainmapStore(props.board);
 
 const focus = computed(() => (brainmapRoute.board === props.board ? brainmapRoute.focus : ""));
 const custom = computed(() => props.board !== "items");
+const BOARD_ICON: Record<string, string> = { manual: "dashboard", lens: "filter_alt", question: "bedtime" };
 const boardRow = computed(() => boards.byName.get(props.board) ?? null);
 const showMuted = computed(() => Boolean(boardRow.value?.spec?.include_muted));
 
@@ -101,6 +103,14 @@ const selectedTitles = computed(() =>
 </script>
 
 <template>
+  <div class="brainmap-shell">
+  <EntryBanner
+    v-if="custom"
+    kind="board"
+    :ref-id="board"
+    :title="boardRow?.title"
+    :default-icon="BOARD_ICON[boardRow?.kind ?? 'manual'] ?? 'dashboard'"
+  />
   <div class="brainmap-panel" :class="{ 'with-chat': custom && chatOpen }">
     <div class="board-area">
       <BrainBoard :board="board" :focus="focus" :active="active" @title="setTitle" />
@@ -148,12 +158,21 @@ const selectedTitles = computed(() =>
       </aside>
     </template>
   </div>
+  </div>
 </template>
 
 <style scoped>
-.brainmap-panel {
+.brainmap-shell {
   position: absolute;
   inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: #050403;
+}
+.brainmap-panel {
+  position: relative;
+  flex: 1;
+  min-height: 0;
   display: flex;
   background: #050403;
 }

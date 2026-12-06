@@ -101,6 +101,9 @@ async def run_briefing(cfg: Any, *, store: Any = None) -> None:
         quiet = pulse_alerts(items)
         if quiet:
             lines.extend(render_pulses(quiet))
+        from pawn_server.core.library import brief_section  # noqa: PLC0415
+
+        lines.extend(brief_section(cfg))
         lines += [f"Unsnoozed: {woken}", "", "## Open loops"]
         if not loops and not stale:
             lines.append("")

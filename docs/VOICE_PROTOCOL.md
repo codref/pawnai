@@ -195,5 +195,21 @@ Tools an assistant may declare in `capabilities`:
 | `speak` | `text` | Say it aloud (queue it behind current speech). |
 | `notify` | `text`, `title?` | Show it (desktop: a HUD window plus speech). |
 | `timer_set` | `seconds`, `label?` | Start a local countdown. All args are strings. |
+| `media_play` | JSON `{mode: replace\|append, queue: [{item_id, title, url, kind?, collection?, artist?, seconds?, start_s?}], say?}` | Play library audio. `url` is a signed `/v1/media/…` path: join it to the server URL; no token needed. Speak `say` (queued). |
+| `media_control` | JSON `{op: pause\|resume\|stop\|next\|prev\|seek, seconds?}` | `seconds` for `seek`: absolute, or `+N` / `-N`. |
 | `access_approve` | `requester`, `minutes`, `request_id?` | Phone only. Biometric confirmation first. |
 | `location_now`, `status_now`, `sms_send` | see PHONE_BRIDGE.md | Phone only. |
+
+## Library playback
+
+Direct media commands skip the voice turn (see LIBRARY.md#voice-playback):
+
+- `POST /v1/devices/{id}/media/resolve {target, lang, narrate?}` → `{say,
+  queue, pending, items, what}`. Golden: `contracts/voice/media_resolve.json`.
+- `POST /v1/devices/{id}/media/progress {item_id, position_s, state,
+  seconds?, title?}`, with `state` one of `playing|paused|stopped|finished`.
+- `GET /v1/media/{id}?exp=&sig=`: the audio, with HTTP Range.
+
+Golden command stream: `contracts/voice/media_stream.sse` (`cases.json` →
+`media_stream`). Fast-path utterances: `contracts/utterances/media.fixtures`,
+kept out of `shared.fixtures` until the Android client has a media skill.

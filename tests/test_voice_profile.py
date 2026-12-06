@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from pawn_agent.core import sallm_session
 from pawn_agent.core.sallm_skills import build_pawn_skills
 from pawn_agent.core.voice_profile import (
+    CHAT_TOOLS,
     VoiceProfile,
     extract_controls,
     parse_access,
@@ -19,17 +20,19 @@ from pawn_server.core import api_server
 from tests.test_api_jobs import AUTH, _events, env  # noqa: F401  (fixture re-export)
 
 
-def test_chat_profile_exposes_no_tools() -> None:
+def test_chat_profile_exposes_only_playback_tools() -> None:
     voice = VoiceProfile(access="chat")
-    assert voice.tools() == []
+    assert sorted(t.name for t in voice.tools()) == sorted(CHAT_TOOLS)
     skills = voice.skills()
     stock = build_pawn_skills()
     # Every skill name stays resolvable (persisted skill stacks must not KeyError).
     assert skills.names() == stock.names()
     fake_tools = {"sessions_list": object(), "session_delete": object()}
     for name in skills.names():
-        assert skills.get(name).tools == ()
+        assert set(skills.get(name).tools) <= set(CHAT_TOOLS)
         assert skills.resolve_tools(name, fake_tools) == {}
+    assert "media_play" in skills.get("library").tools
+    assert skills.get("sessions").tools == ()
 
 
 def test_full_profile_matches_stock_surface() -> None:

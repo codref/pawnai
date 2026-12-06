@@ -241,6 +241,35 @@ class PortalFileIndex(Base):
     error: Mapped[Optional[str]] = mapped_column(String, nullable=True)
 
 
+class PortalEntryStyle(Base):
+    """Appearance of one sidebar entry: custom icon, icon tint, header banner.
+
+    ``target_kind`` is chat | board | folder | file; ``target_ref`` is the chat
+    id, board name, folder id or vault key. Colours are palette keys (see
+    ``portal_styles.py``), never raw CSS, so light/dark variants stay in CSS.
+    """
+
+    __tablename__ = "portal_entry_styles"
+
+    target_kind: Mapped[str] = mapped_column(String, primary_key=True)
+    target_ref: Mapped[str] = mapped_column(String, primary_key=True)
+    icon: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    icon_tint: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    # {type: solid|gradient, swatch?: key, gradient?: key}
+    header: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
+class PortalTagStyle(Base):
+    """A palette colour for one tag path; children inherit it in the UI."""
+
+    __tablename__ = "portal_tag_styles"
+
+    tag: Mapped[str] = mapped_column(String, primary_key=True)
+    color: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
 PORTAL_TABLES = [
     PortalChatFolder.__table__,
     PortalChat.__table__,
@@ -253,4 +282,6 @@ PORTAL_TABLES = [
     PortalDrop.__table__,
     PortalFileTags.__table__,
     PortalFileIndex.__table__,
+    PortalEntryStyle.__table__,
+    PortalTagStyle.__table__,
 ]

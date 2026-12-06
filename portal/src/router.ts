@@ -21,6 +21,7 @@ export const router = createRouter({
     { path: "/day", name: "day", component: Empty },
     { path: "/speakers", name: "speakers", component: Empty },
     { path: "/pulses", name: "pulses", component: Empty },
+    { path: "/library", name: "library", component: Empty },
     { path: "/assistants", name: "assistants", component: Empty },
     { path: "/drops", name: "drops", component: Empty },
     { path: "/brainmap/:board", name: "brainmap", component: Empty },
@@ -121,6 +122,7 @@ function locationFor(kind: string, ref: string): RouteLocationRaw {
     return { name: "pulses", query: id ? { id } : {} };
   }
   if (kind === "assistants") return { name: "assistants" };
+  if (kind === "library") return { name: "library" };
   if (kind === "drops") {
     const date = ref && ref !== TOOL_REF ? ref : dropsRoute.date;
     return { name: "drops", query: date ? { date } : {} };
@@ -171,7 +173,7 @@ router.afterEach((to) => {
     brainmapRoute.board = board;
     brainmapRoute.focus = queryString(to.query.focus);
     if (tabs.activeId !== tabId("brainmap", board)) tabs.open("brainmap", board, { pin: true });
-  } else if (to.name === "inbox" || to.name === "settings" || to.name === "sessions" || to.name === "day" || to.name === "speakers" || to.name === "pulses" || to.name === "assistants" || to.name === "drops") {
+  } else if (to.name === "inbox" || to.name === "settings" || to.name === "sessions" || to.name === "day" || to.name === "speakers" || to.name === "pulses" || to.name === "assistants" || to.name === "drops" || to.name === "library") {
     if (to.name === "day") {
       const date = queryString(to.query.date);
       const view = queryString(to.query.view);
@@ -271,6 +273,12 @@ export function openPulses(id?: string, opts: OpenOptions = {}): void {
   void router.push(routeFor(tab));
 }
 
+/** Library console tool tab (saved articles, docs/LIBRARY.md). */
+export function openLibrary(opts: OpenOptions = {}): void {
+  const tab = useTabsStore().open("library", TOOL_REF, { ...opts, pin: true });
+  void router.push(routeFor(tab));
+}
+
 /** Assistants tool tab (voice assistants: phone, laptop). */
 export function openAssistants(opts: OpenOptions = {}): void {
   const tab = useTabsStore().open("assistants", TOOL_REF, { ...opts, pin: true });
@@ -303,6 +311,7 @@ export function openTarget(kind: TabKind, ref: string, opts: OpenOptions = {}): 
   else if (kind === "speakers") openSpeakers(ref && ref !== TOOL_REF ? ref : undefined, opts);
   else if (kind === "pulses") openPulses(ref && ref !== TOOL_REF ? ref : undefined, opts);
   else if (kind === "assistants") openAssistants(opts);
+  else if (kind === "library") openLibrary(opts);
   else if (kind === "drops") openDrops(ref && ref !== TOOL_REF ? ref : undefined, opts);
   else if (kind === "brainmap") openBrainmap(ref || "items", "", opts);
   else if (kind === "web") openWeb(ref, opts);

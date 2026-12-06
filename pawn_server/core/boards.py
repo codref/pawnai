@@ -26,7 +26,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Iterable, Optional
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from pawn_agent.core.coworker import db as itemdb
 from pawn_agent.core.emergence import labels
@@ -354,6 +354,11 @@ def delete_board(dsn: str, name: str) -> dict[str, Any]:
                 chat.origin = {**chat.origin, "promoted": True}
         subject_id = row.subject_id
         db.delete(row)
+        db.execute(
+            delete(m.PortalEntryStyle).where(
+                m.PortalEntryStyle.target_kind == "board", m.PortalEntryStyle.target_ref == name
+            )
+        )
     if subject_id:
         s = subj.get_subject(dsn, subject_id)
         if s is not None and (s.get("fields") or {}).get("board") == name:

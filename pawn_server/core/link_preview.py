@@ -247,8 +247,11 @@ def fetch_preview(
     allow_private: bool = False,
     session: Optional[requests.Session] = None,
     resolve: Callable[[str], list[str]] | None = None,
+    max_bytes: int = MAX_BYTES,
+    keep_html: bool = False,
 ) -> dict[str, Any]:
-    """Fetch ``url`` once and describe it for the popup."""
+    """Fetch ``url`` once and describe it for the popup (``keep_html``: also
+    return the page's HTML, for the reader when the server browser is down)."""
     http = session or requests.Session()
     current = check_url(url, allow_private=allow_private, resolve=resolve)
     deadline = time.monotonic() + timeout_s
@@ -280,7 +283,7 @@ def fetch_preview(
         if mime in ("text/html", "application/xhtml+xml"):
             for chunk in resp.iter_content(16384):
                 body += chunk
-                if len(body) >= MAX_BYTES or time.monotonic() > deadline:
+                if len(body) >= max_bytes or time.monotonic() > deadline:
                     break
         raw_headers = getattr(getattr(resp, "raw", None), "headers", None) or resp.headers
         framable, reason = framing(raw_headers, page_url=current, portal_origin=portal_origin)
@@ -289,14 +292,15 @@ def fetch_preview(
         if resp.status_code >= 400:
             framable = False
             reason = reason or f"the site answered HTTP {resp.status_code}"
+        html = body.decode(_charset(content_type), errors="replace") if body else ""
         meta = (
-            parse_meta(body.decode(_charset(content_type), errors="replace"), current)
+            parse_meta(html[:MAX_BYTES], current)
             if body
             else {"title": "", "description": "", "site_name": "", "image": "", "icon": ""}
         )
     finally:
         resp.close()
-    return {
+    out = {
         "url": current,
         "status": resp.status_code,
         "content_type": mime,
@@ -304,6 +308,9 @@ def fetch_preview(
         "reason": reason,
         **meta,
     }
+    if keep_html:
+        out["html"] = html
+    return out
 
 
 # ── cache ────────────────────────────────────────────────────────────────────
@@ -380,23 +387,14 @@ def preview(url: str, *, portal_origin: str, cfg: Any) -> dict[str, Any]:
 READ_CACHE = PreviewCache(size=100)
 
 
-def read_page(
-    url: str, *, cfg: Any, run: Optional[Callable[..., dict[str, Any]]] = None
-) -> dict[str, Any]:
-    """Read ``url`` with Pawn's server browser: the reader view for pages that
-    refuse to be framed. One read-only tab, closed afterwards; no model tokens.
+#: The reader fetches at most this much HTML itself (browser down).
+READER_FETCH_BYTES = 3 * 1024 * 1024
 
-    Raises :class:`PreviewError` for bad/private URLs and when the browser fails.
-    """
+
+def _browser_read(url: str, cfg: Any, run: Callable[..., dict[str, Any]]) -> dict[str, Any]:
+    """One read-only tab on Pawn's server browser: text, links and HTML."""
     from pawn_server.core import device_commands  # noqa: PLC0415
-    from pawn_server.core.browser.commands import clean_links  # noqa: PLC0415
 
-    url = check_url(url, allow_private=bool(cfg.portal.link_preview.allow_private))
-    key = (url, "read")
-    hit = READ_CACHE.get(key)
-    if hit is not None:
-        return hit
-    run = run or device_commands.run_command
     device = str(cfg.browse.server.device_name or "server")
     common = {
         "device": device,
@@ -404,18 +402,19 @@ def read_page(
         "fresh_s": float(cfg.devices.presence_fresh_s),
     }
     max_chars = max(20_000, int(cfg.browse.max_chars))
-    try:
-        view = run(
-            cfg.db_dsn,
+    view = run(
+        cfg.db_dsn,
+        "browse_read",
+        device_commands.validate_args(
             "browse_read",
-            device_commands.validate_args(
-                "browse_read", {"op": "open", "url": url, "max_chars": max_chars}
-            ),
-            **common,
-        )
-    except device_commands.CommandError as exc:
-        raise PreviewError(f"Pawn's browser is not available: {exc}") from exc
+            {"op": "open", "url": url, "max_chars": max_chars, "html": True},
+        ),
+        **common,
+    )
     result = view.get("result") or {}
+    if view.get("status") in ("expired", "delivered"):
+        # The browser never answered: let the caller fall back to a fetch.
+        raise device_commands.CommandError("Pawn's browser did not answer in time")
     if view.get("status") != "ok":
         note = str(result.get("message") or view.get("status") or "no answer")
         raise PreviewError(f"Pawn's browser could not read the page: {note}")
@@ -425,14 +424,86 @@ def read_page(
             run(cfg.db_dsn, "browse_read", {"op": "close", "tab": tab}, **common)
         except Exception:  # noqa: BLE001 — Browse closes idle tabs anyway
             pass
+    return result
+
+
+def read_page(
+    url: str,
+    *,
+    cfg: Any,
+    run: Optional[Callable[..., dict[str, Any]]] = None,
+    fetch: Optional[Callable[..., dict[str, Any]]] = None,
+    fresh: bool = False,
+) -> dict[str, Any]:
+    """Read ``url`` for the portal reader: Pawn's server browser renders the
+    page (one read-only tab, closed afterwards) and :mod:`reader` keeps the
+    article as Markdown with its metadata. No model tokens.
+
+    When the browser is not available the page is fetched plainly (no
+    scripts) and extracted the same way; ``via`` says which one answered.
+    Raises :class:`PreviewError` for bad/private URLs and when both fail.
+    """
+    from pawn_server.core import device_commands  # noqa: PLC0415
+    from pawn_server.core.browser.commands import clean_links  # noqa: PLC0415
+    from pawn_server.core.reader import extract_article  # noqa: PLC0415
+
+    allow_private = bool(cfg.portal.link_preview.allow_private)
+    url = check_url(url, allow_private=allow_private)
+    key = (url, "read")
+    hit = None if fresh else READ_CACHE.get(key)
+    if hit is not None:
+        return hit
+    run = run or device_commands.run_command
+    via = "browser"
+    server = getattr(getattr(cfg, "browse", None), "server", None)
+    try:
+        if server is None or not server.enabled:
+            raise device_commands.CommandError("browse.server.enabled is off")
+        result = _browser_read(url, cfg, run)
+    except device_commands.CommandError as exc:
+        # Browser off or not connected: a plain fetch still gives an article
+        # for most server-rendered pages.
+        try:
+            got = (fetch or fetch_preview)(
+                url,
+                portal_origin="",
+                timeout_s=float(cfg.portal.link_preview.timeout_s) + 7.0,
+                allow_private=allow_private,
+                max_bytes=READER_FETCH_BYTES,
+                keep_html=True,
+            )
+        except (PreviewError, requests.RequestException) as fetch_exc:
+            raise PreviewError(
+                f"Pawn's browser is not available ({exc}) and the page "
+                f"could not be fetched: {fetch_exc}"
+            ) from fetch_exc
+        if not got.get("html"):
+            raise PreviewError(f"Pawn's browser is not available: {exc}") from exc
+        via = "fetch"
+        result = {
+            "url": got.get("url") or url,
+            "title": got.get("title") or "",
+            "html": got["html"],
+            "status": got.get("status"),
+        }
+    final_url = str(result.get("url") or url)
+    article = extract_article(
+        str(result.get("html") or ""),
+        final_url,
+        title=str(result.get("title") or ""),
+        lang=str(result.get("lang") or ""),
+        fallback_text=str(result.get("text") or ""),
+    )
     out = {
-        "url": result.get("url") or url,
-        "title": result.get("title") or "",
+        "url": final_url,
+        "title": article.title or str(result.get("title") or ""),
         "status": result.get("status"),
         "text": result.get("text") or "",
         "truncated": bool(result.get("truncated")),
         "links": clean_links(result.get("links")),
         "challenge": bool(result.get("challenge")),
+        "via": via,
+        **{k: v for k, v in article.to_dict().items() if k not in ("url", "title")},
     }
     READ_CACHE.put(key, out)
     return out

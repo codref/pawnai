@@ -80,7 +80,9 @@ The tools pick a device like this:
 | `phone_notify` | A notification on the phone (unchanged) |
 | `phone_devices` | Lists every assistant with its kind, tools and presence |
 
-They are part of the `phone` skill.
+They are part of the `phone` skill. Library playback (`media_play`,
+`media_find`, `media_control`, `media_now`) is in the `library` skill; see
+[LIBRARY.md](LIBRARY.md#voice-playback).
 
 ## Wake-word training loop
 

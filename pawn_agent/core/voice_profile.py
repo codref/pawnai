@@ -4,9 +4,9 @@ Owns: the spoken-reply system prompt, the per-access skill/tool surface, and
 the ``to_speech_text`` post-processor.
 
 ``access="chat"`` keeps every skill *name* (so a skill stack persisted from an
-unlocked turn still resolves) but strips their tools and builds the Agent with
-an empty tool registry: nothing is executable. ``access="full"`` is the stock
-pawn surface.
+unlocked turn still resolves) but strips their tools down to
+:data:`CHAT_TOOLS` (library playback only), so nothing else is executable.
+``access="full"`` is the stock pawn surface.
 """
 
 from __future__ import annotations
@@ -28,6 +28,10 @@ _LANG_NAMES = {"it": "Italian", "en": "English"}
 # fit is never dropped: split_voice_reply moves it to the screen.
 DEFAULT_MAX_SENTENCES = 6
 DEFAULT_MAX_CHARS = 800
+
+#: Tools a locked (``chat``) voice conversation may still run: finding and
+#: playing library audio. They touch no sessions, notes or calendars.
+CHAT_TOOLS = ("library_search", "media_play", "media_find", "media_control", "media_now")
 
 
 @dataclass(frozen=True)
@@ -67,7 +71,9 @@ class VoiceProfile:
             lines.append(
                 "- Tools are LOCKED in this conversation. You cannot read sessions, notes, "
                 "calendars or any stored data. If the user asks for that, say briefly that "
-                "they must unlock full access first (\"sblocca le sessioni\")."
+                "they must unlock full access first (\"sblocca le sessioni\"). Only the "
+                "library skill's playback tools work (find and play articles and music on "
+                "this assistant)."
             )
         else:
             lines.append(
@@ -93,14 +99,21 @@ class VoiceProfile:
         if self.access == "full":
             return registry
         locked = SkillRegistry(
-            [replace(registry.get(name), tools=()) for name in registry.names()]
+            [
+                replace(
+                    registry.get(name),
+                    tools=tuple(t for t in (registry.get(name).tools or ()) if t in CHAT_TOOLS),
+                )
+                for name in registry.names()
+            ]
         )
         return locked
 
     def tools(self) -> list:
         if self.access == "full":
             return build_pawn_clitools()
-        return []
+        tools = build_pawn_clitools()
+        return [tools[name] for name in CHAT_TOOLS if name in tools]
 
 
 def parse_access(raw: str | None) -> Access:

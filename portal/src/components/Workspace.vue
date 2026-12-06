@@ -22,6 +22,7 @@ const SessionPanel = defineAsyncComponent(() => import("@/panels/SessionPanel.vu
 const DayPanel = defineAsyncComponent(() => import("@/panels/DayPanel.vue"));
 const SpeakersPanel = defineAsyncComponent(() => import("@/panels/SpeakersPanel.vue"));
 const PulsesPanel = defineAsyncComponent(() => import("@/panels/PulsesPanel.vue"));
+const LibraryPanel = defineAsyncComponent(() => import("@/panels/LibraryPanel.vue"));
 const AssistantsPanel = defineAsyncComponent(() => import("@/panels/AssistantsPanel.vue"));
 const DropsPanel = defineAsyncComponent(() => import("@/panels/DropsPanel.vue"));
 const BrainmapPanel = defineAsyncComponent(() => import("@/panels/BrainmapPanel.vue"));
@@ -53,6 +54,7 @@ function shown(t: Tab): boolean {
         <DayPanel v-else-if="t.kind === 'day'" :tab-id="t.id" />
         <SpeakersPanel v-else-if="t.kind === 'speakers'" :tab-id="t.id" />
         <PulsesPanel v-else-if="t.kind === 'pulses'" :tab-id="t.id" />
+        <LibraryPanel v-else-if="t.kind === 'library'" :tab-id="t.id" />
         <AssistantsPanel v-else-if="t.kind === 'assistants'" :tab-id="t.id" />
         <DropsPanel v-else-if="t.kind === 'drops'" :tab-id="t.id" />
         <BrainmapPanel v-else-if="t.kind === 'brainmap'" :board="t.ref" :tab-id="t.id" :active="shown(t)" />

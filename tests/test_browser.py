@@ -321,7 +321,14 @@ def test_browse_errors_are_reported(cfg: SimpleNamespace) -> None:
     )
 
 
-def test_large_page_fits_but_oversized_result_becomes_an_error(cfg: SimpleNamespace) -> None:
+def test_large_page_fits_but_oversized_result_becomes_an_error(
+    cfg: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import dataclasses
+
+    # The real limit leaves room for the reader's HTML; test the guard at 200 kB.
+    spec = dataclasses.replace(device_commands.TOOLS["browse_read"], result_max=200_000)
+    monkeypatch.setitem(device_commands.TOOLS, "browse_read", spec)
     device_id = worker.ensure_device(cfg, BrowserPaths.from_cfg(cfg))
     thread = _serve_once(cfg, device_id, FakeBrowse(text="x" * 300_000))
     view = device_commands.run_command(

@@ -36,9 +36,7 @@ def _ledger_brief(cfg: Any, attendees: list[Any]) -> str:
 
 def build_prep_prompt(cfg: Any, *, path: str, event: dict[str, Any]) -> str:
     """Fixed brief for the ``meeting_prep`` skill."""
-    goals_path = str(
-        getattr(getattr(cfg, "coworker", None), "goals_path", None) or "Goals.md"
-    )
+    goals_path = str(getattr(getattr(cfg, "coworker", None), "goals_path", None) or "Goals.md")
     lines = [
         "Active skill: meeting_prep.",
         "Prepare the user for this planner event. Search Pawn memory with tools;",
@@ -160,9 +158,7 @@ async def run_meeting_prep(
                 stamped = dump_frontmatter(meta2, body2)
                 # refresh prep_at via replace if missing
                 if not meta2.get("prep_at"):
-                    stamped = replace_prep_section(
-                        after, extract_prep(after), prep_job_id=job_id
-                    )
+                    stamped = replace_prep_section(after, extract_prep(after), prep_job_id=job_id)
                 await asyncio.to_thread(store.write, key, stamped)
                 publish_vault_event([key], source="planner")
     except Exception as exc:  # noqa: BLE001

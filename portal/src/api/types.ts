@@ -22,6 +22,8 @@ export interface ChatOrigin {
   t?: number;
   /** A board made from this chat: the chat is that board's chat. */
   board?: string;
+  /** Web page side chats (kind `web`): the saved library item, when there is one. */
+  library_id?: string;
 }
 
 export interface Chat {
@@ -175,6 +177,36 @@ export interface TagTrees {
   files?: TagNode[];
 }
 
+/** Sidebar entries that can carry an icon and a header (docs/PORTAL.md#appearance). */
+export type StyleKind = "chat" | "board" | "folder" | "file";
+
+/** A header banner: one palette swatch, or a gradient preset. */
+export type HeaderStyle =
+  | { type: "solid"; swatch: string }
+  | { type: "gradient"; gradient: string };
+
+export interface EntryStyle {
+  icon: string | null;
+  icon_tint: string | null;
+  header: HeaderStyle | null;
+}
+
+export interface EntryStyleSet {
+  kind: StyleKind;
+  ref: string;
+  icon?: string | null;
+  icon_tint?: string | null;
+  header?: HeaderStyle | { type: "none" } | null;
+}
+
+export interface Styles {
+  /** `"{kind}:{ref}"` → style. */
+  entries: Record<string, EntryStyle>;
+  /** Full tag path → swatch key (children inherit in the UI). */
+  tags: Record<string, string>;
+  palette?: { swatches: string[]; gradients: string[] };
+}
+
 export interface MessageHit {
   id: string;
   chat_id: string;
@@ -278,7 +310,8 @@ export interface LinkPreview {
   icon: string;
 }
 
-/** POST /v1/portal/link-preview/read: the page as read by Pawn's server browser. */
+/** POST /v1/portal/link-preview/read: the page as a clean article, rendered
+ * by Pawn's server browser (`via: browser`) or fetched plainly (`via: fetch`). */
 export interface LinkRead {
   url: string;
   title: string;
@@ -287,6 +320,19 @@ export interface LinkRead {
   truncated: boolean;
   links: [string, string][];
   challenge: boolean;
+  via?: "browser" | "fetch";
+  markdown?: string;
+  byline?: string;
+  published?: string;
+  site?: string;
+  description?: string;
+  image?: string;
+  lang?: string;
+  word_count?: number;
+  reading_minutes?: number;
+  extractor?: string;
+  canonical?: string;
+  tags?: string[];
 }
 
 export interface SearchResults {
@@ -755,7 +801,29 @@ export interface InboxCounts {
 
 // ── settings ──────────────────────────────────────────────────────────────
 
-export type SettingType = "bool" | "int" | "float" | "str" | "text" | "enum" | "list" | "cron" | "tz" | "model";
+export type SettingType =
+  | "bool"
+  | "int"
+  | "float"
+  | "str"
+  | "text"
+  | "enum"
+  | "list"
+  | "map"
+  | "voice"
+  | "cron"
+  | "tz"
+  | "model";
+
+/** A third-party licence a setting turns on (shown and accepted in Settings). */
+export interface SettingLicence {
+  id: string;
+  title: string;
+  url: string;
+  applies_to: string;
+  statement: string;
+  text: string;
+}
 export type SettingSource = "default" | "env" | "yaml" | "override";
 export type SettingApply = "live" | "new_chats" | "restart";
 
@@ -780,6 +848,10 @@ export interface SettingField {
   set?: boolean;
   /** Cron fields: the next fire times (ISO, in the field's timezone). */
   next?: string[];
+  /** Map fields: the allowed keys. */
+  keys?: string[];
+  /** Bool fields that accept a licence: shown before turning on. */
+  licence?: SettingLicence | null;
 }
 
 export interface SettingsPayload {
@@ -1798,6 +1870,151 @@ export interface DropPatch {
   extract?: boolean;
 }
 
+// ── Library (docs/LIBRARY.md) ──────────────────────────────────────────────
+
+export type LibraryStatus = "unread" | "read" | "archived";
+export type LibraryShelf =
+  | "all"
+  | "intake"
+  | "untagged"
+  | "duplicates"
+  | "dead"
+  | "stale"
+  | "listen"
+  | "music"
+  | "archived";
+
+/** A narration voice: `engine:name` (`kokoro:if_sara`, `xtts:davide`, `xtts:@Ana Florence`). */
+export interface LibraryVoice {
+  id: string;
+  engine: string;
+  name: string;
+  languages: string[];
+  cloned?: boolean;
+  note?: string;
+}
+
+/** Narration languages, engines and voices (GET /v1/portal/library/voices). */
+export interface LibraryLanguages {
+  languages: { code: string; name: string; engines?: string[] }[];
+  /** library.narration_language ("" = the article's own language). */
+  default: string;
+  summary: string;
+  engines?: string[];
+  voices?: LibraryVoice[];
+  /** library.voices: language → voice id. */
+  per_language?: Record<string, string>;
+  default_voice?: string;
+}
+
+export interface LibraryItem {
+  id: string;
+  url: string;
+  source_url: string;
+  title: string;
+  site: string;
+  author: string;
+  published: string;
+  lang: string;
+  image: string;
+  note_path: string;
+  status: LibraryStatus;
+  collection: string;
+  position: number;
+  tags: string[];
+  auto_tags: string[];
+  summary: string;
+  key_points: string[];
+  entities: string[];
+  why: string;
+  relevance: number | null;
+  word_count: number;
+  reading_minutes: number;
+  enrich_status: "pending" | "running" | "done" | "failed";
+  enrich_log: string[];
+  narration_status: string;
+  audio_path: string;
+  audio_seconds: number | null;
+  /** `article` (saved page; audio = its narration) or `audio` (uploaded track). */
+  kind?: "article" | "audio";
+  artist?: string;
+  album?: string;
+  track?: number | null;
+  /** Resume position (seconds) from the last assistant/portal playback. */
+  play_position_s?: number | null;
+  played_at?: string | null;
+  check_status: "" | "ok" | "dead" | "moved" | "changed";
+  checked_at: string | null;
+  origin: Record<string, unknown>;
+  saved_at: string | null;
+  updated_at: string | null;
+  read_at: string | null;
+  triaged_at: string | null;
+  duplicate_of?: string;
+}
+
+export interface LibraryNote extends LibraryItem {
+  markdown: string;
+  notes: string;
+  narration: string;
+}
+
+export interface LibraryListParams {
+  q?: string;
+  shelf?: LibraryShelf;
+  tag?: string;
+  collection?: string;
+  sort?: string;
+  desc?: boolean;
+  limit?: number;
+}
+
+export interface LibraryCollectionInfo {
+  name: string;
+  position: number;
+  color: string;
+  count: number;
+}
+
+export interface LibraryCounts {
+  shelves: Record<LibraryShelf, number>;
+  unread: number;
+  tags: { tag: string; count: number }[];
+  collections: LibraryCollectionInfo[];
+  listen_minutes: number;
+}
+
+export interface LibraryPatch {
+  title?: string;
+  status?: LibraryStatus;
+  tags?: string[];
+  collection?: string;
+  position?: number;
+  accept_tags?: boolean;
+}
+
+export type LibraryBulkOp =
+  | "status"
+  | "tag_add"
+  | "tag_remove"
+  | "collection"
+  | "enrich"
+  | "narrate"
+  | "delete";
+
+export interface LibraryBulkResult {
+  updated?: number;
+  deleted?: number;
+  queued?: number;
+  undo?: string;
+}
+
+export interface LibraryTagMerge {
+  from: string;
+  to: string;
+  reason: string;
+}
+
 export interface PortalApi {
   readonly mock: boolean;
   health(): Promise<boolean>;
@@ -1824,9 +2041,54 @@ export interface PortalApi {
 
   listTags(): Promise<TagTrees>;
   renameTag(from: string, to: string): Promise<number>;
+  getStyles(): Promise<Styles>;
+  setEntryStyle(body: EntryStyleSet): Promise<EntryStyle | null>;
+  setTagStyle(tag: string, color: string | null): Promise<string | null>;
   search(q: string, limit?: number): Promise<SearchResults>;
   linkPreview(url: string, origin: string): Promise<LinkPreview>;
   linkRead(url: string): Promise<LinkRead>;
+
+  libraryList(params?: LibraryListParams): Promise<{ items: LibraryItem[]; total: number }>;
+  libraryCounts(): Promise<LibraryCounts>;
+  libraryLookup(url: string): Promise<LibraryItem | null>;
+  librarySave(body: {
+    url: string;
+    origin?: Record<string, unknown>;
+    selection?: string;
+    narrate?: boolean;
+    lang?: string;
+    voice?: string;
+  }): Promise<{ item: LibraryItem; created: boolean }>;
+  libraryGet(id: string): Promise<LibraryNote>;
+  libraryPatch(id: string, body: LibraryPatch): Promise<LibraryItem>;
+  libraryDelete(id: string): Promise<void>;
+  libraryBulk(ids: string[], op: LibraryBulkOp, args?: Record<string, unknown>): Promise<LibraryBulkResult>;
+  libraryUndo(token: string): Promise<void>;
+  libraryDuplicates(): Promise<LibraryItem[][]>;
+  libraryMerge(keep: string, ids: string[]): Promise<LibraryItem>;
+  libraryTags(suggest?: boolean): Promise<{
+    tags: { tag: string; count: number }[];
+    rejected: string[];
+    merges?: LibraryTagMerge[];
+  }>;
+  libraryRenameTag(from: string, to: string): Promise<LibraryBulkResult>;
+  libraryUpsertCollection(body: {
+    name: string;
+    new_name?: string;
+    position?: number;
+    color?: string;
+  }): Promise<void>;
+  libraryDeleteCollection(name: string): Promise<void>;
+  libraryCheck(ids?: string[]): Promise<void>;
+  libraryEnrich(id: string): Promise<void>;
+  libraryReread(id: string): Promise<LibraryItem>;
+  /** Narrate one item; `lang` / `voice` pick them for this run ("" = default). */
+  libraryNarrate(id: string, lang?: string, voice?: string): Promise<void>;
+  /** Add an audio file (music, podcast) as a library `audio` item. */
+  libraryUpload(file: File, opts?: { collection?: string; tags?: string[] }): Promise<{ item: LibraryItem; created: boolean }>;
+  libraryLanguages(): Promise<LibraryLanguages>;
+  /** URL of the narration mp3 (with auth handled by the client). */
+  libraryAudioUrl(id: string): Promise<string>;
 
   forkChat(chatId: string, messageId: string, title?: string): Promise<Fork>;
 

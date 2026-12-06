@@ -431,6 +431,70 @@ class CaptureConfig(BaseModel):
     instructions: str = ""
 
 
+class LibraryConfig(BaseModel):
+    """``library:`` — saved web articles, tags, narrations (docs/LIBRARY.md)."""
+
+    enabled: bool = True
+    # Vault folder for library notes (one Markdown note per article).
+    dir: str = "{agent_root}/Library"
+    # Tag and summarise each saved article with the background model.
+    auto_enrich: bool = True
+    # Model for enrich and narration scripts. Empty uses the background model.
+    model: str = ""
+    # Narrate every saved article right away (off: on demand with Listen).
+    auto_narrate: bool = False
+    # Night shift: narrate the most relevant unread articles (relevance ≥ 0.5).
+    auto_narrate_relevant: bool = False
+    # Narration length in words (about 150 words a minute when spoken).
+    narration_min_words: int = 300
+    narration_max_words: int = 900
+    # Voice per language code (``en``, ``it``, …): ``engine:voice`` such as
+    # ``xtts:davide`` or ``kokoro:if_sara``; a plain value is a Kokoro voice.
+    voices: dict[str, str] = Field(default_factory=dict)
+    # Voice when a language has no entry above (``engine:voice``). Empty: Kokoro.
+    default_voice: str = ""
+    # Language of Listen narrations (``it``, ``en``, …). ``auto``: the article's
+    # own language. Listen can override it per narration.
+    narration_language: str = "auto"
+    # Language of summaries and key points. ``auto``: the article's own language.
+    summary_language: str = "auto"
+    # Unread entries older than this many days show on the Stale shelf.
+    stale_days: int = 30
+    # Days between link checks of saved URLs (0: only on demand).
+    check_interval_days: int = 7
+    # Lifetime of signed media URLs handed to players and assistants (seconds).
+    media_url_ttl_s: int = 43200
+    # Largest audio upload accepted into the library (MB).
+    max_upload_mb: int = 300
+
+
+class XttsConfig(BaseModel):
+    """``tts.xtts:`` — XTTS-v2 (coqui-tts), run in a short-lived worker per job."""
+
+    enabled: bool = False
+    # Coqui Public Model License (non-commercial). Required before XTTS runs.
+    accept_license: bool = False
+    # Python interpreter for the worker; empty uses the server's own.
+    python: str = ""
+    model: str = "tts_models/multilingual/multi-dataset/xtts_v2"
+    # ``cuda``, ``cuda:1`` (second GPU) or ``cpu``.
+    device: str = "cuda"
+    # Built-in XTTS speaker used when no cloned voice is given.
+    speaker: str = "Ana Florence"
+    # Seconds before a worker job is killed.
+    timeout_s: float = 1800.0
+
+
+class TtsConfig(BaseModel):
+    """``tts:`` — extra speech engines and cloned voices (docs/TTS.md).
+
+    Kokoro stays configured under ``models.tts_*``."""
+
+    # Cloned voice samples; empty → ``{state_dir}/voices``.
+    voices_dir: str = ""
+    xtts: XttsConfig = Field(default_factory=XttsConfig)
+
+
 class LinkPreviewConfig(BaseModel):
     """``portal.link_preview:`` — web links in the portal open in a popup."""
 
@@ -675,17 +739,13 @@ class EmergenceConfig(BaseModel):
     # Extracted from every window regardless of triage. Triage scores are
     # poorly calibrated (0.2-0.4 on windows with clear commitments), so the
     # kinds that become Items are not left to it.
-    always_types: list[str] = Field(
-        default_factory=lambda: ["decision", "commitment", "block"]
-    )
+    always_types: list[str] = Field(default_factory=lambda: ["decision", "commitment", "block"])
     # Observations whose quote matches the window less than this are rejected.
     quote_min_score: float = 0.8
     # Types whose extraction lets the model reason first. Triage never thinks.
     # Thinking costs 2-5k tokens a call; it pays off on the kinds that
     # become Items, less on concerns/facts/predictions.
-    think_types: list[str] = Field(
-        default_factory=lambda: ["decision", "commitment", "block"]
-    )
+    think_types: list[str] = Field(default_factory=lambda: ["decision", "commitment", "block"])
     # Retrieved examples from the user's labels in each typed prompt.
     few_shot: bool = True
     few_shot_accept: int = 3
@@ -727,6 +787,7 @@ class EmergenceConfig(BaseModel):
         default_factory=lambda: [
             "sync",
             "boards",
+            "library",
             "clustering",
             "synthesis",
             "assumptions",
@@ -809,6 +870,8 @@ class AgentConfig(PawnConfig):
     emergence: EmergenceConfig = Field(default_factory=EmergenceConfig)
     tasknotes: TaskNotesConfig = Field(default_factory=TaskNotesConfig)
     capture: CaptureConfig = Field(default_factory=CaptureConfig)
+    library: LibraryConfig = Field(default_factory=LibraryConfig)
+    tts: TtsConfig = Field(default_factory=TtsConfig)
     planner: PlannerConfig = Field(default_factory=PlannerConfig)
     portal: PortalConfig = Field(default_factory=PortalConfig)
     devices: DevicesConfig = Field(default_factory=DevicesConfig)

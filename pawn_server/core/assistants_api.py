@@ -61,7 +61,9 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
         shared = cfg.api_token
         if not shared or token == shared:
             return device_id or None
-        if device_id and await asyncio.to_thread(devices.authenticate, cfg.db_dsn, device_id, token):
+        if device_id and await asyncio.to_thread(
+            devices.authenticate, cfg.db_dsn, device_id, token
+        ):
             return device_id
         raise HTTPException(status_code=401, detail="Invalid or missing device token")
 
@@ -280,7 +282,11 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
                 getattr(getattr(cfg, "devices", None), "presence_fresh_s", 600.0)
             ),
             "tools": {
-                name: {"action": spec.action, "summary": spec.summary, "args": [*spec.required, *spec.optional]}
+                name: {
+                    "action": spec.action,
+                    "summary": spec.summary,
+                    "args": [*spec.required, *spec.optional],
+                }
                 for name, spec in device_commands.TOOLS.items()
             },
         }

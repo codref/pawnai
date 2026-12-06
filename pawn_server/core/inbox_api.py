@@ -146,7 +146,9 @@ def _created_of(store: VaultStore, key: str, meta: dict[str, Any]) -> str:
 # ── ideas ─────────────────────────────────────────────────────────────────────
 
 
-def list_ideas(cfg: Any, store: VaultStore, status: Optional[str] = "inbox") -> list[dict[str, Any]]:
+def list_ideas(
+    cfg: Any, store: VaultStore, status: Optional[str] = "inbox"
+) -> list[dict[str, Any]]:
     """Idea notes, newest first. *status* None (or "all") lists every status."""
     want = None if status in (None, "", "all", "*") else status
     out: list[dict[str, Any]] = []
@@ -217,7 +219,9 @@ def apply_idea_action(
         except VaultNotFound:
             current = None
         try:
-            updated = insert_goal_thread(current, name=name, status="parked", note=link, do=_PARK_DO)
+            updated = insert_goal_thread(
+                current, name=name, status="parked", note=link, do=_PARK_DO
+            )
         except GoalInsertError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         store.write(key, updated, skip_guards=True)
@@ -343,7 +347,9 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
         )
 
     @router.get("/captures")
-    async def captures_inbox(scope: str = Query(default="inbox"), cfg: Any = Depends(get_cfg)) -> dict:
+    async def captures_inbox(
+        scope: str = Query(default="inbox"), cfg: Any = Depends(get_cfg)
+    ) -> dict:
         store = _store(cfg)
         return {"captures": await asyncio.to_thread(list_capture_atoms, cfg, store, scope)}
 

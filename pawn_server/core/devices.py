@@ -243,7 +243,9 @@ def delete_device(dsn: str, device_id: str) -> int:
         try:
             with db.begin_nested():
                 # Wake clips stay as training data; threads stay readable.
-                for thread in db.scalars(select(VoiceThread).where(VoiceThread.device_id == device_id)):
+                for thread in db.scalars(
+                    select(VoiceThread).where(VoiceThread.device_id == device_id)
+                ):
                     thread.device_id = None
                 for clip in db.scalars(select(WakeClip).where(WakeClip.device_id == device_id)):
                     clip.device_id = None
@@ -277,7 +279,9 @@ def purge_events(
         for start in range(0, len(ids), 500):
             db.execute(delete(PhoneEvent).where(PhoneEvent.id.in_(ids[start : start + 500])))
             db.execute(
-                delete(KnowledgeChunk).where(KnowledgeChunk.source_ref.in_(refs[start : start + 500]))
+                delete(KnowledgeChunk).where(
+                    KnowledgeChunk.source_ref.in_(refs[start : start + 500])
+                )
             )
         return len(ids)
 

@@ -60,6 +60,22 @@ class ResultRequest(BaseModel):
     message: str = ""
 
 
+class MediaResolveRequest(BaseModel):
+    # {latest|collection|item_id|query|shelf|resume, kind?, shuffle?, limit?}
+    target: dict[str, Any] = Field(default_factory=dict)
+    lang: str = Field(default="en", max_length=16)
+    # Narrate articles that have no audio yet and play them here when ready.
+    narrate: bool = True
+
+
+class MediaProgressRequest(BaseModel):
+    item_id: str = Field(min_length=1, max_length=64)
+    position_s: float = Field(default=0.0, ge=0.0)
+    state: str = "playing"
+    seconds: Optional[float] = None
+    title: str = Field(default="", max_length=300)
+
+
 def _raise(exc: devices.DeviceError) -> None:
     raise HTTPException(status_code=exc.status_code, detail=str(exc))
 
@@ -100,7 +116,9 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
         return {"devices": await asyncio.to_thread(devices.list_devices, cfg.db_dsn)}
 
     @router.get("/{device_id}")
-    async def get_one(device_id: str = Depends(require_device), cfg: Any = Depends(get_cfg)) -> dict:
+    async def get_one(
+        device_id: str = Depends(require_device), cfg: Any = Depends(get_cfg)
+    ) -> dict:
         try:
             return await asyncio.to_thread(devices.get_device, cfg.db_dsn, device_id)
         except devices.DeviceError as exc:
@@ -287,9 +305,62 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
             "script": found.script,
         }
 
+    # ── Media playback (docs/LIBRARY.md#voice-playback) ────────────────────────
+
+    @router.post("/{device_id}/media/resolve")
+    async def media_resolve(
+        body: MediaResolveRequest,
+        device_id: str = Depends(require_device),
+        cfg: Any = Depends(get_cfg),
+    ) -> dict:
+        """What to play for a direct voice command (no model call).
+
+        Returns ``{say, queue, pending, items, what}``; queue URLs are signed
+        ``/v1/media/…`` paths the player fetches without a token."""
+        from pawn_server.core import media  # noqa: PLC0415
+
+        try:
+            return await asyncio.to_thread(
+                media.resolve,
+                cfg,
+                body.target,
+                device_id=device_id,
+                lang=body.lang,
+                narrate=body.narrate,
+            )
+        except media.MediaError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    @router.post("/{device_id}/media/progress")
+    async def media_progress(
+        body: MediaProgressRequest,
+        device_id: str = Depends(require_device),
+        cfg: Any = Depends(get_cfg),
+    ) -> dict:
+        """Player report: resume position of the item + the device's player state."""
+        from pawn_server.core import media  # noqa: PLC0415
+
+        try:
+            return await asyncio.to_thread(
+                media.record_progress,
+                cfg,
+                device_id,
+                item_id=body.item_id,
+                position_s=body.position_s,
+                state=body.state,
+                seconds=body.seconds,
+                title=body.title,
+            )
+        except media.MediaError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
     @router.get("/{device_id}/commands/pending")
-    async def pending(device_id: str = Depends(require_device), cfg: Any = Depends(get_cfg)) -> dict:
-        return {"commands": await asyncio.to_thread(device_commands.take_pending, cfg.db_dsn, device_id)}
+    async def pending(
+        device_id: str = Depends(require_device), cfg: Any = Depends(get_cfg)
+    ) -> dict:
+        return {
+            "commands": await asyncio.to_thread(device_commands.take_pending, cfg.db_dsn, device_id)
+        }
 
     @router.post("/{device_id}/commands/{command_id}/result")
     async def result(

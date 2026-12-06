@@ -25,8 +25,18 @@ GROUPS: list[tuple[str, str]] = [
     ("scheduler", "Scheduler"),
     ("matrix", "Matrix bot"),
     ("assistants", "Assistants"),
+    ("library", "Library"),
+    ("speech", "Speech"),
     ("portal", "Portal"),
 ]
+
+from pawn_core.tts_engines import XTTS_SPEAKERS  # noqa: E402
+
+#: Narration language codes (Kokoro ∪ XTTS-v2).
+NARRATION_LANGS = [
+    "en", "it", "fr", "es", "pt", "de", "pl", "tr", "ru", "nl", "cs", "ar", "zh", "ja", "hu",
+    "ko", "hi",
+]  # fmt: skip
 
 AUTONOMY_MODES = ["off", "suggest_only", "approve_writes", "limited_act"]
 
@@ -40,7 +50,7 @@ class SettingField:
     path: str
     label: str
     group: str
-    type: str  # bool | int | float | str | text | enum | list | cron | tz | model
+    type: str  # bool | int | float | str | text | enum | list | map | cron | tz | model | voice
     help: str = ""
     apply: str = "live"  # live | new_chats | restart
     secret: bool = False
@@ -67,6 +77,14 @@ FIELDS: list[SettingField] = [
         "models",
         "model",
         "Model for capture_enrich jobs. Empty uses the background model.",
+        nullable=True,
+    ),
+    SettingField(
+        "library.model",
+        "Library model",
+        "models",
+        "model",
+        "Model for library tagging and narration scripts. Empty uses the background model.",
         nullable=True,
     ),
     SettingField(
@@ -148,7 +166,9 @@ FIELDS: list[SettingField] = [
         "Copy every voice turn into a portal chat in the Voice folder.",
     ),
     # ── agent ──
-    SettingField("agent.name", "Agent name", "agent", "str", "How Pawn calls itself.", apply="new_chats"),
+    SettingField(
+        "agent.name", "Agent name", "agent", "str", "How Pawn calls itself.", apply="new_chats"
+    ),
     SettingField(
         "agent.anima",
         "Anima file",
@@ -259,7 +279,9 @@ FIELDS: list[SettingField] = [
         "bool",
         "Append Appearances and propose Facts on People notes after diarization.",
     ),
-    SettingField("coworker.notify.ntfy_url", "ntfy URL", "coworker", "str", "ntfy server for push alerts."),
+    SettingField(
+        "coworker.notify.ntfy_url", "ntfy URL", "coworker", "str", "ntfy server for push alerts."
+    ),
     SettingField("coworker.notify.topic", "ntfy topic", "coworker", "str"),
     SettingField(
         "coworker.notify.token",
@@ -426,6 +448,197 @@ FIELDS: list[SettingField] = [
         "emergence",
         "bool",
         "Track a tone trend on People notes (opt-in).",
+    ),
+    # ── library ──
+    SettingField(
+        "library.auto_enrich",
+        "Auto-tag saved articles",
+        "library",
+        "bool",
+        "Tag and summarise each saved article with the background model.",
+    ),
+    SettingField(
+        "library.auto_narrate",
+        "Narrate on save",
+        "library",
+        "bool",
+        "Write and speak a narration for every saved article (off: on demand with Listen).",
+    ),
+    SettingField(
+        "library.narration_language",
+        "Narration language",
+        "library",
+        "enum",
+        "Language Listen writes and speaks in. auto: the article's own language "
+        "(Listen can still pick one per narration).",
+        choices=["auto", *NARRATION_LANGS],
+    ),
+    SettingField(
+        "library.summary_language",
+        "Summary language",
+        "library",
+        "enum",
+        "Language of summaries and key points. auto: the article's own language.",
+        choices=["auto", *NARRATION_LANGS],
+    ),
+    SettingField(
+        "library.narration_min_words",
+        "Narration minimum words",
+        "library",
+        "int",
+        "Shortest narration script (about 150 words a minute spoken).",
+    ),
+    SettingField(
+        "library.narration_max_words",
+        "Narration maximum words",
+        "library",
+        "int",
+        "Longest narration script; long articles are retold, never read in full.",
+    ),
+    SettingField(
+        "library.stale_days",
+        "Stale after (days)",
+        "library",
+        "int",
+        "Unread articles older than this show on the Stale shelf.",
+    ),
+    SettingField(
+        "library.auto_narrate_relevant",
+        "Night narrations",
+        "library",
+        "bool",
+        "Night shift narrates the most relevant unread articles (relevance ≥ 0.5).",
+    ),
+    SettingField(
+        "library.check_interval_days",
+        "Link check every (days)",
+        "library",
+        "int",
+        "Days between link checks of saved URLs (0: only on demand).",
+        min=0,
+    ),
+    SettingField(
+        "library.dir",
+        "Library folder",
+        "library",
+        "str",
+        "Vault folder for library notes and narration audio.",
+        apply="restart",
+    ),
+    # ── speech ──
+    SettingField(
+        "library.default_voice",
+        "Narration voice",
+        "speech",
+        "voice",
+        "Voice for languages with no entry below, as engine:voice (xtts:davide, "
+        "xtts:@Ana Florence, kokoro:af_heart). Empty: Kokoro's voice for the language.",
+    ),
+    SettingField(
+        "library.voices",
+        "Voice per language",
+        "speech",
+        "map",
+        "Narration voice for each language. A voice whose engine is off is skipped.",
+        extra={"keys": NARRATION_LANGS, "values": "voice"},
+    ),
+    SettingField(
+        "tts.xtts.enabled",
+        "XTTS-v2 engine",
+        "speech",
+        "bool",
+        "Offer XTTS-v2 (more natural outside English, voice cloning). Needs "
+        "uv sync --extra xtts and the licence below. Each job runs in its own "
+        "process and frees the GPU when done.",
+    ),
+    SettingField(
+        "tts.xtts.accept_license",
+        "XTTS-v2 licence",
+        "speech",
+        "bool",
+        "XTTS-v2 weights are under the Coqui Public Model License (non-commercial). "
+        "XTTS does not run until it is accepted.",
+        extra={"licence": "cpml"},
+    ),
+    SettingField(
+        "tts.xtts.device",
+        "XTTS device",
+        "speech",
+        "str",
+        "cuda, cuda:1 (second GPU) or cpu. Read by each job.",
+    ),
+    SettingField(
+        "tts.xtts.speaker",
+        "XTTS built-in voice",
+        "speech",
+        "enum",
+        "Built-in XTTS speaker when no cloned voice is picked.",
+        choices=list(XTTS_SPEAKERS),
+    ),
+    SettingField(
+        "tts.xtts.timeout_s",
+        "XTTS job timeout (s)",
+        "speech",
+        "float",
+        "A narration job is killed after this many seconds.",
+        min=30,
+    ),
+    SettingField(
+        "tts.xtts.model",
+        "XTTS model",
+        "speech",
+        "str",
+        "coqui-tts model id or name.",
+    ),
+    SettingField(
+        "tts.xtts.python",
+        "XTTS Python",
+        "speech",
+        "str",
+        "Interpreter for the XTTS worker (another venv). Empty: the server's own.",
+    ),
+    SettingField(
+        "tts.voices_dir",
+        "Cloned voices folder",
+        "speech",
+        "str",
+        "Where pawn-server tts voices add keeps samples. Empty: {state_dir}/voices.",
+    ),
+    SettingField(
+        "models.tts_voice",
+        "Kokoro default voice",
+        "speech",
+        "str",
+        "Kokoro voice for /v1/audio/speech and for narrations in tts_language "
+        "(af_heart, if_sara, …).",
+        apply="restart",
+    ),
+    SettingField(
+        "models.tts_language",
+        "Kokoro default language",
+        "speech",
+        "enum",
+        "Default language for Kokoro and the fallback narration language.",
+        choices=["en", "it", "fr", "es", "pt", "hi", "ja", "zh"],
+        apply="restart",
+    ),
+    SettingField(
+        "models.tts_device",
+        "Kokoro device",
+        "speech",
+        "str",
+        "cpu or cuda. Empty: the global device.",
+        nullable=True,
+        apply="restart",
+    ),
+    SettingField(
+        "models.tts_idle_timeout_minutes",
+        "Kokoro unload after (min)",
+        "speech",
+        "float",
+        "Kokoro leaves memory after this many idle minutes.",
+        min=1,
+        apply="restart",
     ),
     # ── capture ──
     SettingField(

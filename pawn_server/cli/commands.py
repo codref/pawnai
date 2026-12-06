@@ -66,6 +66,10 @@ pulses_app = typer.Typer(
 )
 app.add_typer(pulses_app, name="pulses")
 
+from pawn_server.cli.tts_commands import tts_app  # noqa: E402
+
+app.add_typer(tts_app, name="tts")
+
 
 def _pulse_cfg(config: Optional[str]) -> Any:
     from pawn_agent.utils.config import load_config  # noqa: PLC0415
@@ -1505,10 +1509,14 @@ def serve(
         from pawn_server.core.drops import run_drops_loop  # noqa: PLC0415
 
         drops_task = asyncio.create_task(run_drops_loop(cfg))
+        # Library playback: narrate articles a device asked to play, then send them.
+        from pawn_server.core.media import run_media_loop  # noqa: PLC0415
+
+        media_task = asyncio.create_task(run_media_loop(cfg))
         try:
             await _run_workers(server, shared_registry)
         finally:
-            for bg in (index_task, drops_task):
+            for bg in (index_task, drops_task, media_task):
                 bg.cancel()
                 try:
                     await bg

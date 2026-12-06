@@ -1,8 +1,10 @@
 // Browser-only appearance. Mode is the existing auto/dark/light preference
-// (`theme`). Skin is default or cyberpunk (`skin`). Neither is a server setting.
+// (`theme`). Skin is default or cyberpunk (`skin`). The font lives in
+// lib/fonts.ts (`font`). None of them is a server setting.
 import { ref } from "vue";
 import { Dark, setCssVar } from "quasar";
 import { loadString, saveString } from "./storage";
+import { applyFont } from "./fonts";
 
 export type ThemeMode = "auto" | "dark" | "light";
 export type ThemeSkin = "default" | "cyberpunk";
@@ -78,6 +80,7 @@ export function applyAppearance(persist = false): void {
     saveString("skin", skin.value);
   }
   applySkin(skin.value);
+  applyFont();
   Dark.set(mode.value === "auto" ? "auto" : mode.value === "dark");
 }
 

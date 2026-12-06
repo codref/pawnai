@@ -271,6 +271,9 @@ class Device(_Base):
     # Last reported presence: {state: active|idle|away, headset?, on_call?, last_wake_at?}.
     presence: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     presence_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # Media player state from the last progress report (docs/LIBRARY.md#voice-playback):
+    # {state, item_id, title, position_s, seconds, at}.
+    media_state: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
 
 
 class VoiceThread(_Base):
@@ -524,6 +527,75 @@ class BrowsePulseEvent(_Base):
     conversation: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
     delivered_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True, index=True)
+
+
+class LibraryItem(_Base):
+    """One saved web article (docs/LIBRARY.md). The vault note at ``note_path``
+    holds the content; this row is the index the Library console queries.
+
+    ``status`` is unread | read | archived. ``triaged_at`` is set by the first
+    operator action (tag, collection, read, archive), which takes the item off
+    the Intake shelf. ``auto_tags`` are the tags enrich chose (shown as
+    suggestions to accept or reject); ``check_status`` is the last link check
+    (ok | dead | moved | changed).
+    """
+
+    __tablename__ = "library_items"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    url: Mapped[str] = mapped_column(String, nullable=False, unique=True)
+    source_url: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    title: Mapped[str] = mapped_column(String, nullable=False, default="")
+    site: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    author: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    published: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    lang: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    image: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    note_path: Mapped[str] = mapped_column(String, nullable=False)
+    status: Mapped[str] = mapped_column(String, nullable=False, default="unread", index=True)
+    collection: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
+    position: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    tags: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    auto_tags: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    summary: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    key_points: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    entities: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    why: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    relevance: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    word_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    content_hash: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
+    enrich_status: Mapped[str] = mapped_column(String, nullable=False, default="pending")
+    enrich_log: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    narration_status: Mapped[str] = mapped_column(String, nullable=False, default="none")
+    audio_path: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    audio_seconds: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    # ``article`` (a saved web page, audio is its narration) or ``audio`` (an
+    # uploaded track: music, a podcast; ``audio_path`` is the file itself).
+    kind: Mapped[str] = mapped_column(String, nullable=False, default="article", index=True)
+    # Audio items: artist, album, track, mime, original filename. Also holds
+    # ``pending_play`` ({device_id, mode}) while a narration waits to be played.
+    media_meta: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    # Where playback stopped (seconds), for resume; None when finished/never played.
+    play_position_s: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    played_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    check_status: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    checked_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    origin: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    saved_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True, index=True)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    read_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    triaged_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
+class LibraryCollection(_Base):
+    """A user-ordered shelf in the Library (``position`` orders the rail)."""
+
+    __tablename__ = "library_collections"
+
+    name: Mapped[str] = mapped_column(String, primary_key=True)
+    position: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    color: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
 
 class CoworkerThread(_Base):

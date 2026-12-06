@@ -985,6 +985,11 @@ from pawn_server.core.pulses_api import build_router as _build_pulses_router  # 
 
 app.include_router(_build_pulses_router(_get_cfg, _require_token))
 
+# Library: saved articles, tags, collections, narrations — docs/LIBRARY.md.
+from pawn_server.core.library_api import build_router as _build_library_router  # noqa: E402
+
+app.include_router(_build_library_router(_get_cfg, _require_token))
+
 # Quick drops timeline (/v1/portal/drops) — docs/PORTAL.md "Drops".
 from pawn_server.core.drops_api import build_router as _build_drops_router  # noqa: E402
 
@@ -1629,6 +1634,38 @@ async def sessions_audio(
         raise HTTPException(
             status_code=exc.status_code, detail=str(exc), headers=exc.headers or None
         ) from exc
+    return StreamingResponse(chunks, status_code=status, media_type=mime, headers=headers)
+
+
+@app.get("/v1/media/{item_id}")
+async def media_stream(
+    item_id: str,
+    request: Request,
+    sig: str = Query(default=""),
+    exp: int = Query(default=0),
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(_security),
+    cfg: Any = Depends(_get_cfg),
+) -> StreamingResponse:
+    """Stream a library item's audio (narration or uploaded track) with HTTP
+    Range. Bearer token or a signed ``exp``/``sig`` link (docs/LIBRARY.md)."""
+    from pawn_server.core import media  # noqa: PLC0415
+
+    token = str(getattr(cfg, "api_token", "") or "")
+    bearer_ok = bool(token) and credentials is not None and credentials.credentials == token
+    signed_ok = media.signature_ok(token, item_id, exp, sig or None)
+    if token and not bearer_ok and not signed_ok:
+        if sig:
+            # 403, not 401: an expired player link must not count toward the
+            # auth-fail auto-ban. The assistant re-resolves and resumes.
+            raise HTTPException(status_code=403, detail="Media link expired or invalid")
+        raise HTTPException(status_code=401, detail="Invalid or missing Bearer token")
+    try:
+        status, mime, headers, chunks = await asyncio.to_thread(
+            media.open_media, cfg, item_id, request.headers.get("range")
+        )
+    except media.MediaError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    headers["Cache-Control"] = "private, max-age=3600"
     return StreamingResponse(chunks, status_code=status, media_type=mime, headers=headers)
 
 

@@ -83,7 +83,7 @@ function onUp(ev: PointerEvent): void {
   left: 0;
 }
 .resize-handle:hover::after,
-:global(body.pawn-resizing) .resize-handle::after {
+body.pawn-resizing .resize-handle::after {
   background: var(--q-primary);
 }
 </style>

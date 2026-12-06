@@ -239,7 +239,10 @@ def mirror_to_portal(
             db.flush()
         elif device_name and device_name not in (chat.tags or []):
             chat.tags = [*(chat.tags or []), device_name]
-        seq = int(db.scalar(select(func.max(PortalMessage.seq)).where(PortalMessage.chat_id == chat.id)) or 0)
+        seq = int(
+            db.scalar(select(func.max(PortalMessage.seq)).where(PortalMessage.chat_id == chat.id))
+            or 0
+        )
         origin = {"source": "voice", "device": device_name}
         db.add(
             PortalMessage(
@@ -459,7 +462,9 @@ def list_access_requests(
     return [get_access_request(dsn, rid) for rid in ids]
 
 
-def list_threads(dsn: str, *, device_id: Optional[str] = None, limit: int = 20) -> list[dict[str, Any]]:
+def list_threads(
+    dsn: str, *, device_id: Optional[str] = None, limit: int = 20
+) -> list[dict[str, Any]]:
     with _get_session(dsn) as db:
         stmt = select(VoiceThread).order_by(VoiceThread.last_turn_at.desc()).limit(limit)
         if device_id:

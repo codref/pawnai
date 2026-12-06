@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 JOBS = (
     "sync",
     "boards",
+    "library",
     "clustering",
     "synthesis",
     "assumptions",
@@ -52,6 +53,10 @@ async def _job(name: str, cfg: Any, store: Any, budget: Budget, today: date) -> 
         from pawn_agent.core.emergence import board_night  # noqa: PLC0415
 
         return await board_night.work_boards(cfg, store, budget=budget)
+    if name == "library":
+        from pawn_agent.core.emergence import library_night  # noqa: PLC0415
+
+        return await library_night.work_library(cfg, store, budget=budget)
     if name == "clustering":
         return len(await threads.emergent_threads(cfg, store, budget=budget))
     if name == "synthesis":

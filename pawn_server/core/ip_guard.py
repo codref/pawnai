@@ -53,11 +53,7 @@ def _peer_ip(request: Request) -> str:
 
 
 def _parse_forwarded_chain(header_value: str) -> list[str]:
-    return [
-        normalize_ip(part.strip())
-        for part in header_value.split(",")
-        if part.strip()
-    ]
+    return [normalize_ip(part.strip()) for part in header_value.split(",") if part.strip()]
 
 
 def resolve_client_ip(
@@ -189,9 +185,7 @@ def check_blacklisted(dsn: str, ip: str) -> bool:
 
         return is_ip_blacklisted(dsn, ip)
     except Exception:
-        logger.exception(
-            "Blacklist lookup failed for %s — allowing request", ip
-        )
+        logger.exception("Blacklist lookup failed for %s — allowing request", ip)
         return False
 
 
@@ -202,9 +196,7 @@ class IpGuardMiddleware(BaseHTTPMiddleware):
         super().__init__(app)
         self._get_cfg = get_cfg
 
-    async def dispatch(
-        self, request: Request, call_next
-    ):  # type: ignore[no-untyped-def]
+    async def dispatch(self, request: Request, call_next):  # type: ignore[no-untyped-def]
         cfg = self._get_cfg()
         if cfg is None:
             return await call_next(request)

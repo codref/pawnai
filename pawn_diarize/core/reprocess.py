@@ -135,8 +135,10 @@ def retranscribe_session(
     transcription_engine: Any = None,
     diarization_engine: Any = None,
 ) -> dict[str, Any]:
-    """Wipe session ASR/diarization state and re-run full transcribe-diarize.
+    """Re-run full transcribe-diarize, replacing ASR state only after success.
 
+    Audio is resolved and transcribed *before* wiping segments/state so a
+    failed job (bad device, OOM, …) leaves the previous transcript listable.
     *resolve_audio* should be ``(paths, cfg) -> (local_paths, temps, path_map)``.
     *cleanup_temps* cleans temp dirs from that resolver.
     """
@@ -144,26 +146,22 @@ def retranscribe_session(
         format_transcript_with_speakers,
         transcribe_with_diarization,
     )
-    from pawn_diarize.core.database import save_session_state, save_transcription_segments
+    from pawn_diarize.core.database import (
+        save_session_state,
+        save_transcription_segments,
+        set_session_kind,
+        set_session_processing,
+    )
     from pawn_diarize.core.s3 import to_canonical_paths
 
     audio_files, engine = prepare_session_audio(session_id, db_dsn, app_cfg)
     processing = None
+    kind = "manual"
     with OrmSession(engine) as db:
         state = db.get(SessionState, session_id)
         if state is not None:
             processing = state.processing
-    seg_n, map_n = wipe_session_asr_state(engine, session_id)
-    if processing:
-        from pawn_diarize.core.database import set_session_processing
-
-        set_session_processing(session_id, processing, engine)
-    logger.info(
-        "retranscribe wipe %r: %d segment(s), %d speaker-map row(s)",
-        session_id,
-        seg_n,
-        map_n,
-    )
+            kind = str(getattr(state, "kind", None) or "manual")
 
     if resolve_audio is None:
         raise ValueError("retranscribe_session requires resolve_audio")
@@ -196,21 +194,36 @@ def retranscribe_session(
             transcription_engine=transcription_engine,
             diarization_engine=diarization_engine,
         )
-        if result:
-            from pawn_diarize.core.database import canonical_file_offsets
-
-            new_processed = to_canonical_paths(resolved, path_map)
-            offset_rows = canonical_file_offsets(result.get("file_offsets"), path_map)
-            save_session_state(
-                session_id,
-                result.get("session_speaker_embeddings") or {},
-                result.get("new_time_cursor", 0.0),
-                new_processed,
-                engine,
-                **({"file_offsets": offset_rows} if offset_rows else {}),
+        if not result or not result.get("segments"):
+            raise RuntimeError(
+                f"Retranscribe produced no segments for {session_id!r}; "
+                "leaving existing transcript untouched"
             )
-            if result.get("segments"):
-                save_transcription_segments(result["segments"], session_id, engine, start_index=0)
+
+        from pawn_diarize.core.database import canonical_file_offsets
+
+        seg_n, map_n = wipe_session_asr_state(engine, session_id)
+        logger.info(
+            "retranscribe wipe %r after success: %d segment(s), %d speaker-map row(s)",
+            session_id,
+            seg_n,
+            map_n,
+        )
+        if processing:
+            set_session_processing(session_id, processing, engine)
+        new_processed = to_canonical_paths(resolved, path_map)
+        offset_rows = canonical_file_offsets(result.get("file_offsets"), path_map)
+        save_session_state(
+            session_id,
+            result.get("session_speaker_embeddings") or {},
+            result.get("new_time_cursor", 0.0),
+            new_processed,
+            engine,
+            **({"file_offsets": offset_rows} if offset_rows else {}),
+        )
+        if kind and kind != "manual":
+            set_session_kind(session_id, kind, engine)
+        save_transcription_segments(result["segments"], session_id, engine, start_index=0)
         text = format_transcript_with_speakers(result, include_timestamps=True)
         logger.info("Retranscribe complete for %r (%d chars)", session_id, len(text))
     finally:

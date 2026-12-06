@@ -17,6 +17,8 @@ import { useTabsStore } from "@/stores/tabs";
 import { closeTab, openChat, openClip, openFile } from "@/router";
 import { promptTags, promptText } from "@/lib/dialogs";
 import { toChatImage } from "@/lib/attachments";
+import { ICONS } from "@/lib/icons";
+import EntryBanner from "@/components/style/EntryBanner.vue";
 import { errorText, isAbort, notifyError } from "@/lib/errors";
 import { vTarget, type Target } from "@/lib/targets";
 import { toWorkspace } from "@/lib/workspace";
@@ -591,6 +593,13 @@ onBeforeUnmount(() => {
     </div>
 
     <template v-else>
+      <EntryBanner
+        v-if="!board"
+        kind="chat"
+        :ref-id="chat.id"
+        :title="chat.title || 'Untitled chat'"
+        :default-icon="ICONS.chat"
+      />
       <div class="row items-center no-wrap q-px-md q-py-sm border-b">
         <div class="col" style="min-width: 0">
           <div class="text-subtitle1 ellipsis-1 cursor-pointer" @click="rename">

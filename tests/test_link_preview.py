@@ -225,12 +225,31 @@ def _read_cfg(**browse: Any) -> Any:
 
     from pawn_agent.utils.config import BrowseConfig, PortalConfig
 
-    return SimpleNamespace(
+    cfg = SimpleNamespace(
         db_dsn="sqlite://",
         portal=PortalConfig(),
         browse=BrowseConfig(**browse),
         devices=SimpleNamespace(presence_fresh_s=600),
     )
+    cfg.browse.server.enabled = True
+    return cfg
+
+
+ARTICLE_HTML = """<html lang="en"><head><title>PQC now - Example Blog</title>
+<meta property="og:title" content="PQC now">
+<meta name="author" content="Ada Writer">
+<link rel="canonical" href="https://blog.example/pqc-now"></head>
+<body><nav><a href="/">Home</a> <a href="/blog">Blog</a> <a href="/books">Books</a>
+<a href="/essays">Essays</a> <a href="/about">About Me</a> Search Subscribe</nav>
+<main><article><h1>PQC now</h1>
+""" + "".join(
+    f"<p>Paragraph {i}: the agency urges a rapid move to post-quantum key exchange, "
+    "and operators should inventory every system that relies on elliptic curves "
+    f"before the deadline arrives, see <a href='/notes/{i}'>note {i}</a>.</p>"
+    for i in range(8)
+) + """</article></main>
+<aside><h2>Featured Essays</h2><ul><li>Four Ways AI Is Used</li><li>Data Structures</li></ul></aside>
+<footer>Powered by DuckDuckGo · Blog Archives · 100 Latest Comments</footer></body></html>"""
 
 
 def test_read_page_uses_the_server_browser_and_closes_the_tab(
@@ -292,8 +311,81 @@ def test_read_endpoint(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # no
     env.cfg.browse = BrowseConfig()
     with TestClient(api_server.create_app(env.cfg)) as client:
         path = "/v1/portal/link-preview/read"
-        off = client.post(path, json={"url": "https://a.example"}, headers=auth)
-        assert off.status_code == 409  # browse.server.enabled is false by default
-        env.cfg.browse.server.enabled = True
         ok = client.post(path, json={"url": "https://a.example"}, headers=auth)
         assert ok.status_code == 200 and ok.json()["text"] == "hi"
+
+
+def test_read_page_extracts_the_article_from_the_rendered_html(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(lp, "READ_CACHE", lp.PreviewCache())
+    monkeypatch.setattr(lp, "_resolve", PUBLIC)
+    seen: list[dict] = []
+
+    def run(_dsn: str, tool: str, args: dict, **_kw: Any) -> dict:
+        seen.append(args)
+        if args["op"] == "open":
+            return {
+                "status": "ok",
+                "result": {
+                    "tab": "7",
+                    "url": "https://blog.example/pqc-now?utm_source=feed",
+                    "title": "PQC now - Example Blog",
+                    "text": "Home Blog Books ...",
+                    "html": ARTICLE_HTML,
+                    "lang": "en-US",
+                },
+            }
+        return {"status": "ok", "result": {}}
+
+    out = lp.read_page("https://blog.example/pqc-now?utm_source=feed", cfg=_read_cfg(), run=run)
+    assert seen[0]["html"] is True
+    assert out["via"] == "browser" and out["extractor"].startswith("trafilatura")
+    assert "post-quantum key exchange" in out["markdown"]
+    for chrome in ("Featured Essays", "DuckDuckGo", "About Me"):
+        assert chrome not in out["markdown"]
+    assert "https://blog.example/notes/3" in out["markdown"]  # links made absolute
+    assert out["canonical"] == "https://blog.example/pqc-now"
+    assert out["lang"] == "en" and out["byline"] == "Ada Writer"
+    assert out["word_count"] > 150 and out["reading_minutes"] >= 1
+    assert "html" not in out
+
+
+def test_read_page_falls_back_to_a_fetch_when_the_browser_is_away(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(lp, "READ_CACHE", lp.PreviewCache())
+    monkeypatch.setattr(lp, "_resolve", PUBLIC)
+
+    def expired(*_a: Any, **_kw: Any) -> dict:
+        return {"status": "expired", "result": {}}
+
+    def fetch(url: str, **kw: Any) -> dict:
+        assert kw["keep_html"] is True
+        return {"url": url, "title": "PQC now", "html": ARTICLE_HTML, "status": 200}
+
+    out = lp.read_page("https://blog.example/pqc-now", cfg=_read_cfg(), run=expired, fetch=fetch)
+    assert out["via"] == "fetch" and "post-quantum" in out["markdown"]
+
+    cfg = _read_cfg()
+    cfg.browse.server.enabled = False
+    monkeypatch.setattr(lp, "READ_CACHE", lp.PreviewCache())
+
+    def never(*_a: Any, **_kw: Any) -> dict:
+        raise AssertionError("browser is off")
+
+    out = lp.read_page("https://blog.example/pqc-now", cfg=cfg, run=never, fetch=fetch)
+    assert out["via"] == "fetch"
+
+
+def test_canonical_url_drops_tracking() -> None:
+    from pawn_server.core.reader import canonical_url
+
+    assert (
+        canonical_url("https://Example.com:443/a/?utm_source=x&id=3&fbclid=y#top")
+        == "https://example.com/a?id=3"
+    )
+    html = '<link rel="canonical" href="/b">'
+    assert canonical_url("https://example.com/a?x=1", html) == "https://example.com/b"
+    other = '<link rel="canonical" href="https://elsewhere.example/b">'
+    assert canonical_url("https://example.com/a", other) == "https://example.com/a"

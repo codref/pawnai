@@ -6,6 +6,7 @@ import { MockBrainmap, mockObservationId } from "./mockBrainmap";
 import { MockBoards } from "./mockBoards";
 import { MockDrops } from "./mockDrops";
 import { MockPulses } from "./mockPulses";
+import { GRADIENT_KEYS as MOCK_GRADIENTS, SWATCH_KEYS as MOCK_SWATCHES } from "@/lib/palette";
 import {
   HttpError,
   type Annotation,
@@ -95,10 +96,23 @@ import {
   type PortalApi,
   type ReindexResult,
   type LinkPreview,
+  type LibraryBulkOp,
+  type LibraryBulkResult,
+  type LibraryCounts,
+  type LibraryItem,
+  type LibraryListParams,
+  type LibraryLanguages,
+  type LibraryNote,
+  type LibraryPatch,
+  type LibraryTagMerge,
   type LinkRead,
   type SearchResults,
   type TagNode,
   type TagTrees,
+  type EntryStyle,
+  type EntryStyleSet,
+  type HeaderStyle,
+  type Styles,
   type VaultEvent,
   type VaultEvents,
   type Workspace,
@@ -374,6 +388,30 @@ const MOCK_FIELDS: Omit<SettingField, "value" | "running" | "source" | "yaml_val
   { path: "capture.instructions", label: "Research instructions", group: "capture", type: "text", help: "Extra guidance for research_capture.", apply: "live", secret: false, choices: null, nullable: false, tz_path: null, min: null },
   { path: "matrix_bot.enabled", label: "Matrix bot enabled", group: "matrix", type: "bool", help: "Start the Matrix bot with serve.", apply: "restart", secret: false, choices: null, nullable: false, tz_path: null, min: null },
   { path: "portal.auto_name_every", label: "Re-name every N messages", group: "portal", type: "int", help: "0 names a chat after its first answer only.", apply: "live", secret: false, choices: null, nullable: false, tz_path: null, min: 0 },
+  { path: "library.default_voice", label: "Narration voice", group: "speech", type: "voice", help: "engine:voice for languages with no entry below.", apply: "live", secret: false, choices: null, nullable: false, tz_path: null, min: null },
+  { path: "library.voices", label: "Voice per language", group: "speech", type: "map", help: "Narration voice for each language.", apply: "live", secret: false, choices: null, nullable: false, tz_path: null, min: null, keys: ["en", "it", "fr", "es", "de"] },
+  { path: "tts.xtts.enabled", label: "XTTS-v2 engine", group: "speech", type: "bool", help: "Offer XTTS-v2.", apply: "live", secret: false, choices: null, nullable: false, tz_path: null, min: null },
+  {
+    path: "tts.xtts.accept_license",
+    label: "XTTS-v2 licence",
+    group: "speech",
+    type: "bool",
+    help: "XTTS does not run until the licence is accepted.",
+    apply: "live",
+    secret: false,
+    choices: null,
+    nullable: false,
+    tz_path: null,
+    min: null,
+    licence: {
+      id: "cpml",
+      title: "Coqui Public Model License 1.0.0",
+      url: "https://tts-hub.github.io/cpml/LICENSE.txt",
+      applies_to: "XTTS-v2 model weights (coqui-tts)",
+      statement: "I have purchased a commercial license from Coqui, or I agree to the terms of the non-commercial CPML.",
+      text: "# Coqui Public Model License 1.0.0\n\n(mock: the server sends the full text)",
+    },
+  },
 ];
 
 function mockCatalog(): ModelCatalog {
@@ -416,7 +454,65 @@ const MOCK_YAML: Record<string, unknown> = {
   "capture.instructions": "",
   "matrix_bot.enabled": false,
   "portal.auto_name_every": 6,
+  "library.default_voice": "",
+  "library.voices": { it: "xtts:davide" },
+  "tts.xtts.enabled": true,
+  "tts.xtts.accept_license": false,
 };
+
+function mockLibraryItem(
+  id: string,
+  title: string,
+  site: string,
+  url: string,
+  tags: string[],
+  status: LibraryItem["status"],
+  o: { relevance?: number; collection?: string; enrich?: LibraryItem["enrich_status"]; dead?: boolean; audio?: boolean; days?: number },
+): LibraryNote {
+  const saved = new Date(Date.now() - (o.days ?? 2) * 86400_000).toISOString();
+  return {
+    id,
+    url,
+    source_url: url,
+    title,
+    site,
+    author: "Mock Author",
+    published: "2026-12-03",
+    lang: "en",
+    image: "",
+    note_path: `Pawn/Library/2026/2026-12-0${id.slice(-1)} ${title}.md`,
+    status,
+    collection: o.collection ?? "",
+    position: Number(id.slice(3)),
+    tags,
+    auto_tags: tags.slice(0, 1),
+    summary: tags.length ? "A short summary written by the background model, two or three sentences long." : "",
+    key_points: tags.length ? ["First point", "Second point"] : [],
+    entities: ["NSA"],
+    why: o.relevance ? "Bears on the PQC migration goal." : "",
+    relevance: o.relevance ?? null,
+    word_count: 680,
+    reading_minutes: 3,
+    enrich_status: o.enrich ?? "done",
+    enrich_log: ["11:20 [save] 680 words", `11:21 [enrich] tags ← ${tags.join(", ") || "none"}`],
+    narration_status: o.audio ? "done" : "none",
+    audio_path: o.audio ? `Pawn/Library/audio/${id}.mp3` : "",
+    audio_seconds: o.audio ? 214 : null,
+    check_status: o.dead ? "dead" : "ok",
+    checked_at: saved,
+    origin: {},
+    saved_at: saved,
+    updated_at: saved,
+    read_at: status === "read" ? saved : null,
+    triaged_at: tags.length ? saved : null,
+    markdown:
+      "The NSA just published a [press release](https://www.nsa.gov/) urging an immediate move to post-quantum cryptography.\n\n" +
+      "> Adversaries are already collecting encrypted information to decrypt once the capabilities become available.\n\n" +
+      "This surprised me. The post-quantum algorithms we have are all relatively new.",
+    notes: "",
+    narration: o.audio ? "From Schneier on Security, by Bruce Schneier. The NSA wants everyone to move fast…" : "",
+  };
+}
 
 export class MockApi implements PortalApi {
   readonly mock = true;
@@ -430,6 +526,9 @@ export class MockApi implements PortalApi {
   private blobModified = new Map<string, string>();
   /** Stored tags for files (the mock keeps every file's tags here). */
   private fileTags = new Map<string, string[]>();
+  /** Appearance: "{kind}:{ref}" → style, and tag → swatch. */
+  private entryStyles = new Map<string, EntryStyle>();
+  private tagStyles = new Map<string, string>();
   private events: VaultEvent[] = [];
   private eventSeq = 0;
   private waiters: (() => void)[] = [];
@@ -993,6 +1092,7 @@ export class MockApi implements PortalApi {
     this.chat(id);
     this.chats.delete(id);
     this.messages.delete(id);
+    this.entryStyles.delete(`chat:${id}`);
     for (const a of this.annotations) if (a.side_chat_id === id) a.side_chat_id = null;
   }
 
@@ -1179,6 +1279,7 @@ export class MockApi implements PortalApi {
     for (const c of this.chats.values()) if (c.folder_id === id) c.folder_id = f.parent_id;
     for (const sub of this.folders.values()) if (sub.parent_id === id) sub.parent_id = f.parent_id;
     this.folders.delete(id);
+    this.entryStyles.delete(`folder:${id}`);
   }
 
   async listTags(): Promise<TagTrees> {
@@ -1214,7 +1315,54 @@ export class MockApi implements PortalApi {
     for (const c of this.clips) c.tags = rewrite(c.tags);
     for (const a of this.annotations) a.tags = rewrite(a.tags);
     for (const [k, t] of this.fileTags) this.fileTags.set(k, rewrite(t));
+    for (const [tag, color] of [...this.tagStyles]) {
+      if (tag !== from && !tag.startsWith(from + "/")) continue;
+      this.tagStyles.delete(tag);
+      const next = to + tag.slice(from.length);
+      if (!this.tagStyles.has(next)) this.tagStyles.set(next, color);
+    }
     return changed;
+  }
+
+  async getStyles(): Promise<Styles> {
+    return {
+      entries: Object.fromEntries(this.entryStyles),
+      tags: Object.fromEntries(this.tagStyles),
+      palette: { swatches: [...MOCK_SWATCHES], gradients: [...MOCK_GRADIENTS] },
+    };
+  }
+
+  async setEntryStyle(body: EntryStyleSet): Promise<EntryStyle | null> {
+    const key = `${body.kind}:${body.ref}`;
+    const tint = body.icon_tint ?? null;
+    if (tint && !MOCK_SWATCHES.includes(tint)) throw new HttpError(422, `Unknown swatch: ${tint}`);
+    let header: HeaderStyle | null = null;
+    const h = body.header;
+    if (h && h.type === "solid") {
+      if (!MOCK_SWATCHES.includes(h.swatch)) throw new HttpError(422, `Unknown swatch: ${h.swatch}`);
+      header = { type: "solid", swatch: h.swatch };
+    } else if (h && h.type === "gradient") {
+      if (!MOCK_GRADIENTS.includes(h.gradient)) throw new HttpError(422, `Unknown gradient: ${h.gradient}`);
+      header = { type: "gradient", gradient: h.gradient };
+    }
+    const style: EntryStyle = { icon: body.icon || null, icon_tint: tint, header };
+    if (!style.icon && !style.icon_tint && !style.header) {
+      this.entryStyles.delete(key);
+      return null;
+    }
+    this.entryStyles.set(key, style);
+    return style;
+  }
+
+  async setTagStyle(tag: string, color: string | null): Promise<string | null> {
+    const t = tag.trim().replace(/^#/, "").replace(/^\/+|\/+$/g, "");
+    if (!color) {
+      this.tagStyles.delete(t);
+      return null;
+    }
+    if (!MOCK_SWATCHES.includes(color)) throw new HttpError(422, `Unknown swatch: ${color}`);
+    this.tagStyles.set(t, color);
+    return color;
   }
 
   async linkPreview(url: string): Promise<LinkPreview> {
@@ -1250,8 +1398,333 @@ export class MockApi implements PortalApi {
         [`Home of ${host}`, `https://${host}/`],
       ],
       challenge: false,
+      via: "browser",
+      markdown:
+        `The agency just published a [press release](https://${host}/press) urging an immediate move to post-quantum cryptography.\n\n` +
+        "> Adversaries are already collecting encrypted information to decrypt once the capabilities become available.\n\n" +
+        "This surprised me. The post-quantum algorithms we have are all relatively new, and therefore far less studied.\n\n" +
+        "## What to prioritise\n\nRecord which algorithms each system uses for key establishment, signatures and certificates.",
+      byline: "Mock Author",
+      published: "2026-12-03",
+      site: host,
+      lang: "en",
+      word_count: 680,
+      reading_minutes: 3,
+      extractor: "trafilatura",
+      canonical: url,
+      tags: ["cryptography", "nsa"],
     };
   }
+  // ── library (in memory) ──
+  private library = new Map<string, LibraryNote>(
+    [
+      mockLibraryItem("lib1", "NSA Urging Rapid Transition to Post-Quantum Cryptography", "Schneier on Security", "https://www.schneier.com/blog/archives/2026/12/nsa-pqc.html", ["cryptography", "nsa", "post-quantum"], "unread", { relevance: 0.82, audio: true }),
+      mockLibraryItem("lib2", "Hybrid key exchange in TLS 1.3", "IETF", "https://datatracker.ietf.org/doc/rfc10024/", ["cryptography", "tls"], "read", { collection: "Crypto" }),
+      mockLibraryItem("lib3", "Why elliptic curves are suddenly in trouble", "Filippo Valsorda", "https://words.filippo.io/nsa-advisory/", [], "unread", { enrich: "failed" }),
+      mockLibraryItem("lib4", "Growing tomatoes on a balcony", "Garden Weekly", "https://garden.example/tomatoes", ["gardening"], "unread", { dead: true, days: 45 }),
+      mockLibraryItem("lib5", "NSA Urging Rapid Transition to Post-Quantum Cryptography", "Mirror", "https://mirror.example/nsa-pqc", ["pqc"], "unread", {}),
+    ].map((i) => [i.id, i]),
+  );
+  private libCollections: { name: string; position: number; color: string }[] = [{ name: "Crypto", position: 1, color: "" }];
+  private libUndo = new Map<string, LibraryItem[]>();
+
+  private libShelf(i: LibraryItem, shelf: string): boolean {
+    const dupes = new Set(
+      [...this.library.values()].filter((o) => o.id !== i.id && o.title.toLowerCase() === i.title.toLowerCase()).map(() => i.id),
+    );
+    const stale = Date.now() - 30 * 86400_000;
+    switch (shelf) {
+      case "intake":
+        return i.status === "unread" && !i.triaged_at;
+      case "untagged":
+        return i.status !== "archived" && (!i.tags.length || i.enrich_status === "failed");
+      case "duplicates":
+        return dupes.has(i.id);
+      case "dead":
+        return ["dead", "moved", "changed"].includes(i.check_status);
+      case "stale":
+        return i.status === "unread" && !!i.saved_at && Date.parse(i.saved_at) < stale;
+      case "listen":
+        return i.status !== "archived" && !!i.audio_path && i.kind !== "audio";
+      case "music":
+        return i.status !== "archived" && i.kind === "audio";
+      case "archived":
+        return i.status === "archived";
+      default:
+        return i.status !== "archived";
+    }
+  }
+
+  async libraryList(params: LibraryListParams = {}): Promise<{ items: LibraryItem[]; total: number }> {
+    await sleep(80);
+    const words = (params.q ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+    let items = [...this.library.values()].filter((i) =>
+      params.collection ? i.collection === params.collection : this.libShelf(i, params.shelf ?? "all"),
+    );
+    if (params.tag) items = items.filter((i) => i.tags.includes(params.tag!));
+    for (const w of words) {
+      const [k, v] = w.includes(":") ? w.split(":", 2) : ["", w];
+      items = items.filter((i) =>
+        k === "tag" ? i.tags.includes(v) : k === "site" ? i.site.toLowerCase().includes(v) || i.url.includes(v) : k === "status" ? i.status === v : `${i.title} ${i.site} ${i.summary} ${i.tags.join(" ")}`.toLowerCase().includes(v),
+      );
+    }
+    const sort = params.sort ?? "saved";
+    const key = (i: LibraryItem): string | number =>
+      sort === "title" ? i.title.toLowerCase() : sort === "site" ? i.site.toLowerCase() : sort === "words" ? i.word_count : sort === "relevance" ? (i.relevance ?? -1) : sort === "position" ? i.position : (i.saved_at ?? "");
+    items.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
+    if (params.desc !== false && !(params.collection && sort === "position")) items.reverse();
+    return { items: items.map((i) => ({ ...i })), total: items.length };
+  }
+
+  async libraryCounts(): Promise<LibraryCounts> {
+    await sleep(40);
+    const all = [...this.library.values()];
+    const shelves = Object.fromEntries(
+      ["all", "intake", "untagged", "duplicates", "dead", "stale", "listen", "archived"].map((s) => [s, all.filter((i) => this.libShelf(i, s)).length]),
+    ) as LibraryCounts["shelves"];
+    const tags = new Map<string, number>();
+    for (const i of all) if (i.status !== "archived") for (const t of i.tags) tags.set(t, (tags.get(t) ?? 0) + 1);
+    return {
+      shelves,
+      unread: all.filter((i) => i.status === "unread").length,
+      tags: [...tags].sort((a, b) => b[1] - a[1]).map(([tag, count]) => ({ tag, count })),
+      collections: this.libCollections.map((c) => ({ ...c, count: all.filter((i) => i.collection === c.name).length })),
+      listen_minutes: Math.round(all.filter((i) => i.audio_path && i.status === "unread").reduce((n, i) => n + (i.audio_seconds ?? 0), 0) / 60),
+    };
+  }
+
+  async libraryLookup(url: string): Promise<LibraryItem | null> {
+    await sleep(30);
+    return [...this.library.values()].find((i) => i.url === url || i.source_url === url) ?? null;
+  }
+
+  async librarySave(body: { url: string; selection?: string }): Promise<{ item: LibraryItem; created: boolean }> {
+    await sleep(300);
+    const found = await this.libraryLookup(body.url);
+    if (found) return { item: found, created: false };
+    const read = await this.linkRead(body.url);
+    const id = `lib${this.library.size + 1}`;
+    const item = mockLibraryItem(id, read.title, read.site ?? "", body.url, [], "unread", { enrich: "running" });
+    item.markdown = read.markdown ?? "";
+    item.notes = body.selection ? `> ${body.selection}` : "";
+    this.library.set(id, item);
+    setTimeout(() => {
+      Object.assign(item, {
+        tags: ["cryptography", "nsa"],
+        auto_tags: ["cryptography", "nsa"],
+        enrich_status: "done",
+        summary: "The agency wants a fast move to post-quantum key exchange.",
+        enrich_log: [...item.enrich_log, "11:24 [enrich] tags ← cryptography, nsa"],
+      });
+    }, 1500);
+    return { item: { ...item }, created: true };
+  }
+
+  async libraryGet(id: string): Promise<LibraryNote> {
+    await sleep(60);
+    const item = this.library.get(id);
+    if (!item) throw new HttpError(404, "no library item");
+    return { ...item };
+  }
+
+  async libraryPatch(id: string, body: LibraryPatch): Promise<LibraryItem> {
+    await sleep(40);
+    const item = this.library.get(id);
+    if (!item) throw new HttpError(404, "no library item");
+    if (body.title) item.title = body.title;
+    if (body.status) {
+      item.status = body.status;
+      item.read_at = body.status === "read" ? new Date().toISOString() : body.status === "unread" ? null : item.read_at;
+    }
+    if (body.tags) item.tags = body.tags;
+    if (body.collection !== undefined) item.collection = body.collection;
+    if (body.position !== undefined) item.position = body.position;
+    if (body.accept_tags) item.auto_tags = [];
+    item.triaged_at = item.triaged_at ?? new Date().toISOString();
+    return { ...item };
+  }
+
+  async libraryDelete(id: string): Promise<void> {
+    await sleep(40);
+    this.library.delete(id);
+  }
+
+  async libraryBulk(ids: string[], op: LibraryBulkOp, args: Record<string, unknown> = {}): Promise<LibraryBulkResult> {
+    await sleep(80);
+    if (op === "delete") {
+      ids.forEach((id) => this.library.delete(id));
+      return { deleted: ids.length };
+    }
+    if (op === "enrich" || op === "narrate") return { queued: ids.length };
+    const token = `undo${Date.now()}`;
+    this.libUndo.set(token, ids.map((id) => ({ ...this.library.get(id)!, tags: [...(this.library.get(id)?.tags ?? [])] })));
+    for (const id of ids) {
+      const item = this.library.get(id);
+      if (!item) continue;
+      const tags = ((args.tags as string[]) ?? []).map((t) => t.toLowerCase());
+      if (op === "status") await this.libraryPatch(id, { status: args.status as LibraryItem["status"] });
+      if (op === "tag_add") item.tags = [...new Set([...item.tags, ...tags])];
+      if (op === "tag_remove") item.tags = item.tags.filter((t) => !tags.includes(t));
+      if (op === "collection") {
+        item.collection = String(args.collection ?? "");
+        if (item.collection && !this.libCollections.some((c) => c.name === item.collection))
+          this.libCollections.push({ name: item.collection, position: this.libCollections.length + 1, color: "" });
+      }
+      item.triaged_at = item.triaged_at ?? new Date().toISOString();
+    }
+    return { updated: ids.length, undo: token };
+  }
+
+  async libraryUndo(token: string): Promise<void> {
+    await sleep(40);
+    const snaps = this.libUndo.get(token);
+    if (!snaps) throw new HttpError(410, "nothing to undo");
+    this.libUndo.delete(token);
+    for (const s of snaps) {
+      const item = this.library.get(s.id);
+      if (item) Object.assign(item, { status: s.status, tags: s.tags, collection: s.collection, triaged_at: s.triaged_at, read_at: s.read_at });
+    }
+  }
+
+  async libraryDuplicates(): Promise<LibraryItem[][]> {
+    await sleep(60);
+    const groups = new Map<string, LibraryItem[]>();
+    for (const i of this.library.values()) {
+      const k = i.title.toLowerCase();
+      groups.set(k, [...(groups.get(k) ?? []), { ...i }]);
+    }
+    return [...groups.values()].filter((g) => g.length > 1);
+  }
+
+  async libraryMerge(keep: string, ids: string[]): Promise<LibraryItem> {
+    await sleep(80);
+    const target = this.library.get(keep);
+    if (!target) throw new HttpError(404, "no library item");
+    for (const id of ids) {
+      if (id === keep) continue;
+      const other = this.library.get(id);
+      if (other) target.tags = [...new Set([...target.tags, ...other.tags])];
+      this.library.delete(id);
+    }
+    return { ...target };
+  }
+
+  async libraryTags(suggest = false): Promise<{ tags: { tag: string; count: number }[]; rejected: string[]; merges?: LibraryTagMerge[] }> {
+    const counts = await this.libraryCounts();
+    return {
+      tags: counts.tags,
+      rejected: ["misc"],
+      merges: suggest ? [{ from: "pqc", to: "post-quantum", reason: "abbreviation" }] : undefined,
+    };
+  }
+
+  async libraryRenameTag(from: string, to: string): Promise<LibraryBulkResult> {
+    await sleep(60);
+    let n = 0;
+    for (const i of this.library.values()) {
+      if (!i.tags.includes(from)) continue;
+      i.tags = [...new Set(i.tags.map((t) => (t === from ? to : t)).filter(Boolean))];
+      n++;
+    }
+    return { updated: n, undo: "" };
+  }
+
+  async libraryUpsertCollection(body: { name: string; new_name?: string; position?: number; color?: string }): Promise<void> {
+    await sleep(40);
+    let col = this.libCollections.find((c) => c.name === body.name);
+    if (!col) {
+      col = { name: body.name, position: this.libCollections.length + 1, color: "" };
+      this.libCollections.push(col);
+    }
+    if (body.position !== undefined) col.position = body.position;
+    if (body.color !== undefined) col.color = body.color;
+    if (body.new_name && body.new_name !== body.name) {
+      for (const i of this.library.values()) if (i.collection === body.name) i.collection = body.new_name;
+      col.name = body.new_name;
+    }
+    this.libCollections.sort((a, b) => a.position - b.position);
+  }
+
+  async libraryDeleteCollection(name: string): Promise<void> {
+    await sleep(40);
+    this.libCollections = this.libCollections.filter((c) => c.name !== name);
+    for (const i of this.library.values()) if (i.collection === name) i.collection = "";
+  }
+
+  async libraryCheck(): Promise<void> {
+    await sleep(40);
+  }
+
+  async libraryEnrich(id: string): Promise<void> {
+    await sleep(40);
+    const item = this.library.get(id);
+    if (item) item.enrich_status = "running";
+    setTimeout(() => item && Object.assign(item, { enrich_status: "done", tags: item.tags.length ? item.tags : ["cryptography"] }), 1200);
+  }
+
+  async libraryReread(id: string): Promise<LibraryItem> {
+    return this.libraryGet(id);
+  }
+
+  async libraryLanguages(): Promise<LibraryLanguages> {
+    await sleep(20);
+    const names: Record<string, string> = {
+      en: "English", it: "Italian", fr: "French", es: "Spanish",
+      pt: "Portuguese", hi: "Hindi", ja: "Japanese", zh: "Chinese",
+    };
+    return {
+      languages: [
+        ...Object.entries(names).map(([code, name]) => ({ code, name, engines: ["kokoro", "xtts"] })),
+        { code: "de", name: "German", engines: ["xtts"] },
+      ],
+      default: "",
+      summary: "auto",
+      engines: ["kokoro", "xtts"],
+      voices: [
+        { id: "kokoro:af_heart", engine: "kokoro", name: "af_heart", languages: ["en"] },
+        { id: "kokoro:if_sara", engine: "kokoro", name: "if_sara", languages: ["it"] },
+        { id: "kokoro:im_nicola", engine: "kokoro", name: "im_nicola", languages: ["it"] },
+        { id: "xtts:@Ana Florence", engine: "xtts", name: "Ana Florence", languages: [...Object.keys(names), "de"] },
+        { id: "xtts:davide", engine: "xtts", name: "davide", languages: [...Object.keys(names), "de"], cloned: true },
+      ],
+      per_language: { it: "xtts:davide" },
+      default_voice: "",
+    };
+  }
+
+  async libraryUpload(file: File, opts: { collection?: string; tags?: string[] } = {}): Promise<{ item: LibraryItem; created: boolean }> {
+    await sleep(120);
+    const id = `up${this.library.size + 1}`;
+    const base = mockLibraryItem(id, file.name.replace(/\.[^.]+$/, ""), "", `pawn-media:${id}`, opts.tags ?? [], "unread", {
+      collection: opts.collection,
+      audio: true,
+    });
+    const item: LibraryNote = { ...base, kind: "audio", artist: "", album: "", audio_path: `Pawn/Library/media/${id}.mp3` };
+    this.library.set(id, item);
+    return { item, created: true };
+  }
+
+  async libraryNarrate(id: string, _lang = "", _voice = ""): Promise<void> {
+    await sleep(40);
+    const item = this.library.get(id);
+    if (!item) return;
+    const steps = ["writing", "speaking 1/3", "speaking 2/3", "speaking 3/3", "done"];
+    steps.forEach((st, n) =>
+      setTimeout(() => {
+        item.narration_status = st;
+        if (st === "done") Object.assign(item, { audio_path: `Pawn/Library/audio/${id}.mp3`, audio_seconds: 214 });
+      }, 700 * (n + 1)),
+    );
+  }
+
+  async libraryAudioUrl(): Promise<string> {
+    await sleep(30);
+    const bytes = this.audioBytes();
+    let binary = "";
+    for (const b of bytes) binary += String.fromCharCode(b);
+    return `data:audio/wav;base64,${btoa(binary)}`;
+  }
+
 
   async search(q: string): Promise<SearchResults> {
     await sleep(80);
@@ -1585,6 +2058,9 @@ export class MockApi implements PortalApi {
     const tags = this.fileTags.get(src);
     this.fileTags.delete(src);
     if (tags) this.fileTags.set(dst, tags);
+    const style = this.entryStyles.get(`file:${src}`);
+    this.entryStyles.delete(`file:${src}`);
+    if (style) this.entryStyles.set(`file:${dst}`, style);
     this.publish([src, dst], "portal");
     return stat;
   }
@@ -1596,6 +2072,7 @@ export class MockApi implements PortalApi {
     this.files.delete(key);
     this.blobs.delete(key);
     this.fileTags.delete(key);
+    this.entryStyles.delete(`file:${key}`);
     this.publish([key], "portal");
   }
 
@@ -1932,6 +2409,7 @@ export class MockApi implements PortalApi {
         { id: "emergence", label: "Emergence" },
         { id: "capture", label: "Capture & research" },
         { id: "matrix", label: "Matrix bot" },
+        { id: "speech", label: "Speech" },
         { id: "portal", label: "Portal" },
       ],
       fields,
@@ -3059,6 +3537,7 @@ export class MockApi implements PortalApi {
 
   async deleteBoard(name: string): Promise<{ deleted: string }> {
     await sleep(40);
+    this.entryStyles.delete(`board:${name}`);
     return this.boards.remove(name);
   }
 

@@ -29,14 +29,75 @@ _PAGE_TEXT = """const r = await page.evaluate(() => {
     links.push([text, href]);
     if (links.length >= 200) break;
   }
-  return {
+  const out = {
     title: document.title,
     url: location.href,
-    text: (document.body && document.body.innerText) || '',
+    text: ((document.body && document.body.innerText) || '').slice(0, MAX_TEXT_JS),
     links,
+    lang: document.documentElement.lang || '',
   };
+  return out;
 });
 return r;"""
+
+#: ``browse execute`` returns at most 100 000 characters of a value (the rest
+#: is replaced by a note, which breaks the JSON), so the text is clipped here
+#: and the rendered HTML is fetched in slices.
+MAX_TEXT_JS = 60_000
+#: Rendered HTML kept for the server-side reader (``html: true``), in characters.
+MAX_HTML = 1_200_000
+#: One slice of that HTML per ``execute`` (JSON escaping can grow it a little).
+HTML_CHUNK = 40_000
+
+_PAGE_HTML = """const r = await page.evaluate(() => {
+  if (HTML_OFFSET === 0 || typeof window.__pawnHtml !== 'string') {
+    // The DOM as rendered (after scripts ran), without the heavy parts the
+    // server-side article extractor ignores anyway.
+    const doc = document.documentElement.cloneNode(true);
+    doc.querySelectorAll('script,style,noscript,svg,iframe,canvas,template,link[rel=stylesheet]')
+      .forEach((n) => n.remove());
+    window.__pawnHtml = ('<!doctype html>' + doc.outerHTML).slice(0, MAX_HTML);
+  }
+  const h = window.__pawnHtml;
+  const part = h.slice(HTML_OFFSET, HTML_OFFSET + HTML_CHUNK);
+  if (HTML_OFFSET + HTML_CHUNK >= h.length) delete window.__pawnHtml;
+  return { part, total: h.length };
+});
+return r;"""
+
+
+def _page_text_code() -> str:
+    return _PAGE_TEXT.replace("MAX_TEXT_JS", str(MAX_TEXT_JS))
+
+
+def _page_html_code(offset: int) -> str:
+    return (
+        _PAGE_HTML.replace("HTML_OFFSET", str(offset))
+        .replace("HTML_CHUNK", str(HTML_CHUNK))
+        .replace("MAX_HTML", str(MAX_HTML))
+    )
+
+
+def _execute(browser: "Caller", code: str, tab: Any, timeout: float) -> Any:
+    return browser.call(
+        "execute",
+        {"code": code, "tab": _tab_value(tab), "timeoutMs": int(timeout * 1000)},
+        timeout=timeout + 5,
+    )
+
+
+def _page_html(browser: "Caller", tab: Any, timeout: float) -> str:
+    parts: list[str] = []
+    offset = 0
+    while True:
+        out = _execute(browser, _page_html_code(offset), tab, timeout)
+        if not isinstance(out, dict) or not isinstance(out.get("part"), str):
+            raise RuntimeError(f"unexpected page html result: {str(out)[:200]}")
+        parts.append(out["part"])
+        offset += HTML_CHUNK
+        if offset >= int(out.get("total") or 0) or not out["part"]:
+            return "".join(parts)
+
 
 #: Links kept in a page text result (text, absolute URL), in page order.
 MAX_LINKS = 120
@@ -63,12 +124,10 @@ def _clip(text: str, limit: int) -> dict[str, Any]:
     return {"text": text[:limit], "chars": len(text), "truncated": len(text) > limit}
 
 
-def _page_text(browser: Caller, tab: Any, limit: int, timeout: float) -> dict[str, Any]:
-    out = browser.call(
-        "execute",
-        {"code": _PAGE_TEXT, "tab": _tab_value(tab), "timeoutMs": int(timeout * 1000)},
-        timeout=timeout + 5,
-    )
+def _page_text(
+    browser: Caller, tab: Any, limit: int, timeout: float, *, html: bool = False
+) -> dict[str, Any]:
+    out = _execute(browser, _page_text_code(), tab, timeout)
     if not isinstance(out, dict):
         raise RuntimeError(f"unexpected page text result: {str(out)[:200]}")
     result = {
@@ -79,6 +138,9 @@ def _page_text(browser: Caller, tab: Any, limit: int, timeout: float) -> dict[st
     links = clean_links(out.get("links"))
     if links:
         result["links"] = links
+    if html:
+        result["html"] = _page_html(browser, tab, timeout)[:MAX_HTML]
+        result["lang"] = str(out.get("lang") or "")[:20]
     return result
 
 
@@ -171,10 +233,13 @@ def run_browse_read(
             **_nav_fields(nav),
         }
         if args.get("text", True):
-            result.update(_page_text(browser, nav["tab"], limit, timeout))
+            result.update(
+                _page_text(browser, nav["tab"], limit, timeout, html=bool(args.get("html")))
+            )
         return result
     if op == "text":
-        return {"op": op, "tab": args["tab"], **_page_text(browser, args["tab"], limit, timeout)}
+        page = _page_text(browser, args["tab"], limit, timeout, html=bool(args.get("html")))
+        return {"op": op, "tab": args["tab"], **page}
     if op == "snapshot":
         return {"op": op, "tab": args["tab"], **_snapshot(browser, args["tab"], limit, timeout)}
     if op == "close":

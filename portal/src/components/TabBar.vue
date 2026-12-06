@@ -6,6 +6,9 @@ import { activateTab, closeTab, closeTabs, syncRoute } from "@/router";
 import { confirmAction } from "@/lib/dialogs";
 import { DND_TAB, draggingTab } from "@/lib/dnd";
 import { hostOf } from "@/lib/linkPreview";
+import { headerBackground, swatchVar } from "@/lib/palette";
+import { useStylesStore } from "@/stores/styles";
+import type { EntryStyle, StyleKind } from "@/api";
 
 const props = defineProps<{ groupId: string }>();
 const tabs = useTabsStore();
@@ -37,11 +40,23 @@ function title(tab: Tab): string {
   if (tab.kind === "assistants") return "Assistants";
   if (tab.kind === "drops") return "Drops";
   if (tab.kind === "brainmap") return "Brainmap";
+  if (tab.kind === "library") return "Library";
   if (tab.kind === "web") return hostOf(tab.ref);
   return baseName(tab.ref);
 }
 
+const styles = useStylesStore();
+const STYLE_KIND: Partial<Record<Tab["kind"], StyleKind>> = { chat: "chat", file: "file", brainmap: "board" };
+
+/** The entry style behind a tab (chat, file, user board), if any. */
+function tabStyle(tab: Tab): EntryStyle | null {
+  const kind = STYLE_KIND[tab.kind];
+  return kind ? styles.entry(kind, tab.ref) : null;
+}
+
 function icon(tab: Tab): string {
+  const custom = tabStyle(tab)?.icon;
+  if (custom) return custom;
   if (tab.kind === "chat") {
     const c = chats.byId.get(tab.ref);
     return c?.origin && !c.origin.promoted ? "question_answer" : "forum";
@@ -56,6 +71,7 @@ function icon(tab: Tab): string {
   if (tab.kind === "assistants") return "devices";
   if (tab.kind === "drops") return "bolt";
   if (tab.kind === "brainmap") return "hub";
+  if (tab.kind === "library") return "local_library";
   if (tab.kind === "web") return "public";
   if (/\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(tab.ref)) return "image";
   if (/\.pdf$/i.test(tab.ref)) return "picture_as_pdf";
@@ -65,7 +81,17 @@ function icon(tab: Tab): string {
 const items = computed(() =>
   tabs
     .tabsIn(props.groupId)
-    .map((t) => ({ tab: t, title: title(t), icon: icon(t), status: tabs.status[t.id] ?? {} })),
+    .map((t) => {
+      const style = tabStyle(t);
+      return {
+        tab: t,
+        title: title(t),
+        icon: icon(t),
+        tint: swatchVar(style?.icon_tint),
+        line: headerBackground(style?.header),
+        status: tabs.status[t.id] ?? {},
+      };
+    }),
 );
 
 async function close(tab: Tab): Promise<void> {
@@ -190,7 +216,8 @@ function onWheel(ev: WheelEvent): void {
       @dragend="reset"
     >
       <q-spinner v-if="it.status.busy" size="13px" class="tab-icon" />
-      <q-icon v-else :name="it.icon" size="15px" class="tab-icon" />
+      <q-icon v-else :name="it.icon" size="15px" class="tab-icon" :style="it.tint ? { color: it.tint } : undefined" />
+      <span v-if="it.line" class="tab-header-line" :style="{ background: it.line }" />
       <span class="tab-title ellipsis-1">{{ it.title }}</span>
       <span v-if="it.status.dirty" class="tab-dirty" aria-label="Unsaved" />
       <button
@@ -264,6 +291,17 @@ function onWheel(ev: WheelEvent): void {
   color: var(--pawn-muted);
   position: relative;
   flex: none;
+}
+/* The entry's header colour, as a thin line along the tab's bottom edge. */
+.tab-header-line {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  opacity: 0.8;
+  pointer-events: none;
 }
 .tab:hover {
   background: var(--pawn-hover);

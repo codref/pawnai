@@ -32,9 +32,7 @@ async def publish_to_diarize_queue(
     target = str(getattr(getattr(cfg, "api", None), "upload_audio_target", "diarize") or "diarize")
     producers = getattr(cfg, "queue_producers", None) or {}
     if target in producers:
-        return await push_queue_message_impl(
-            cfg, target=target, command=command, payload=payload
-        )
+        return await push_queue_message_impl(cfg, target=target, command=command, payload=payload)
 
     dq = getattr(cfg, "diarize_queue", None)
     if dq is None:
@@ -116,10 +114,7 @@ async def _publish_via_diarize_queue(
     except Exception as exc:
         return f"Error publishing to diarize_queue topic={topic!r}: {exc}"
 
-    return (
-        f"Published to diarize_queue topic={topic} bucket={bucket} "
-        f"message_id={message_id}"
-    )
+    return f"Published to diarize_queue topic={topic} bucket={bucket} " f"message_id={message_id}"
 
 
 def resolve_diarize_publish_source(cfg: Any) -> Optional[str]:

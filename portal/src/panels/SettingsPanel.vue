@@ -10,6 +10,7 @@ import { errorText, notifyError } from "@/lib/errors";
 import { fullTime } from "@/lib/time";
 import { loadString, saveString } from "@/lib/storage";
 import { MODE_OPTIONS, SKIN_OPTIONS, mode, setMode, setSkin, skin, type ThemeMode } from "@/lib/theme";
+import { FONT_OPTIONS, font, fontOption, loadFont, setFont } from "@/lib/fonts";
 import { ICONS, settingsIcon } from "@/lib/icons";
 import type { SegmentOption } from "@/lib/segment";
 import SegmentedControl from "@/components/SegmentedControl.vue";
@@ -60,7 +61,7 @@ const APPLY: Record<string, string> = {
 
 /** One-line description under each group's title. */
 const GROUP_HINTS: Record<string, string> = {
-  appearance: "Skin and light/dark mode for this browser.",
+  appearance: "Skin, light/dark mode and font for this browser.",
   models: "The background model and the chat model catalog.",
   agent: "Harness limits and behaviour of the sallm agent.",
   coworker: "Item extraction, goals and the morning/weekly loop.",
@@ -70,6 +71,8 @@ const GROUP_HINTS: Record<string, string> = {
   matrix: "The optional Matrix chatbot worker.",
   portal: "Portal indexing, auto-naming and workspace.",
   emergence: "Observation layer, subjects, night shift and provocations.",
+  library: "Saved articles: tagging, summaries, narrations and link checks.",
+  speech: "Narration voices, XTTS-v2 (cloned voices, licence) and Kokoro.",
   status: "Server version, database migration and queues.",
   activity: "Schedules, fires, the coworker crons and background runs.",
   config: "The running configuration, credentials masked.",
@@ -187,9 +190,20 @@ function filterZones(val: string, update: (fn: () => void) => void): void {
   });
 }
 
+interface MapRow {
+  key: string;
+  value: string;
+}
+
 function initialDraft(f: SettingField): unknown {
   if (f.secret) return "";
   if (f.type === "list") return Array.isArray(f.value) ? [...f.value] : [];
+  if (f.type === "map") {
+    const obj = (f.value ?? {}) as Record<string, string>;
+    return Object.keys(obj)
+      .sort()
+      .map((key): MapRow => ({ key, value: obj[key] }));
+  }
   return f.value ?? (f.type === "bool" ? false : "");
 }
 
@@ -226,6 +240,7 @@ async function load(): Promise<void> {
   loadError.value = "";
   try {
     setData(await api().getSettings());
+    void loadVoices();
     if (!LOCAL_PAGES.has(group.value) && !data.value?.groups.some((g) => g.id === group.value)) {
       group.value = data.value?.groups[0]?.id ?? "models";
     }
@@ -259,6 +274,11 @@ function fieldErrors(e: unknown): Record<string, string> | null {
 }
 
 function coerce(f: SettingField, v: unknown): unknown {
+  if (f.type === "map") {
+    const out: Record<string, string> = {};
+    for (const row of (v as MapRow[]) ?? []) if (row.key && row.value) out[row.key] = row.value;
+    return out;
+  }
   if (f.type === "int") return v === "" || v === null ? v : Math.trunc(Number(v));
   if (f.type === "float") return v === "" || v === null ? v : Number(v);
   return v;
@@ -282,7 +302,55 @@ function otherDirty(path: string): string[] {
   return (data.value?.fields ?? []).filter((f) => f.path !== path && dirty(f)).map((f) => f.path);
 }
 
-async function save(f: SettingField): Promise<void> {
+// ── voices (map/voice fields) and licences ──
+const voiceOptions = ref<string[]>([]);
+
+async function loadVoices(): Promise<void> {
+  if (!data.value?.fields.some((f) => f.type === "voice" || f.type === "map")) return;
+  try {
+    const got = await api().libraryLanguages();
+    voiceOptions.value = (got.voices ?? []).map((v) => v.id);
+  } catch {
+    /* free typing still works */
+  }
+}
+
+function addMapRow(f: SettingField): void {
+  const rows = [...((drafts.value[f.path] as MapRow[]) ?? [])];
+  const used = new Set(rows.map((r) => r.key));
+  rows.push({ key: (f.keys ?? []).find((k) => !used.has(k)) ?? "", value: "" });
+  drafts.value = { ...drafts.value, [f.path]: rows };
+}
+
+function removeMapRow(f: SettingField, i: number): void {
+  const rows = [...((drafts.value[f.path] as MapRow[]) ?? [])];
+  rows.splice(i, 1);
+  drafts.value = { ...drafts.value, [f.path]: rows };
+}
+
+const licenceOpen = ref<{ field: SettingField; accepting: boolean } | null>(null);
+
+function showLicence(f: SettingField, accepting = false): void {
+  licenceOpen.value = { field: f, accepting };
+}
+
+async function acceptLicence(): Promise<void> {
+  const open = licenceOpen.value;
+  licenceOpen.value = null;
+  if (open) await save(open.field, true);
+}
+
+function declineLicence(): void {
+  const open = licenceOpen.value;
+  licenceOpen.value = null;
+  if (open?.accepting) revert(open.field);
+}
+
+async function save(f: SettingField, accepted = false): Promise<void> {
+  if (f.licence && drafts.value[f.path] === true && f.value !== true && !accepted) {
+    showLicence(f, true);
+    return;
+  }
   busy(f.path, true);
   const { [f.path]: _drop, ...rest } = errors.value;
   errors.value = rest;
@@ -327,6 +395,20 @@ function shown(v: unknown): string {
 
 function nextFire(iso: string): string {
   return fullTime(iso.replace(/([+-]\d\d:\d\d)$/, "$1")) || iso;
+}
+
+/** Font tiles preview in their own face: fetch them all once the page is shown. */
+watch(
+  () => view.value === "appearance",
+  (on) => on && FONT_OPTIONS.forEach((f) => void loadFont(f.id)),
+  { immediate: true },
+);
+function fontPreviewStyle(id: string): Record<string, string> {
+  const opt = fontOption(id);
+  return {
+    fontFamily: opt.stack ?? "Roboto, -apple-system, Helvetica, Arial, sans-serif",
+    fontSizeAdjust: opt.adjust ? String(opt.adjust) : "none",
+  };
 }
 
 function onMode(value: ThemeMode | null): void {
@@ -464,6 +546,33 @@ onMounted(load);
             <SegmentedControl :model-value="mode" :options="modeOptions" aria-label="Color mode" @update:model-value="onMode" />
             <div class="text-caption text-muted q-mt-sm">
               Saved in this browser. The header button cycles mode.
+            </div>
+            <div class="sub-label q-mt-lg">Font</div>
+            <div class="font-grid" role="radiogroup" aria-label="Interface font">
+              <button
+                v-for="opt in FONT_OPTIONS"
+                :key="opt.id"
+                type="button"
+                role="radio"
+                class="font-choice"
+                :class="{ active: font === opt.id }"
+                :aria-checked="font === opt.id"
+                @click="setFont(opt.id)"
+              >
+                <span class="font-sample" :style="fontPreviewStyle(opt.id)">
+                  <span class="font-sample-big">Pawn ♟ 2049</span>
+                  <span class="font-sample-small">Inbox (24) · Decisions on release · 3h</span>
+                </span>
+                <span class="font-meta">
+                  <q-icon v-if="font === opt.id" name="check_circle" size="14px" class="skin-check" />
+                  <span class="font-name">{{ opt.label }}</span>
+                  <span class="font-hint">{{ opt.hint }}</span>
+                </span>
+              </button>
+            </div>
+            <div class="text-caption text-muted q-mt-sm">
+              Applies to the whole portal in any skin. Code, timestamps and labels keep their monospace face.
+              Fonts are bundled (SIL Open Font License) and load only when picked.
             </div>
           </template>
           <div v-else-if="loading" class="flex flex-center q-pa-lg"><q-spinner size="32px" /></div>
@@ -678,6 +787,56 @@ onMounted(load);
                       :error="Boolean(errors[f.path])"
                       :error-message="errors[f.path]"
                     />
+                    <div v-else-if="f.type === 'map'" class="map-rows">
+                      <div v-for="(row, i) in drafts[f.path]" :key="i" class="row items-center no-wrap q-gutter-x-sm q-mb-xs">
+                        <q-select
+                          v-model="row.key"
+                          dense
+                          outlined
+                          options-dense
+                          :options="f.keys ?? []"
+                          style="width: 90px"
+                        />
+                        <q-select
+                          v-model="row.value"
+                          class="col"
+                          dense
+                          outlined
+                          options-dense
+                          use-input
+                          fill-input
+                          hide-selected
+                          input-debounce="0"
+                          new-value-mode="add-unique"
+                          :options="voiceOptions"
+                          placeholder="engine:voice"
+                          @input-value="(v: string) => (row.value = v)"
+                        />
+                        <q-btn flat dense round size="sm" icon="close" aria-label="Remove" @click="removeMapRow(f, Number(i))" />
+                      </div>
+                      <q-btn flat dense no-caps size="sm" icon="add" label="Add language" @click="addMapRow(f)" />
+                      <div v-if="errors[f.path]" class="text-negative text-caption">{{ errors[f.path] }}</div>
+                    </div>
+                    <q-select
+                      v-else-if="f.type === 'voice'"
+                      v-model="drafts[f.path]"
+                      dense
+                      outlined
+                      options-dense
+                      use-input
+                      fill-input
+                      hide-selected
+                      clearable
+                      input-debounce="0"
+                      new-value-mode="add-unique"
+                      :options="voiceOptions"
+                      placeholder="kokoro (per-language default)"
+                      :error="Boolean(errors[f.path])"
+                      :error-message="errors[f.path]"
+                      style="max-width: 420px"
+                      @input-value="(v: string) => (drafts[f.path] = v)"
+                      @clear="drafts[f.path] = ''"
+                    />
                     <q-input
                       v-else-if="f.type === 'text'"
                       v-model="drafts[f.path]"
@@ -729,6 +888,10 @@ onMounted(load);
                   </q-btn>
                 </div>
                 <div v-if="f.help" class="text-caption text-muted">{{ f.help }}</div>
+                <div v-if="f.licence" class="text-caption">
+                  <q-btn flat dense no-caps size="sm" icon="gavel" :label="`Read the ${f.licence.title}`" @click="showLicence(f)" />
+                  <span v-if="f.value === true" class="text-positive q-ml-sm">Accepted</span>
+                </div>
                 <div v-if="f.type === 'cron' && f.next?.length && !dirty(f)" class="text-caption text-muted">
                   Next: {{ f.next.map(nextFire).join(" · ") }}
                 </div>
@@ -743,10 +906,54 @@ onMounted(load);
           </div>
         </div>
       </div>
+    <q-dialog :model-value="licenceOpen !== null" @update:model-value="(v: boolean) => !v && declineLicence()">
+      <q-card v-if="licenceOpen?.field.licence" class="licence-card">
+        <q-card-section class="row items-center q-pb-sm">
+          <q-icon name="gavel" size="20px" class="q-mr-sm" />
+          <div class="text-subtitle1">{{ licenceOpen.field.licence.title }}</div>
+          <q-space />
+          <q-btn flat dense round icon="close" aria-label="Close" @click="declineLicence" />
+        </q-card-section>
+        <q-card-section class="q-pt-none text-caption text-muted">
+          Applies to {{ licenceOpen.field.licence.applies_to }}.
+          <a :href="licenceOpen.field.licence.url" target="_blank" rel="noopener noreferrer">{{ licenceOpen.field.licence.url }}</a>
+        </q-card-section>
+        <q-card-section class="licence-text">{{ licenceOpen.field.licence.text }}</q-card-section>
+        <q-card-section v-if="licenceOpen.accepting" class="licence-statement">
+          By accepting you confirm: “{{ licenceOpen.field.licence.statement }}”
+        </q-card-section>
+        <q-card-actions align="right">
+          <template v-if="licenceOpen.accepting">
+            <q-btn flat no-caps label="Cancel" @click="declineLicence" />
+            <q-btn unelevated no-caps color="primary" icon="check" label="I accept" @click="acceptLicence" />
+          </template>
+          <q-btn v-else flat no-caps label="Close" @click="licenceOpen = null" />
+        </q-card-actions>
+      </q-card>
+    </q-dialog>
   </div>
 </template>
 
 <style scoped>
+.licence-card {
+  width: min(720px, 92vw);
+  max-width: 92vw;
+}
+.licence-text {
+  max-height: 55vh;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  font-family: var(--pawn-mono);
+  font-size: 12px;
+  border-top: 1px solid var(--pawn-border);
+  border-bottom: 1px solid var(--pawn-border);
+}
+.licence-statement {
+  font-size: 13px;
+}
+.map-rows {
+  max-width: 520px;
+}
 .border-r {
   border-right: 1px solid var(--pawn-border);
 }
@@ -973,6 +1180,80 @@ onMounted(load);
   flex: none;
 }
 /* ── appearance ── */
+.font-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+  max-width: 720px;
+}
+.font-choice {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px 8px;
+  border: 1px solid var(--pawn-border);
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+  transition:
+    border-color 0.12s,
+    box-shadow 0.12s;
+}
+.font-choice:hover {
+  border-color: var(--q-primary);
+}
+.font-choice.active {
+  border-color: var(--q-primary);
+  box-shadow: 0 0 0 1px var(--q-primary);
+}
+.font-sample {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.font-sample-big {
+  font-size: 1.2rem;
+  font-weight: 600;
+  line-height: 1.2;
+}
+.font-sample-small {
+  font-size: 0.8rem;
+  color: var(--pawn-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.font-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--pawn-border);
+  font-size: 0.72rem;
+  min-width: 0;
+}
+.font-name {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.font-hint {
+  color: var(--pawn-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+body.pawn-skin-cyberpunk .font-choice {
+  border-radius: 0;
+  clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 0 100%);
+}
+body.pawn-skin-cyberpunk .font-choice.active {
+  box-shadow: inset 2px 0 0 var(--pawn-neon), 0 0 0 1px var(--pawn-neon);
+  border-color: var(--pawn-neon);
+}
 .skin-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));

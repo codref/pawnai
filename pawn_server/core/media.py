@@ -1,0 +1,602 @@
+"""Library playback on assistants (docs/LIBRARY.md#voice-playback).
+
+Anything in the library with audio can be played on a voice assistant:
+article narrations and uploaded tracks (music, podcasts). This module
+
+* signs media URLs (``/v1/media/{id}?exp=&sig=``) a player fetches without a
+  bearer token, and serves them with HTTP Range straight from the vault;
+* resolves what the user asked for (latest, a collection, a search, a shelf,
+  one item, or "resume") into a play queue plus one short sentence to say;
+* queues ``media_play`` / ``media_control`` device commands;
+* remembers play positions and each device's player state;
+* narrates articles that have no audio yet and plays them when ready
+  (``pending_play`` marker on the item, worked by :func:`run_media_loop`).
+
+The resolver never calls a model: direct voice commands must answer fast.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import difflib
+import hashlib
+import hmac
+import logging
+import random
+import time
+from datetime import datetime, timezone
+from typing import Any, Callable, Iterator, Optional
+
+from pawn_agent.utils.db import Device, LibraryItem, _get_session
+from pawn_server.core import library
+
+logger = logging.getLogger(__name__)
+
+PLAY_STATES = ("playing", "paused", "stopped", "finished")
+#: Narration states that mean "already on its way".
+_NARRATING = ("queued", "writing", "loading voice")
+MAX_QUEUE = 100
+_CHUNK = 64 * 1024
+
+
+class MediaError(Exception):
+    def __init__(self, message: str, *, status_code: int = 422) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+# ── signed URLs ──────────────────────────────────────────────────────────────
+
+
+def media_signature(token: str, item_id: str, exp: int) -> str:
+    message = f"media|{item_id}|{int(exp)}".encode()
+    return hmac.new((token or "").encode(), message, hashlib.sha256).hexdigest()
+
+
+def signature_ok(
+    token: str, item_id: str, exp: Any, sig: Optional[str], *, now: Optional[int] = None
+) -> bool:
+    if not sig:
+        return False
+    try:
+        exp_i = int(exp)
+    except (TypeError, ValueError):
+        return False
+    if exp_i < (int(time.time()) if now is None else int(now)):
+        return False
+    return hmac.compare_digest(media_signature(token, item_id, exp_i), str(sig))
+
+
+def _ttl(cfg: Any) -> int:
+    return int(getattr(getattr(cfg, "library", None), "media_url_ttl_s", 43200) or 43200)
+
+
+def media_path(cfg: Any, item_id: str, *, now: Optional[int] = None) -> str:
+    """Signed server-relative URL of the item's audio (the client adds its host)."""
+    exp = (int(time.time()) if now is None else int(now)) + _ttl(cfg)
+    sig = media_signature(str(getattr(cfg, "api_token", "") or ""), item_id, exp)
+    return f"/v1/media/{item_id}?exp={exp}&sig={sig}"
+
+
+def open_media(
+    cfg: Any, item_id: str, range_header: Optional[str], *, store: Any = None
+) -> tuple[int, str, dict[str, str], Iterator[bytes]]:
+    """Open the item's audio for streaming, honouring an HTTP Range header."""
+    from pawn_server.core.sessions_api import SessionsApiError, parse_byte_range  # noqa: PLC0415
+
+    try:
+        view = library.get_item(cfg.db_dsn, item_id)
+    except library.LibraryError as exc:
+        raise MediaError(str(exc), status_code=exc.status_code) from exc
+    key = view.get("audio_path") or ""
+    if not key:
+        raise MediaError("this item has no audio yet", status_code=404)
+    store = store or library._store(cfg)
+    stat = store.stat(key)
+    if stat is None:
+        raise MediaError("audio file not found", status_code=404)
+    size = int(stat.size)
+    try:
+        span = parse_byte_range(range_header, size)
+    except SessionsApiError as exc:
+        raise MediaError(str(exc), status_code=416) from exc
+    start, end = span if span is not None else (0, max(0, size - 1))
+    length = end - start + 1 if size else 0
+    body = store.open_range(key, start, end) if size else None
+    headers = {"Accept-Ranges": "bytes", "Content-Length": str(length)}
+    status = 200
+    if span is not None:
+        status = 206
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+
+    def chunks() -> Iterator[bytes]:
+        if body is None:
+            return
+        try:
+            reader = getattr(body, "iter_chunks", None)
+            if reader is not None:
+                yield from reader(_CHUNK)
+                return
+            while True:
+                block = body.read(_CHUNK)
+                if not block:
+                    break
+                yield block
+        finally:
+            close = getattr(body, "close", None)
+            if close is not None:
+                close()
+
+    return status, library.audio_mime(key), headers, chunks()
+
+
+# ── resolving what to play ───────────────────────────────────────────────────
+
+_SAY = {
+    "en": {
+        "one": "Playing {title}{left}.",
+        "many": "Playing {name}: {n} {things}, {minutes}.",
+        "resume": "Resuming {title}{left}.",
+        "pending_one": "{title} isn't narrated yet. I'm narrating it now and will play it when it's ready.",
+        "pending_some": "{n} more will join the queue once narrated.",
+        "nothing": "I found nothing to play for {what}.",
+        "tracks": "tracks",
+        "items": "items",
+        "left": ", {m} left",
+        "min": "{m} minutes",
+        "min1": "one minute",
+        "results": "your search",
+        "ready": "Narration ready: {title}.",
+        "failed": "I couldn't narrate {title}.",
+    },
+    "it": {
+        "one": "Riproduco {title}{left}.",
+        "many": "Riproduco {name}: {n} {things}, {minutes}.",
+        "resume": "Riprendo {title}{left}.",
+        "pending_one": "{title} non è ancora narrato. Lo preparo ora e parte appena è pronto.",
+        "pending_some": "Altri {n} si aggiungono alla coda appena narrati.",
+        "nothing": "Non ho trovato niente da riprodurre per {what}.",
+        "tracks": "brani",
+        "items": "elementi",
+        "left": ", mancano {m}",
+        "min": "{m} minuti",
+        "min1": "un minuto",
+        "results": "la tua ricerca",
+        "ready": "Narrazione pronta: {title}.",
+        "failed": "Non sono riuscito a narrare {title}.",
+    },
+}
+
+
+def _t(lang: str) -> dict[str, str]:
+    return _SAY.get((lang or "en").split("-")[0].lower(), _SAY["en"])
+
+
+def _minutes(seconds: float, t: dict[str, str]) -> str:
+    m = max(1, round(seconds / 60))
+    return t["min1"] if m == 1 else t["min"].format(m=m)
+
+
+def track(cfg: Any, view: dict[str, Any], *, resume: bool = True) -> dict[str, Any]:
+    """One queue entry for an item view (signed URL, resume position)."""
+    start = float(view.get("play_position_s") or 0.0) if resume else 0.0
+    seconds = float(view.get("audio_seconds") or 0.0)
+    if seconds and start >= seconds - 5:
+        start = 0.0
+    out = {
+        "item_id": view["id"],
+        "title": view.get("title") or view["id"],
+        "kind": view.get("kind") or "article",
+        "url": media_path(cfg, view["id"]),
+    }
+    for key, value in (
+        ("collection", view.get("collection")),
+        ("artist", view.get("artist")),
+        ("seconds", seconds or None),
+        ("start_s", round(start, 1) if start > 1 else None),
+    ):
+        if value:
+            out[key] = value
+    return out
+
+
+def _views(cfg: Any, **kwargs: Any) -> list[dict[str, Any]]:
+    return list(library.list_items(cfg, limit=MAX_QUEUE, **kwargs)["items"])
+
+
+def _match_collection(cfg: Any, name: str) -> str:
+    names = [c["name"] for c in library.counts(cfg).get("collections") or []]
+    if not names:
+        return ""
+    low = {n.lower(): n for n in names}
+    want = name.strip().lower()
+    if want in low:
+        return low[want]
+    for key, real in low.items():
+        if want and (want in key or key in want):
+            return real
+    close = difflib.get_close_matches(want, list(low), n=1, cutoff=0.6)
+    return low[close[0]] if close else ""
+
+
+def find_items(cfg: Any, query: str, *, limit: int = 8) -> list[dict[str, Any]]:
+    """Library items for a free query: keyword matches first, then the
+    knowledge index (by meaning) when it is reachable."""
+    found: dict[str, dict[str, Any]] = {}
+    for item in library.list_items(cfg, q=query, shelf="all", limit=limit)["items"]:
+        found[item["id"]] = item
+    words = " ".join(t for t in query.split() if ":" not in t)
+    if words and len(found) < limit:
+        try:
+            from pawn_core.knowledge_index import search_chunks  # noqa: PLC0415
+
+            hits = search_chunks(cfg, words, limit=limit * 3, kind="library", max_distance=0.6)
+        except Exception:  # noqa: BLE001 — embeddings down: keyword hits only
+            hits = []
+        paths = [h.get("source_ref") for h in hits if h.get("source_ref")]
+        if paths:
+            with _get_session(cfg.db_dsn) as db:
+                rows = db.query(LibraryItem).filter(LibraryItem.note_path.in_(paths)).all()
+                order = {p: i for i, p in enumerate(paths)}
+                for row in sorted(rows, key=lambda r: order.get(r.note_path, 99)):
+                    if row.status != "archived":
+                        found.setdefault(row.id, library.item_view(row))
+    return list(found.values())[:limit]
+
+
+def _last_played(cfg: Any, device_id: str) -> Optional[dict[str, Any]]:
+    state = device_media_state(cfg, device_id) if device_id else None
+    item_id = (state or {}).get("item_id")
+    if not item_id or (state or {}).get("state") == "finished":
+        return None
+    try:
+        return library.get_item(cfg.db_dsn, str(item_id))
+    except library.LibraryError:
+        return None
+
+
+def normalize_target(target: Any) -> dict[str, Any]:
+    """Accept ``{latest|collection|item_id|query|shelf|resume, kind?, shuffle?,
+    limit?}`` (or a bare string, read as a query)."""
+    if isinstance(target, str):
+        target = {"query": target} if target.strip() else {}
+    if not isinstance(target, dict):
+        raise MediaError("target must be an object")
+    allowed = {
+        "latest",
+        "collection",
+        "item_id",
+        "query",
+        "shelf",
+        "resume",
+        "kind",
+        "shuffle",
+        "limit",
+    }
+    unknown = sorted(set(target) - allowed)
+    if unknown:
+        raise MediaError(f"unknown target keys: {', '.join(unknown)}")
+    clean = {k: v for k, v in target.items() if v not in (None, "", False)}
+    kind = str(clean.get("kind") or "")
+    if kind and kind not in library.KINDS:
+        raise MediaError(f"kind must be one of {', '.join(library.KINDS)}")
+    shelf = str(clean.get("shelf") or "")
+    if shelf and shelf not in ("listen", "music", "unread", "all"):
+        raise MediaError("shelf must be listen, music, unread or all")
+    return clean
+
+
+def resolve(
+    cfg: Any,
+    target: Any,
+    *,
+    device_id: str = "",
+    lang: str = "en",
+    narrate: bool = True,
+) -> dict[str, Any]:
+    """What to play for ``target``.
+
+    Returns ``{say, queue, pending, items, what}``: ``queue`` is ready to
+    play, ``pending`` are articles being narrated for this device (they join
+    the queue when ready), ``items`` the matched views (for a follow-up
+    "which one?"). Nothing found → empty queue and a ``say`` saying so.
+    """
+    t = _t(lang)
+    tg = normalize_target(target)
+    limit = max(1, min(MAX_QUEUE, int(tg.get("limit") or MAX_QUEUE)))
+    kind = str(tg.get("kind") or "")
+    name = ""
+    resumed = False
+    views: list[dict[str, Any]]
+    if tg.get("item_id"):
+        try:
+            views = [library.get_item(cfg.db_dsn, str(tg["item_id"]))]
+        except library.LibraryError as exc:
+            raise MediaError(str(exc), status_code=404) from exc
+        what = views[0]["title"]
+    elif tg.get("collection"):
+        name = _match_collection(cfg, str(tg["collection"]))
+        what = str(tg["collection"])
+        views = _views(cfg, collection=name, sort="position") if name else []
+    elif tg.get("query"):
+        what = str(tg["query"])
+        views = find_items(cfg, what, limit=min(limit, 20))
+        name = t["results"]
+    elif tg.get("latest"):
+        what = "latest"
+        views = _views(cfg, shelf="all", sort="saved", desc=True)
+        if kind:
+            views = [v for v in views if v["kind"] == kind]
+        views = views[:1]
+    else:
+        shelf = str(tg.get("shelf") or "")
+        last = None if shelf else _last_played(cfg, device_id)
+        if last is not None and last.get("audio_path"):
+            views, resumed, what = [last], True, last["title"]
+        else:
+            shelf = shelf or ("music" if kind == "audio" else "listen")
+            what = shelf
+            if shelf == "unread":
+                views = _views(cfg, shelf="all", q="status:unread", sort="saved", desc=True)
+            else:
+                views = _views(cfg, shelf=shelf, sort="saved", desc=True)
+            name = {"listen": "Listen", "music": "Music"}.get(shelf, shelf)
+    if kind and not tg.get("latest"):
+        views = [v for v in views if v["kind"] == kind]
+    views = [v for v in views if v.get("status") != "archived" or tg.get("item_id")]
+    if tg.get("shuffle"):
+        random.shuffle(views)
+    views = views[:limit]
+
+    queue: list[dict[str, Any]] = []
+    pending: list[dict[str, Any]] = []
+    for v in views:
+        if v.get("audio_path"):
+            queue.append(track(cfg, v))
+        elif v["kind"] == "article":
+            pending.append({"item_id": v["id"], "title": v["title"]})
+    if pending and narrate:
+        for p in pending:
+            request_narration(cfg, p["item_id"], device_id=device_id, lang=lang)
+
+    say = ""
+    if queue:
+        first = queue[0]
+        if len(queue) == 1:
+            left = ""
+            if first.get("seconds"):
+                left = t["left"].format(m=_minutes(first["seconds"] - first.get("start_s", 0.0), t))
+            key = "resume" if resumed or first.get("start_s") else "one"
+            say = t[key].format(title=first["title"], left=left)
+        else:
+            total = sum(q.get("seconds") or 0.0 for q in queue)
+            things = t["tracks"] if all(q["kind"] == "audio" for q in queue) else t["items"]
+            say = t["many"].format(
+                name=name or what, n=len(queue), things=things, minutes=_minutes(total, t)
+            )
+        if pending:
+            say += " " + t["pending_some"].format(n=len(pending))
+    elif pending:
+        say = t["pending_one"].format(title=pending[0]["title"])
+        if len(pending) > 1:
+            say += " " + t["pending_some"].format(n=len(pending) - 1)
+    else:
+        say = t["nothing"].format(what=what)
+    return {
+        "say": say,
+        "queue": queue,
+        "pending": pending,
+        "what": what,
+        "items": [
+            {
+                "id": v["id"],
+                "title": v["title"],
+                "kind": v["kind"],
+                "collection": v.get("collection") or "",
+                "seconds": v.get("audio_seconds"),
+                "audio": bool(v.get("audio_path")),
+            }
+            for v in views[:10]
+        ],
+    }
+
+
+# ── device commands ──────────────────────────────────────────────────────────
+
+
+def _devices_cfg(cfg: Any) -> tuple[float, float]:
+    settings = getattr(cfg, "devices", None)
+    return (
+        float(getattr(settings, "command_timeout_s", 45.0) or 45.0),
+        float(getattr(settings, "presence_fresh_s", 600.0) or 600.0),
+    )
+
+
+def queue_play(
+    cfg: Any,
+    queue: list[dict[str, Any]],
+    *,
+    device: str = "auto",
+    mode: str = "replace",
+    say: str = "",
+) -> str:
+    """Queue ``media_play`` on ``device`` (id, name or ``auto``). Returns the
+    device name. Does not wait: the stream delivers it within a second."""
+    from pawn_server.core import device_commands as dc  # noqa: PLC0415
+
+    args: dict[str, Any] = {"mode": mode, "queue": queue}
+    if say:
+        args["say"] = say
+    _, fresh = _devices_cfg(cfg)
+    target, _, _ = dc.queue_command(
+        cfg.db_dsn, "media_play", args, device=device or "auto", ttl_s=300.0, fresh_s=fresh
+    )
+    return target.name
+
+
+def control(cfg: Any, op: str, *, seconds: str = "", device: str = "auto") -> str:
+    from pawn_server.core import device_commands as dc  # noqa: PLC0415
+
+    args: dict[str, Any] = {"op": op}
+    if seconds:
+        args["seconds"] = seconds
+    _, fresh = _devices_cfg(cfg)
+    target, _, _ = dc.queue_command(
+        cfg.db_dsn, "media_control", args, device=device or "auto", ttl_s=60.0, fresh_s=fresh
+    )
+    return target.name
+
+
+# ── progress and player state ────────────────────────────────────────────────
+
+
+def record_progress(
+    cfg: Any,
+    device_id: str,
+    *,
+    item_id: str,
+    position_s: float,
+    state: str,
+    seconds: Optional[float] = None,
+    title: str = "",
+) -> dict[str, Any]:
+    """A player report: keeps the item's resume position and the device's
+    "now playing" state (read by ``media_now`` and a bare "play")."""
+    if state not in PLAY_STATES:
+        raise MediaError(f"state must be one of {', '.join(PLAY_STATES)}")
+    try:
+        view = library.record_play(cfg, item_id, position_s=position_s, state=state)
+    except library.LibraryError as exc:
+        raise MediaError(str(exc), status_code=exc.status_code) from exc
+    media_state = {
+        "state": state,
+        "item_id": item_id,
+        "title": title or view["title"],
+        "position_s": round(float(position_s or 0.0), 1),
+        "seconds": seconds if seconds is not None else view.get("audio_seconds"),
+        "at": _now().isoformat() + "Z",
+    }
+    with _get_session(cfg.db_dsn) as db:
+        row = db.get(Device, device_id)
+        if row is None:
+            raise MediaError("unknown device", status_code=404)
+        row.media_state = media_state
+    return media_state
+
+
+def device_media_state(cfg: Any, device_id: str) -> Optional[dict[str, Any]]:
+    with _get_session(cfg.db_dsn) as db:
+        row = db.get(Device, device_id)
+        return dict(row.media_state) if row is not None and row.media_state else None
+
+
+def now_playing(cfg: Any, device: str = "auto") -> dict[str, Any]:
+    """``{device, state}`` for a device (id/name/auto among media players)."""
+    from pawn_server.core import device_commands as dc  # noqa: PLC0415
+
+    _, fresh = _devices_cfg(cfg)
+    target = dc.resolve_device(cfg.db_dsn, device or "auto", tool="media_play", fresh_s=fresh)
+    return {"device": target.name, "device_id": target.id, "state": target.media_state or None}
+
+
+def describe_state(info: dict[str, Any]) -> str:
+    state = info.get("state") or {}
+    if not state:
+        return f"Nothing has played on {info.get('device')} yet."
+    pos = float(state.get("position_s") or 0.0)
+    total = float(state.get("seconds") or 0.0)
+    where = f" at {int(pos // 60)}:{int(pos % 60):02d}"
+    if total:
+        where += f" of {int(total // 60)}:{int(total % 60):02d}"
+    return (
+        f"{info.get('device')}: {state.get('state')} — {state.get('title')}"
+        f" [{state.get('item_id')}]{where} (reported {state.get('at')})"
+    )
+
+
+# ── narrate, then play ───────────────────────────────────────────────────────
+
+
+def request_narration(cfg: Any, item_id: str, *, device_id: str = "", lang: str = "") -> None:
+    """Ask for a narration of ``item_id``; when ``device_id`` is set, it is
+    played there (appended to the queue) once ready. The server's media loop
+    runs it, so CliTool processes can ask too."""
+    view = library.get_item(cfg.db_dsn, item_id)
+    if device_id:
+        library.set_pending_play(
+            cfg, item_id, {"device_id": device_id, "mode": "append", "lang": lang or "en"}
+        )
+    status = str(view.get("narration_status") or "")
+    if status in _NARRATING or status.startswith("speaking"):
+        return
+    library.set_narration_status(cfg, item_id, "queued", log="[listen] queued for playback")
+
+
+def after_narration(cfg: Any, item_id: str, view: dict[str, Any]) -> None:
+    """Called when a narration ends: play it where it was asked for."""
+    pending = library.take_pending_play(cfg, item_id)
+    if not pending or not pending.get("device_id"):
+        return
+    device = str(pending["device_id"])
+    try:
+        if view.get("narration_status") == "done" and view.get("audio_path"):
+            queue_play(
+                cfg,
+                [track(cfg, view)],
+                device=device,
+                mode=str(pending.get("mode") or "append"),
+                say=_t(str(pending.get("lang") or "en"))["ready"].format(title=view["title"]),
+            )
+        else:
+            from pawn_server.core import device_commands as dc  # noqa: PLC0415
+
+            text = _t(str(pending.get("lang") or "en"))["failed"].format(title=view["title"])
+            dc.queue_command(
+                cfg.db_dsn,
+                "speak",
+                {"text": text[:500]},
+                device=device,
+                ttl_s=300.0,
+            )
+    except Exception as exc:  # noqa: BLE001 — the device went away; nothing to play on
+        logger.info("media: could not deliver narration of %s to %s: %s", item_id, device, exc)
+
+
+def _queued_for_play(cfg: Any) -> list[str]:
+    with _get_session(cfg.db_dsn) as db:
+        rows = db.query(LibraryItem).filter(LibraryItem.narration_status == "queued").all()
+        return [r.id for r in rows if (r.media_meta or {}).get("pending_play")]
+
+
+def narrate_queued(cfg: Any, *, narrate: Optional[Callable[[Any, str], Any]] = None) -> int:
+    """Narrate every item queued for playback (one at a time). Returns the count."""
+    if narrate is None:
+        from pawn_server.core.narration import narrate_item  # noqa: PLC0415
+
+        def narrate(c: Any, i: str) -> Any:
+            return narrate_item(c, i)
+
+    done = 0
+    for item_id in _queued_for_play(cfg):
+        narrate(cfg, item_id)  # narrate_item calls after_narration itself
+        done += 1
+    return done
+
+
+async def run_media_loop(cfg: Any, *, interval_s: float = 5.0) -> None:
+    """Work narrations queued for playback (``pawn-server serve``)."""
+    if not getattr(getattr(cfg, "library", None), "enabled", True):
+        return
+    await asyncio.sleep(3)
+    while True:
+        try:
+            await asyncio.to_thread(narrate_queued, cfg)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — db hiccup: next pass
+            logger.warning("media loop: %s", exc)
+        await asyncio.sleep(interval_s)

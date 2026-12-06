@@ -14,6 +14,7 @@ import {
 } from "@/api";
 import { loadJson, loadString, saveJson, saveString } from "@/lib/storage";
 import { notifyError } from "@/lib/errors";
+import { useStylesStore } from "@/stores/styles";
 
 export type ChatView = "folders" | "tags" | "all";
 
@@ -293,7 +294,7 @@ export const useChatsStore = defineStore("chats", () => {
     try {
       await api().renameTag(from, to);
       revision.value += 1;
-      await Promise.all([refreshTags(), refreshChats(), refreshClips()]);
+      await Promise.all([refreshTags(), refreshChats(), refreshClips(), useStylesStore().refresh()]);
     } catch (e) {
       notifyError(e, "Could not rename tag");
     }

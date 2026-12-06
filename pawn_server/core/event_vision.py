@@ -183,9 +183,7 @@ def _parse_fields(raw: str) -> dict[str, Any]:
     attendees = data.get("attendees") or []
     if isinstance(attendees, str):
         attendees = [attendees]
-    out["attendees"] = [
-        str(a).strip() for a in attendees if str(a).strip()
-    ][:40]
+    out["attendees"] = [str(a).strip() for a in attendees if str(a).strip()][:40]
     topics = data.get("topics") or []
     if isinstance(topics, str):
         topics = [topics]

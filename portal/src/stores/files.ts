@@ -3,6 +3,7 @@ import { computed, ref } from "vue";
 import { api, type FileListing } from "@/api";
 import { loadJson, saveJson } from "@/lib/storage";
 import { isAbort, notifyError } from "@/lib/errors";
+import { useStylesStore } from "@/stores/styles";
 
 export interface RecentEntry {
   path: string;
@@ -226,6 +227,7 @@ export const useFilesStore = defineStore("files", () => {
     try {
       const stat = await api().moveFile(src, dst, overwrite);
       recordEvent([src, stat.key], "portal", false);
+      useStylesStore().moveEntry("file", src, stat.key);
       markSeen(src);
       await refreshFor([src, stat.key]);
       return stat.key;
@@ -239,6 +241,7 @@ export const useFilesStore = defineStore("files", () => {
     try {
       await api().deleteFile(key);
       markSeen(key);
+      useStylesStore().dropEntry("file", key);
       recordEvent([key], "portal", false);
       recent.value = recent.value.map((r) => (r.path === key ? { ...r, deleted: true } : r));
       await refreshFor([key]);

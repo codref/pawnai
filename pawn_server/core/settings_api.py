@@ -77,6 +77,44 @@ def _next_fires(expr: str, tz: str, n: int = 3) -> list[str]:
     return [it.get_next(datetime).isoformat() for _ in range(n)]
 
 
+def _check_voice(value: Any) -> str:
+    """``engine:voice`` (or a plain Kokoro voice); ``""`` clears it."""
+    from pawn_core.tts_engines import ENGINES, format_voice, parse_voice  # noqa: PLC0415
+
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    engine, name = parse_voice(text)
+    if engine not in ENGINES:
+        raise ValueError(f"Unknown engine in {text!r}")
+    return format_voice(engine, name) if (name or engine != "kokoro") else text
+
+
+def _check_map(f: reg.SettingField, value: Any) -> dict[str, str]:
+    """A ``{key: value}`` map; also accepts ``key: value`` lines. Empty values drop."""
+    if isinstance(value, str):
+        pairs: dict[str, Any] = {}
+        for line in value.splitlines():
+            if line.strip():
+                key, sep, val = line.partition(":")
+                if not sep:
+                    raise ValueError(f"Expected key: value, got {line.strip()!r}")
+                pairs[key.strip()] = val.strip()
+        value = pairs
+    if not isinstance(value, dict):
+        raise ValueError("Expected a map")
+    keys = f.extra.get("keys")
+    out: dict[str, str] = {}
+    for key, val in value.items():
+        key = str(key).strip().lower()
+        if keys and key not in keys:
+            raise ValueError(f"Unknown key {key!r}")
+        val = _check_voice(val) if f.extra.get("values") == "voice" else str(val or "").strip()
+        if val:
+            out[key] = val
+    return out
+
+
 def _check(cfg: Any, f: reg.SettingField, value: Any) -> Any:
     """Validate and coerce one value through its section's pydantic model."""
     from croniter import croniter  # noqa: PLC0415
@@ -100,6 +138,10 @@ def _check(cfg: Any, f: reg.SettingField, value: Any) -> Any:
             raise ValueError(f"Unknown timezone {value!r}") from exc
     if f.type == "enum" and f.choices and value not in f.choices:
         raise ValueError(f"Choose one of: {', '.join(f.choices)}")
+    if f.type == "voice":
+        value = _check_voice(value)
+    if f.type == "map":
+        value = _check_map(f, value)
     if f.type == "list":
         if isinstance(value, str):
             value = [p.strip() for p in value.split(",")]
@@ -139,8 +181,14 @@ def _field_row(
     explicit: bool,
 ) -> dict[str, Any]:
     row = asdict(f)
-    row.pop("extra", None)
+    extra = row.pop("extra", None) or {}
     row.pop("min", None)
+    if extra.get("keys"):
+        row["keys"] = list(extra["keys"])
+    if extra.get("licence"):
+        from pawn_server.core.licences import licence  # noqa: PLC0415
+
+        row["licence"] = licence(str(extra["licence"]))
     if f.path == reg.BACKGROUND_MODEL:
         from pawn_agent.utils.model_catalog import (  # noqa: PLC0415
             background_model_path,
@@ -152,9 +200,13 @@ def _field_row(
         source = (
             "override"
             if background_model_path(running).is_file()
-            else ("yaml" if has_yaml else ("env" if reg.env_name(f.path) in os.environ else "default"))
+            else (
+                "yaml" if has_yaml else ("env" if reg.env_name(f.path) in os.environ else "default")
+            )
         )
-        row.update(value=value, running=value, source=source, yaml_value=yaml_value if has_yaml else None)
+        row.update(
+            value=value, running=value, source=source, yaml_value=yaml_value if has_yaml else None
+        )
         row["pending_restart"] = False
         return row
     value = reg.get_path(configured, f.path)
@@ -277,7 +329,9 @@ def _db_status(cfg: Any) -> dict[str, Any]:
         with get_engine(cfg.db_dsn).connect() as conn:
             out["reachable"] = True
             try:
-                out["revision"] = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
+                out["revision"] = conn.execute(
+                    text("SELECT version_num FROM alembic_version")
+                ).scalar()
             except Exception:  # noqa: BLE001 - no alembic table (tests, fresh DB)
                 out["revision"] = None
     except Exception as exc:  # noqa: BLE001
@@ -357,4 +411,3 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
             raise _http(exc) from exc
 
     return router
-

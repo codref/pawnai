@@ -237,6 +237,23 @@ class VaultStore:
             raise VaultError(f"read failed for {key!r}: {exc}") from exc
         return bytes(resp["Body"].read())
 
+    def open_range(self, key: str, start: int, end: int) -> Any:
+        """A streaming body for bytes ``start..end`` (inclusive) of ``key``.
+
+        Returns the botocore body (``read`` / ``iter_chunks``) so large
+        media is never held in memory."""
+        full = self._full_key(key)
+        try:
+            resp = self._client.get_object(
+                Bucket=self.bucket, Key=full, Range=f"bytes={int(start)}-{int(end)}"
+            )
+        except ClientError as exc:
+            code = exc.response.get("Error", {}).get("Code", "")
+            if code in {"404", "NoSuchKey", "NotFound"}:
+                raise VaultNotFound(normalize_vault_key(key)) from exc
+            raise VaultError(f"read failed for {key!r}: {exc}") from exc
+        return resp["Body"]
+
     def exists(self, key: str) -> bool:
         return self.stat(key) is not None
 

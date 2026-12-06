@@ -223,9 +223,7 @@ def _session_kind(cfg: Any, session_id: str, params: Dict[str, Any]) -> str:
         return "manual"
 
 
-def _already_session_completed(
-    cfg: Any, session_id: str, segment_count: int
-) -> bool:
+def _already_session_completed(cfg: Any, session_id: str, segment_count: int) -> bool:
     """True when a completed/running extract already covers this segment count.
 
     Guards duplicate finalize redelivery and overlapping queue workers. A later
@@ -280,7 +278,9 @@ async def _session_completed(params: Dict[str, Any], cfg: Any) -> None:
         try:
             await _speakers_refresh({"session_id": session_id}, cfg)
         except Exception as exc:
-            logger.error("speakers_refresh for ambient %s failed: %s", session_id, exc, exc_info=True)
+            logger.error(
+                "speakers_refresh for ambient %s failed: %s", session_id, exc, exc_info=True
+            )
         return
 
     force = bool(params.get("force"))

@@ -22,6 +22,7 @@ export type TabKind =
   | "assistants"
   | "drops"
   | "brainmap"
+  | "library"
   | "web";
 const KINDS: readonly TabKind[] = [
   "chat",
@@ -37,6 +38,7 @@ const KINDS: readonly TabKind[] = [
   "assistants",
   "drops",
   "brainmap",
+  "library",
   "web",
 ];
 /** Singleton tool tabs (one per workspace, ref is always "main"). */

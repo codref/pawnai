@@ -73,17 +73,26 @@ the `reason` when not, and the page's title, description, image and icon.
   image and the reason, and **Open in browser**.
 - The fetch refuses private, loopback and link-local addresses, also after
   redirects, unless `portal.link_preview.allow_private` is true.
-- **Read with Pawn** (on the card, or "Page looks blank?" under a frame):
-  `POST /v1/portal/link-preview/read {url}` has Pawn's server browser
-  (`browse.server.enabled`) open the page read-only, take its text and links,
-  and close the tab; no model tokens, cached 10 minutes. The popup shows a
-  reader view whose links open in the same popup. It works for sites that
-  refuse frames but not bots; the server browser has no logins.
+- **Reader first** (docs/LIBRARY.md#reader): every page, framable or not, is
+  read by Pawn's server browser (`POST /v1/portal/link-preview/read {url}`,
+  rendered HTML → trafilatura article in `pawn_server/core/reader.py`, plain
+  fetch when the browser is off or away, cached 10 minutes, no model tokens)
+  and shown in the reader slate (`components/ReaderView.vue`). The **Reader |
+  Page** toggle shows the original (iframe or card). The toolbar has text
+  size / serif, **Listen**, **Ask** (the page's docked side chat) and **Save**
+  (to the library; then a stamped `ARCHIVED // LIBRARY` badge with its tags).
+  Selecting text in the reader offers *Ask about this* / *Save with highlight*.
 - **Pin** (header button) moves the page into a web tab (kind `web`, ref =
   URL, route `#/web?url=…`, `panels/WebPanel.vue`) with the same preview,
   reload and Open in browser; reader links there open new web tabs.
 
 Plan: `docs/plans/LINK_PREVIEW.md`.
+
+## Library
+
+Saved articles, their tags, collections and narrations: the **Library** tool
+tab (`g l`, top bar badge = Intake count) is the operator's console for
+cleaning and ordering them. Full doc: `docs/LIBRARY.md`.
 
 ## Right-click layer
 
@@ -98,6 +107,30 @@ A highlight plus a note on any message, file, clip or item (`portal_annotations`
 `pawn_server/core/file_index.py` extracts searchable text into `portal_file_index`: Markdown and plain text, PDF (`pypdf`), DOCX (`python-docx`), and a one-line caption for images when the background model is vision-enabled (`portal.index_images`). Files over `portal.index_max_bytes` are skipped. Portal writes index the file immediately. `pawn-server serve` also reconciles the whole bucket every `portal.index_interval_seconds` (0 disables the loop), to catch Obsidian Sync and agent writes. `POST /v1/portal/files/reindex` forces a full pass.
 
 File tags are written to the note's frontmatter `tags:` when the note is writable Markdown, and to `portal_file_tags` otherwise. Renaming a tag (`POST /v1/portal/tags/rename`) rewrites chats, clips, annotations, file-tag rows and writable frontmatter.
+
+## Appearance
+
+Right-click a chat, board, folder or file and choose **Appearance…** to set three things, each saved as soon as you pick it:
+
+- **Icon**: any Material icon name. The dialog lists a curated catalog in `lib/iconCatalog.ts`, and you can type any other valid name.
+- **Icon tint**: a swatch.
+- **Header**: none, a solid swatch, or a gradient preset.
+
+On the sidebar row a header is a 2px stripe beside the icon, and a folder's icon takes the header's lead colour. On an open chat, file or user board tab the header is a banner above the panel, and the tab gets a 2px line in the same colour. Folders never open as tabs, so a folder header shows only in the sidebar.
+
+To colour a tag, right-click it in the Tags view and choose **Colour…**. Sub-tags inherit a parent's colour (`work` → `work/acme`) unless they set their own; the Tags view marks an inherited colour with a ring. Rows show up to three distinct tag colours as small overlapping dots, then `+n`, and the tooltip lists every tag. When the sidebar is narrower than 300px the tag chip is hidden and the dots stand in for it. A coloured chip gets a leading dot.
+
+Colours are palette keys, never raw CSS. The palette is the brainmap neon swatches (`neon ice toxic volt ember red hot violet steel`) plus six gradient presets (`synthwave glacier acid sunset nightcity blackwall`). The CSS for each key lives in `styles.css` as `--pawn-sw-*`, with deeper inks for the light theme. Under the cyberpunk skin, dots and stripes get a faint glow and banners get scanlines.
+
+Settings → Appearance (this browser only, saved in local storage, never on the server) holds the skin, the light/dark mode and the interface **font**. Default keeps Quasar's Roboto stack. The other choices are System mono (nothing to download) and seven bundled OFL fonts: Space Grotesk, Chakra Petch, Rajdhani, Oxanium, JetBrains Mono, Share Tech Mono and VT323. They come from `@fontsource` (Latin subset, weights 400 and 600) and load only when picked or previewed, so the portal never calls a font CDN. Each tile previews its own font. The pick sets `--pawn-font` (and `--pawn-font-adjust` for faces with a small x-height) on `body`. Code, timestamps and labels keep `--pawn-mono`. Code: `lib/fonts.ts`.
+
+Storage and API:
+
+- Tables `portal_entry_styles` (`target_kind` + `target_ref`) and `portal_tag_styles`, created by migration 0042.
+- `GET /v1/portal/styles`, `PUT /v1/portal/styles/entry`, `PUT /v1/portal/styles/tag`, in `pawn_server/core/portal_styles.py`. The server rejects keys that are not in the palette (422). An empty style deletes the row.
+- Tag renames carry their colours (an existing colour on the target tag wins). File moves carry their style. Deleting a chat, folder, board or file drops its style.
+- Frontend: `lib/palette.ts`, `stores/styles.ts`, and `components/style/` (`AppearanceDialog`, `TagDots`, `HeaderBanner`, `EntryBanner`, `useEntryDecor`).
+- Row peek: hovering a chat, board or file row in a sidebar for about half a second opens a card docked beside the sidebar (never over the list, so it can still be scrolled). The card shows every tag in its colour plus facts: folder, origin, message and side-chat counts, last activity and when it was created for chats; kind, pinned cards, notes and hidden cards for boards; path, size and when it was modified for files. Once a card is open, moving to another row or scrolling under the pointer swaps it at once. A click, drag, right-click or Esc closes it. Code: `lib/peek.ts` (`v-peek` directive), `lib/peekData.ts`, `components/RowPeek.vue`; in the cyberpunk skin it has a notched corner, a neon lead line and scanlines.
 
 ## Inbox
 

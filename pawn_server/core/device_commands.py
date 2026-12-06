@@ -98,12 +98,26 @@ TOOLS: dict[str, ToolSpec] = {
         max_len=120,
         summary="approve full voice access for another assistant (confirmed on the phone)",
     ),
+    # Media (docs/LIBRARY.md#voice-playback): play library audio on an assistant.
+    "media_play": ToolSpec(
+        "media_play",
+        action=False,
+        json_args=True,
+        summary="play library audio (a queue of signed URLs) on the assistant",
+    ),
+    "media_control": ToolSpec(
+        "media_control",
+        action=False,
+        json_args=True,
+        summary="pause, resume, stop, skip or seek the assistant's media player",
+    ),
     # Browsers (docs/BROWSE.md): Pawn's server browser or a desktop running Browse.
     "browse_read": ToolSpec(
         "browse_read",
         action=False,
         json_args=True,
-        result_max=200_000,
+        # Room for the rendered HTML the portal reader asks for (``html``).
+        result_max=1_600_000,
         summary="open a web page read-only and return its text or outline",
     ),
     "browse_act": ToolSpec(
@@ -218,16 +232,20 @@ def _validate_browse_read(raw: dict[str, Any]) -> dict[str, Any]:
 
     ``open`` takes ``url`` (http/https), optional ``allowed_origins`` (extra
     hosts the tab may load; the URL's own host is always allowed), ``text``
-    (also return the page text, default true) and ``max_chars``. ``text`` /
+    (also return the page text, default true), ``html`` (also return the
+    rendered HTML for the server-side reader; optional, a device may ignore
+    it) and ``max_chars``. ``text`` /
     ``snapshot`` / ``close`` take the ``tab`` an earlier ``open`` returned.
     """
     op, clean = _browse_common(
-        raw, "browse_read", BROWSE_READ_OPS, {"url", "allowed_origins", "text"}
+        raw, "browse_read", BROWSE_READ_OPS, {"url", "allowed_origins", "text", "html"}
     )
     if op == "open":
         clean["url"], host = _browse_url(raw.get("url"))
         clean["allowed_origins"] = _browse_origins(raw.get("allowed_origins"), host)
         clean["text"] = raw.get("text") not in (False, "false", "0", 0)
+    if op in ("open", "text") and raw.get("html") in (True, "true", "1", 1):
+        clean["html"] = True
     return clean
 
 
@@ -347,7 +365,80 @@ def _validate_browse_run(raw: dict[str, Any]) -> dict[str, Any]:
     return clean
 
 
+MEDIA_OPS = ("pause", "resume", "stop", "next", "prev", "seek")
+_MEDIA_MAX_QUEUE = 200
+_TRACK_KEYS = ("item_id", "title", "kind", "collection", "artist", "seconds", "start_s", "url")
+
+
+def _validate_media_play(raw: dict[str, Any]) -> dict[str, Any]:
+    """``media_play`` args: ``{mode: replace|append, queue: [track…], say?}``.
+
+    Each track is ``{item_id, title, url, kind?, collection?, artist?,
+    seconds?, start_s?}``. ``url`` is a signed ``/v1/media/{id}?exp=&sig=``
+    path (the assistant joins it to its server URL) or an absolute http(s)
+    URL; the player fetches it without a token."""
+    unknown = sorted(set(raw) - {"mode", "queue", "say"})
+    if unknown:
+        raise CommandError(f"Unexpected args for media_play: {', '.join(unknown)}")
+    mode = str(raw.get("mode") or "replace")
+    if mode not in ("replace", "append"):
+        raise CommandError("mode must be replace or append")
+    queue = raw.get("queue")
+    if not isinstance(queue, list) or not queue:
+        raise CommandError("queue must be a non-empty list of tracks")
+    if len(queue) > _MEDIA_MAX_QUEUE:
+        raise CommandError(f"queue is longer than {_MEDIA_MAX_QUEUE} tracks")
+    tracks: list[dict[str, Any]] = []
+    for n, track in enumerate(queue):
+        if not isinstance(track, dict):
+            raise CommandError(f"queue[{n}] must be an object")
+        url = str(track.get("url") or "").strip()
+        if not re.match(r"^(https?://|/v1/)", url) or len(url) > 2000:
+            raise CommandError(f"queue[{n}].url must be an http(s) URL or a /v1/ path")
+        item_id = str(track.get("item_id") or "").strip()
+        if not item_id or len(item_id) > 64:
+            raise CommandError(f"queue[{n}].item_id is required")
+        clean = {k: track[k] for k in _TRACK_KEYS if track.get(k) not in (None, "")}
+        clean["url"], clean["item_id"] = url, item_id
+        clean["title"] = str(track.get("title") or item_id)[:300]
+        for key in ("seconds", "start_s"):
+            if key in clean:
+                try:
+                    clean[key] = max(0.0, float(clean[key]))
+                except (TypeError, ValueError) as exc:
+                    raise CommandError(f"queue[{n}].{key} must be a number") from exc
+        for key in ("kind", "collection", "artist"):
+            if key in clean:
+                clean[key] = str(clean[key])[:200]
+        tracks.append(clean)
+    out: dict[str, Any] = {"mode": mode, "queue": tracks}
+    say = str(raw.get("say") or "").strip()
+    if say:
+        out["say"] = say[:500]
+    return out
+
+
+def _validate_media_control(raw: dict[str, Any]) -> dict[str, Any]:
+    """``media_control`` args: ``{op, seconds?}`` (``seconds`` for ``seek``,
+    relative when it has a sign: ``"+30"``, ``"-15"``)."""
+    unknown = sorted(set(raw) - {"op", "seconds"})
+    if unknown:
+        raise CommandError(f"Unexpected args for media_control: {', '.join(unknown)}")
+    op = str(raw.get("op") or "").strip()
+    if op not in MEDIA_OPS:
+        raise CommandError(f"op must be one of {', '.join(MEDIA_OPS)}")
+    out: dict[str, Any] = {"op": op}
+    if op == "seek":
+        text = str(raw.get("seconds") or "").strip()
+        if not re.match(r"^[+-]?\d+(\.\d+)?$", text):
+            raise CommandError("seek needs seconds (absolute, or +N / -N)")
+        out["seconds"] = text
+    return out
+
+
 _JSON_VALIDATORS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    "media_play": _validate_media_play,
+    "media_control": _validate_media_control,
     "browse_read": _validate_browse_read,
     "browse_act": _validate_browse_act,
     "browse_run": _validate_browse_run,
@@ -431,6 +522,7 @@ def pick_auto(rows: list[Device], *, tool: str = "", fresh_s: float = 600.0) -> 
     now = _now()
     fresh = [row for row in able if _is_fresh(row, fresh_s, now)]
     if fresh:
+
         def rank(row: Device) -> tuple[int, datetime]:
             state = str((row.presence or {}).get("state") or "active")
             return (1 if state == "active" else 0, row.presence_at or datetime.min)
@@ -460,7 +552,9 @@ def resolve_device(
     if kind and device in ("", "auto"):
         rows = [row for row in rows if (row.kind or "phone") == kind]
     if not rows:
-        raise CommandError("No assistant is registered with pawn-server (phone bridge is off).", status_code=404)
+        raise CommandError(
+            "No assistant is registered with pawn-server (phone bridge is off).", status_code=404
+        )
     if device == "auto":
         picked = pick_auto(rows, tool=tool, fresh_s=fresh_s)
         if picked is None:
@@ -715,8 +809,9 @@ def describe(view: dict[str, Any]) -> str:
             return f"Said aloud on {view.get('device') or 'the assistant'}."
         if tool == "timer_set":
             label = view["args"].get("label")
-            return f"Timer of {view['args'].get('seconds')} s started on {view.get('device') or 'the assistant'}" + (
-                f" ({label})." if label else "."
+            return (
+                f"Timer of {view['args'].get('seconds')} s started on {view.get('device') or 'the assistant'}"
+                + (f" ({label})." if label else ".")
             )
         if tool == "access_approve":
             return "Access approved on the phone."

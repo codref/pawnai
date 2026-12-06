@@ -40,6 +40,33 @@ def _is_oom(exc: Exception) -> bool:
     return isinstance(exc, RuntimeError) and "out of memory" in str(exc).lower()
 
 
+def _is_retryable_device_error(exc: Exception) -> bool:
+    """True when falling through to the next CUDA device / CPU may help."""
+    if _is_oom(exc):
+        return True
+    msg = str(exc).lower()
+    return "unsupported device" in msg or "invalid device" in msg
+
+
+def _whisper_device_kwargs(device: str) -> Dict[str, Any]:
+    """Map ``cuda`` / ``cuda:N`` / ``cpu`` to faster-whisper constructor kwargs.
+
+    CTranslate2 only accepts ``device`` in {``cuda``, ``cpu``}; multi-GPU uses
+    ``device_index``. Passing ``cuda:1`` raises ``unsupported device cuda:1``.
+    """
+    if device == "cpu":
+        return {"device": "cpu", "device_index": 0}
+    if device == "cuda":
+        return {"device": "cuda", "device_index": 0}
+    if device.startswith("cuda:"):
+        try:
+            idx = int(device.split(":", 1)[1])
+        except ValueError as exc:
+            raise ValueError(f"Invalid CUDA device id: {device!r}") from exc
+        return {"device": "cuda", "device_index": idx}
+    return {"device": device}
+
+
 @contextlib.contextmanager  # type: ignore[misc]
 def _quiet_nemo():  # type: ignore[return]
     """Suppress NeMo noise: redirect stdout/stderr to devnull and raise log levels.
@@ -297,31 +324,36 @@ class TranscriptionEngine:
 
         from faster_whisper import WhisperModel  # noqa: F401  # lazy import
 
+        candidates = list(self._cuda_fallback_devices())
+        if candidates[-1] != "cpu":
+            candidates.append("cpu")
+
         last_error: Optional[Exception] = None
-        for device in self._cuda_fallback_devices():
+        for device in candidates:
             print(f"Loading Whisper model: {self.whisper_model_name}")
             print(f"Using device: {device}")
-            # faster-whisper accepts "cuda", "cuda:N", or "cpu"
-            fw_device = "cuda" if device == "cuda:0" else device
-            compute_type = "float16" if fw_device != "cpu" else "int8"
+            fw_kwargs = _whisper_device_kwargs(device)
+            compute_type = "float16" if fw_kwargs.get("device") != "cpu" else "int8"
             try:
                 self.whisper_model = WhisperModel(
                     self.whisper_model_name,
-                    device=fw_device,
                     compute_type=compute_type,
+                    **fw_kwargs,
                 )
                 self.device = device
                 print("Whisper model loaded successfully")
                 return
             except Exception as exc:
-                if not _is_oom(exc):
+                if not _is_retryable_device_error(exc):
                     raise
-                print(f"CUDA OOM on {device}, trying next available GPU…")
+                print(
+                    f"Whisper init failed on {device} ({exc}); trying next device…"
+                )
                 self.whisper_model = None
                 last_error = exc
 
         raise RuntimeError(
-            "All CUDA devices exhausted (OOM on each). Last error: " + str(last_error)
+            "All devices exhausted for Whisper. Last error: " + str(last_error)
         ) from last_error
 
     def _transcribe_whisper_single(

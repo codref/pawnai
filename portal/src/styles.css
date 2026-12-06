@@ -71,6 +71,12 @@ body,
   border-radius: 4px;
 }
 /* Sidebar resize: no transitions or text selection while dragging. */
+/* Interface font (lib/fonts.ts, Settings → Appearance). Unset keeps Quasar's
+   Roboto stack; --pawn-mono labels and code keep their own face. */
+body {
+  font-family: var(--pawn-font, "Roboto", "-apple-system", "Helvetica Neue", Helvetica, Arial, sans-serif);
+  font-size-adjust: var(--pawn-font-adjust, none);
+}
 body.pawn-resizing {
   cursor: col-resize;
   user-select: none;
@@ -161,6 +167,24 @@ body.pawn-resizing .q-header {
   .row-tag {
     display: none !important;
   }
+  .row-tag-narrow {
+    display: inline-flex !important;
+  }
+}
+/* Dots that only stand in for the hidden tag chip in a narrow sidebar. */
+.row-tag-narrow {
+  display: none !important;
+}
+/* A coloured tag keeps its chip, led by a dot in its colour. */
+.tag-chip.tag-chip-colored::before {
+  content: "";
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--tag-color);
+  margin-right: 4px;
+  vertical-align: 1px;
 }
 /* Narrow sidebar: only the active segment keeps its label. */
 @container sidebar (max-width: 340px) {
@@ -307,6 +331,99 @@ body.pawn-resizing-column iframe {
   height: 16px;
   border-radius: 50%;
   flex: none;
+}
+
+/* Appearance palette (lib/palette.ts): entry icons, header banners, tag
+   dots. Light theme gets deeper inks so white text and thin dots still read;
+   dark theme gets the brainmap neon pins. */
+:root {
+  --pawn-sw-neon: #0b8fae;
+  --pawn-sw-ice: #00a39a;
+  --pawn-sw-toxic: #0f9e74;
+  --pawn-sw-volt: #c99700;
+  --pawn-sw-ember: #e07000;
+  --pawn-sw-red: #d81b45;
+  --pawn-sw-hot: #c2185b;
+  --pawn-sw-violet: #7c4dff;
+  --pawn-sw-steel: #5b7282;
+  --pawn-sw-neon-ink: #ffffff;
+  --pawn-sw-ice-ink: #ffffff;
+  --pawn-sw-toxic-ink: #ffffff;
+  --pawn-sw-volt-ink: #1a1400;
+  --pawn-sw-ember-ink: #ffffff;
+  --pawn-sw-red-ink: #ffffff;
+  --pawn-sw-hot-ink: #ffffff;
+  --pawn-sw-violet-ink: #ffffff;
+  --pawn-sw-steel-ink: #ffffff;
+  --pawn-sw-glow: 0 0 0 transparent;
+}
+body.body--dark {
+  --pawn-sw-neon: #5ce1ff;
+  --pawn-sw-ice: #3dfff0;
+  --pawn-sw-toxic: #3dffb0;
+  --pawn-sw-volt: #ffd23f;
+  --pawn-sw-ember: #ff9e3d;
+  --pawn-sw-red: #ff3b5c;
+  --pawn-sw-hot: #ff4d9a;
+  --pawn-sw-violet: #b98cff;
+  --pawn-sw-steel: #8aa4b4;
+  --pawn-sw-neon-ink: #04131a;
+  --pawn-sw-ice-ink: #031614;
+  --pawn-sw-toxic-ink: #03160f;
+  --pawn-sw-volt-ink: #1a1400;
+  --pawn-sw-ember-ink: #1a0d00;
+  --pawn-sw-red-ink: #1a0308;
+  --pawn-sw-hot-ink: #1a0510;
+  --pawn-sw-violet-ink: #0f0820;
+  --pawn-sw-steel-ink: #0a1014;
+}
+body.pawn-skin-cyberpunk.body--dark {
+  --pawn-sw-glow: 0 0 6px currentColor;
+}
+/* Header stripe on a sidebar row: a 2px bar just left of the row icon,
+   painted by ::before so nothing shifts. --pawn-stripe is set inline per row. */
+.pawn-stripe {
+  position: relative;
+}
+.pawn-stripe::before {
+  content: "";
+  position: absolute;
+  left: var(--pawn-stripe-x, -3px);
+  top: 3px;
+  bottom: 3px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--pawn-stripe);
+  opacity: 0.85;
+  pointer-events: none;
+}
+body.pawn-skin-cyberpunk.body--dark .pawn-stripe::before {
+  box-shadow: 0 0 5px var(--pawn-stripe-accent, transparent);
+}
+body.pawn-skin-cyberpunk.body--dark .tag-dots > .tag-dot {
+  box-shadow: 0 0 0 1px var(--pawn-bg), 0 0 4px currentColor;
+}
+/* Swatch buttons in the appearance pickers. */
+.sw-dot {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  flex: none;
+  cursor: pointer;
+  border: 1px solid var(--pawn-border);
+  transition: transform 0.12s ease;
+}
+.sw-dot:hover {
+  transform: scale(1.15);
+}
+.sw-dot.selected {
+  outline: 2px solid var(--q-primary);
+  outline-offset: 2px;
+}
+.sw-dot.empty {
+  background:
+    linear-gradient(135deg, transparent 45%, var(--pawn-muted) 45% 55%, transparent 55%);
 }
 
 /* Cyberpunk skin. Layout and type scale stay put; tokens, rules, and the

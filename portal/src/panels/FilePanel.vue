@@ -8,6 +8,8 @@ import { isSideChat, useChatsStore } from "@/stores/chats";
 import { useAnnotationsStore } from "@/stores/annotations";
 import { openChat, openDay, openSession } from "@/router";
 import { vTarget, type Target } from "@/lib/targets";
+import { fileIcon } from "@/lib/icons";
+import EntryBanner from "@/components/style/EntryBanner.vue";
 import { toWorkspace } from "@/lib/workspace";
 import { errorText, notifyError } from "@/lib/errors";
 import { promptTags } from "@/lib/dialogs";
@@ -247,6 +249,12 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="column no-wrap full-height">
+    <EntryBanner
+      kind="file"
+      :ref-id="fileKey"
+      :title="fileKey.split('/').pop()"
+      :default-icon="fileIcon(fileKey)"
+    />
     <div class="row items-center no-wrap q-px-md q-py-sm border-b">
       <q-icon :name="isImage ? 'image' : 'description'" size="20px" class="q-mr-sm text-muted" />
       <div class="col ellipsis-1">

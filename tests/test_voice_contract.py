@@ -128,9 +128,35 @@ def test_error_matches_golden(cfg: SimpleNamespace, monkeypatch: Any) -> None:
 
 def test_cases_file_names_every_golden() -> None:
     cases = json.loads((CONTRACTS / "voice" / "cases.json").read_text(encoding="utf-8"))
-    named = {c["file"] for c in cases["cases"]} | {cases["device_stream"]["file"]}
+    named = (
+        {c["file"] for c in cases["cases"]}
+        | {cases["device_stream"]["file"]}
+        | {cases["media_stream"]["file"]}
+    )
     on_disk = {p.name for p in (CONTRACTS / "voice").glob("*.sse")}
     assert named == on_disk
+
+
+def test_media_stream_golden_validates() -> None:
+    from pawn_server.core.device_commands import validate_args
+
+    cases = json.loads((CONTRACTS / "voice" / "cases.json").read_text(encoding="utf-8"))
+    events = golden(cases["media_stream"]["file"])
+    assert events[0][0] == "ready"
+    cmds = [c for ev, data in events if ev == "cmd" for c in data["commands"]]
+    assert [{k: c[k] for k in ("id", "tool", "args")} for c in cmds] == cases["media_stream"]["commands"]
+    for cmd in cmds:
+        assert validate_args(cmd["tool"], cmd["args"]) == cmd["args"]
+
+
+def test_media_resolve_golden_matches_resolver_shape(tmp_path: Path) -> None:
+    from pawn_server.core import device_commands
+
+    body = json.loads((CONTRACTS / "voice" / "media_resolve.json").read_text(encoding="utf-8"))
+    assert {"say", "queue", "pending", "items", "what"} == set(body)
+    device_commands.validate_args("media_play", {"queue": body["queue"]})
+    for item in body["items"]:
+        assert {"id", "title", "kind", "collection", "seconds", "audio"} == set(item)
 
 
 def test_device_stream_golden_uses_known_tools() -> None:

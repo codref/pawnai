@@ -187,7 +187,11 @@ def delete_clip(cfg: Any, clip_id: str) -> None:
 
 
 def purge_clips(cfg: Any, *, older_than_days: Optional[int] = None) -> int:
-    days = older_than_days if older_than_days is not None else _limit(cfg, "wake_clip_retention_days", 90)
+    days = (
+        older_than_days
+        if older_than_days is not None
+        else _limit(cfg, "wake_clip_retention_days", 90)
+    )
     if days <= 0:
         return 0
     cutoff = _now() - timedelta(days=days)
@@ -242,7 +246,9 @@ def publish_model(
             sha256=digest,
             size=len(data),
             notes=(notes or "").strip()[:2000] or None,
-            thresholds={k: float(v) for k, v in (thresholds or {}).items() if isinstance(v, (int, float))},
+            thresholds={
+                k: float(v) for k, v in (thresholds or {}).items() if isinstance(v, (int, float))
+            },
             active=activate,
             created_at=now,
         )
@@ -265,14 +271,19 @@ def activate_model(dsn: str, version: str) -> dict[str, Any]:
 def current_model(dsn: str) -> Optional[dict[str, Any]]:
     with _get_session(dsn) as db:
         row = db.scalar(
-            select(WakeModel).where(WakeModel.active.is_(True)).order_by(WakeModel.created_at.desc())
+            select(WakeModel)
+            .where(WakeModel.active.is_(True))
+            .order_by(WakeModel.created_at.desc())
         )
         return model_view(row) if row is not None else None
 
 
 def list_models(dsn: str) -> list[dict[str, Any]]:
     with _get_session(dsn) as db:
-        return [model_view(row) for row in db.scalars(select(WakeModel).order_by(WakeModel.created_at.desc()))]
+        return [
+            model_view(row)
+            for row in db.scalars(select(WakeModel).order_by(WakeModel.created_at.desc()))
+        ]
 
 
 def model_path(cfg: Any, version: str) -> Path:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -48,6 +50,14 @@ def is_idea_note(key: str, text: str) -> bool:
     if normalized == "ideas" or normalized.startswith("ideas/"):
         return True
     return _tagged(text, ["idea"])
+
+
+def is_library_note(text: str) -> bool:
+    """True for library notes (frontmatter ``pawn: library``)."""
+    if not text.startswith("---"):
+        return False
+    head = text[: text.find("\n---", 3) if text.find("\n---", 3) > 0 else 600]
+    return bool(re.search(r"^pawn:\s*[\"']?library[\"']?\s*$", head, re.M))
 
 
 async def run_vault_scanner_tick(cfg: Any, *, store: Any = None) -> dict[str, int]:
@@ -100,6 +110,10 @@ async def _consider_note(
         text = store.read(key)
     except Exception as exc:
         logger.debug("scanner skip %s: %s", key, exc)
+        return False
+    if is_library_note(text):
+        # Saved articles are indexed by the library itself (docs/LIBRARY.md);
+        # running the meeting extractor on them would flood the Inbox.
         return False
     if require_watch and not _watched(key, cfg.coworker.watch_folders):
         if not _tagged(text, list(cfg.coworker.watch_tags or [])):

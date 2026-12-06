@@ -658,6 +658,7 @@ BROWSE = Skill(
         "note_write",
         "note_drop",
         "knowledge_search",
+        "library_save",
     ),
 )
 
@@ -746,6 +747,49 @@ ITEM_TASK = Skill(
 )
 
 
+LIBRARY = Skill(
+    name="library",
+    description=(
+        "The user's library of saved web articles and uploaded audio (music, "
+        "podcasts): find what they saved about a topic, read or discuss a saved "
+        "article, save a page, connect saved reading to their work, or play / "
+        "listen to articles, collections and music on their voice assistant."
+    ),
+    prompt=(
+        "Active skill: library.\n"
+        "The library holds web articles the user saved (vault notes under "
+        "Pawn/Library/, each with tags, a summary, the user's notes and the article).\n"
+        "Find: library_search --query 'topic words tag:x' (add status:unread for the "
+        "reading queue). Read one with library_read --id ID before quoting it; cite "
+        "the title and site.\n"
+        "Save: library_save --url URL only when the user asks to save or keep a page; "
+        "pass --tags or --collection when they name them.\n"
+        "When the user's question is about their own meetings or notes, use "
+        "knowledge_search too; the library is reading material, not decisions.\n"
+        "Play / listen: when the user names what to play (latest article, a "
+        "collection, a title, my music), call media_play right away and answer with "
+        "its 'Say:' line only. When the request is vague ('something about X'), call "
+        "media_find, offer at most three options in one short sentence each, then "
+        "media_play --id ID on their pick. pause/resume/next/stop/seek go to "
+        "media_control; 'what is playing' to media_now. Never read long lists aloud."
+    ),
+    tools=(
+        "library_search",
+        "library_read",
+        "library_save",
+        "media_play",
+        "media_find",
+        "media_control",
+        "media_now",
+        "knowledge_search",
+        "note_read",
+        "browser_open",
+        "browser_read",
+        "browser_close",
+    ),
+)
+
+
 def build_pawn_skills() -> SkillRegistry:
     """Return the pawn skill registry (converse is registered explicitly)."""
     return SkillRegistry(
@@ -765,5 +809,6 @@ def build_pawn_skills() -> SkillRegistry:
             BROWSE,
             BOARD,
             ITEM_TASK,
+            LIBRARY,
         ]
     )

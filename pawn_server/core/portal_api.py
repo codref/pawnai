@@ -39,7 +39,7 @@ from pawn_core.vault import (
     normalize_vault_key,
     parse_frontmatter,
 )
-from pawn_server.core import file_index
+from pawn_server.core import file_index, portal_styles
 from pawn_server.core.portal_models import (
     PortalAnnotation,
     PortalChat,
@@ -592,10 +592,16 @@ def _move_file_tags(cfg: Any, src: str, dst: str) -> None:
         db.merge(target)
 
 
+def _move_file_style(cfg: Any, src: str, dst: str) -> None:
+    with _get_session(cfg.db_dsn) as db:
+        portal_styles.move_entry_style(db, "file", src, dst)
+
+
 def _drop_file_rows(cfg: Any, key: str) -> None:
     with _get_session(cfg.db_dsn) as db:
         db.execute(delete(PortalFileTags).where(PortalFileTags.key == key))
         db.execute(delete(PortalFileIndex).where(PortalFileIndex.key == key))
+        portal_styles.drop_entry_style(db, "file", key)
 
 
 def _file_tags_state(cfg: Any, store: VaultStore, key: str) -> dict[str, Any]:
@@ -1066,6 +1072,49 @@ def _pulse_origin(cfg: Any, origin: dict[str, Any]) -> tuple[Optional[str], list
     return "\n".join(lines), ([{"path": path, "inline": True}] if path else [])
 
 
+#: Article text a page side chat's first turn carries when it is not saved.
+WEB_ORIGIN_CHARS = 24_000
+
+
+def _web_origin(cfg: Any, origin: dict[str, Any]) -> tuple[Optional[str], list[dict]]:
+    """A web page side chat (docs/LIBRARY.md#ask): the saved library note
+    inline, else the reader's article for the page."""
+    from pawn_server.core import library  # noqa: PLC0415
+    from pawn_server.core import link_preview as lp  # noqa: PLC0415
+
+    url = str(origin.get("ref") or "")
+    item = None
+    try:
+        lib_id = str(origin.get("library_id") or "")
+        item = library.get_item(cfg.db_dsn, lib_id) if lib_id else None
+        item = item or library.find_by_url(cfg.db_dsn, url)
+    except Exception as exc:  # noqa: BLE001 — no library table yet: read the page
+        logger.debug("web origin: library lookup failed: %s", exc)
+    if item:
+        return (
+            f"The user is asking about a saved web article: {item['title']} ({item['url']}). "
+            "Its library note (summary, the user's notes, the article) is attached.",
+            [{"path": item["note_path"], "inline": True}],
+        )
+    try:
+        read = lp.read_page(url, cfg=cfg)
+    except Exception as exc:  # noqa: BLE001 — still answer from what the user says
+        return f"The user is asking about the web page {url} (it could not be read: {exc}).", []
+    body = str(read.get("markdown") or read.get("text") or "")
+    cut = len(body) > WEB_ORIGIN_CHARS
+    lines = [
+        "The user is asking about this web page (read by Pawn's browser; not saved in the library).",
+        f"Title: {read.get('title') or ''}",
+        f"URL: {read.get('url') or url}",
+    ]
+    if read.get("byline"):
+        lines.append(f"Author: {read['byline']}")
+    if read.get("published"):
+        lines.append(f"Published: {read['published']}")
+    lines += ["", "Article:", body[:WEB_ORIGIN_CHARS] + ("\n[… cut]" if cut else "")]
+    return "\n".join(lines), []
+
+
 def _origin_context(
     origin: Optional[dict[str, Any]], cfg: Any = None
 ) -> tuple[Optional[str], list[dict]]:
@@ -1095,6 +1144,8 @@ def _origin_context(
             extra, extra_notes = _speaker_origin(cfg, origin)
         elif kind == "pulse":
             extra, extra_notes = _pulse_origin(cfg, origin)
+        elif kind == "web":
+            extra, extra_notes = _web_origin(cfg, origin)
         if extra:
             quote = _merge_quote(quote, extra)
         notes.extend(extra_notes)
@@ -1304,6 +1355,7 @@ def _safe_filename(title: str) -> str:
 def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None]) -> APIRouter:
     """Build the router; dependencies come from api_server to avoid a cycle."""
     router = APIRouter(prefix="/v1/portal", tags=["portal"], dependencies=[Depends(require_token)])
+    portal_styles.register_routes(router, get_cfg)
 
     # ── chats ────────────────────────────────────────────────────────────────
 
@@ -1440,6 +1492,7 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
                     .values(side_chat_id=None)
                 )
                 db.delete(chat)
+                portal_styles.drop_entry_style(db, "chat", chat_id)
                 return key
 
         key = await asyncio.to_thread(_drop)
@@ -1700,6 +1753,7 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
                 .values(parent_id=parent)
             )
             db.delete(folder)
+            portal_styles.drop_entry_style(db, "folder", folder_id)
             return {"deleted": folder_id, "moved_to": parent}
 
     # ── tags & search ────────────────────────────────────────────────────────
@@ -1735,6 +1789,7 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
                         if new is not None:
                             row.tags = new
                             changed += 1
+                portal_styles.rename_tag_styles(db, src, dst)
                 notes = [
                     row.key
                     for row in db.scalars(select(PortalFileIndex))
@@ -1777,16 +1832,12 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
 
     @router.post("/link-preview/read")
     def link_preview_read(body: LinkReadRequest, cfg: Any = Depends(get_cfg)) -> dict:
-        """Read a page with Pawn's server browser (reader view for unframable sites)."""
+        """The page as a clean article for the reader (docs/LIBRARY.md#reader):
+        rendered by Pawn's server browser, or fetched plainly when it is off."""
         from pawn_server.core import link_preview as lp  # noqa: PLC0415
 
         if not cfg.portal.link_preview.enabled:
             raise HTTPException(404, "link preview is off (portal.link_preview.enabled)")
-        if (
-            not getattr(getattr(cfg, "browse", None), "server", None)
-            or not cfg.browse.server.enabled
-        ):
-            raise HTTPException(409, "Pawn's browser is off (browse.server.enabled)")
         try:
             return lp.read_page(body.url, cfg=cfg)
         except lp.PreviewError as exc:
@@ -2211,6 +2262,7 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
             raise _vault_http_error(exc) from exc
         src = normalize_vault_key(body.src)
         await asyncio.to_thread(_move_file_tags, cfg, src, stat.key)
+        await asyncio.to_thread(_move_file_style, cfg, src, stat.key)
         _publish([src, stat.key])
         file_index.schedule_index(cfg, [src, stat.key])
         return {"key": stat.key, "etag": stat.etag}

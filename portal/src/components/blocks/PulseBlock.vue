@@ -7,6 +7,9 @@
 // dock, and `pawn-block` fences.
 import { computed, onMounted, ref, watch } from "vue";
 import type { PulseDisplay, PulseEntry, PulseEntryStatus } from "@/api";
+import { Notify } from "quasar";
+import { api } from "@/api";
+import { errorText } from "@/lib/errors";
 import { openPreview } from "@/lib/linkPreview";
 import { chartLabel, discussDraft, entryLink, feedColumns, feedRows, runValue, type FeedRow } from "@/lib/pulseDisplay";
 import { toTime, type Row } from "@/lib/blocks";
@@ -112,6 +115,21 @@ watch(
 
 function chartPoints(y: string) {
   return runs.value.map((r) => ({ t: toTime(r.t), v: runValue(r, y) })).filter((p) => Number.isFinite(p.t));
+}
+
+/** Read the entry's page and keep it in the library (docs/LIBRARY.md). */
+async function saveToLibrary(e: PulseEntry, url: string): Promise<void> {
+  try {
+    const out = await api().librarySave({ url, origin: { kind: "pulse", ref: props.pulseId, key: e.key } });
+    Notify.create({
+      message: out.created ? "Saved to the library · tagging…" : "Already in the library",
+      timeout: 1800,
+      position: "bottom-right",
+    });
+    pulses.mark(props.pulseId, "save", [e.key]);
+  } catch (err) {
+    Notify.create({ type: "negative", message: errorText(err), position: "bottom-right" });
+  }
 }
 
 function entryOf(row: Row): PulseEntry {
@@ -270,6 +288,10 @@ async function saveView(): Promise<void> {
               >
                 <q-item-section side><q-icon name="open_in_new" /></q-item-section>
                 <q-item-section>Open in browser</q-item-section>
+              </q-item>
+              <q-item v-if="entryLink(entryOf(row).data, display)" v-close-popup clickable @click="saveToLibrary(entryOf(row), entryLink(entryOf(row).data, display)!)">
+                <q-item-section side><q-icon name="local_library" /></q-item-section>
+                <q-item-section>Save to library</q-item-section>
               </q-item>
               <q-item v-close-popup clickable @click="discuss([entryOf(row)])">
                 <q-item-section side><q-icon name="forum" /></q-item-section>

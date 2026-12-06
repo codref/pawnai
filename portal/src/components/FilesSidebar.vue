@@ -16,8 +16,35 @@ import SegmentedControl from "./SegmentedControl.vue";
 import SelectionBar from "./SelectionBar.vue";
 import TreeList from "./TreeList.vue";
 import { vTarget, type Target } from "@/lib/targets";
+import { headerAccent, headerBackground, swatchVar } from "@/lib/palette";
+import { useStylesStore } from "@/stores/styles";
+import TagDots from "./style/TagDots.vue";
+import { filePeek } from "@/lib/peekData";
+import { vPeek } from "@/lib/peek";
 
 const files = useFilesStore();
+const styles = useStylesStore();
+
+/** File rows: custom icon / tint and header stripe (docs/PORTAL.md#appearance). */
+function fileStyle(path: string) {
+  return styles.entry("file", path);
+}
+function fileIconStyle(path: string): Record<string, string> | undefined {
+  const color = swatchVar(fileStyle(path)?.icon_tint);
+  return color ? { color } : undefined;
+}
+function peekFile(node: { path: string; label: string; modified?: string | null; size?: number | null; tags?: string[] }) {
+  return filePeek(node, {
+    unseen: files.isUnseen(node.path),
+    icon: fileStyle(node.path)?.icon || fileIcon(node.path),
+    iconStyle: fileIconStyle(node.path) ?? null,
+  });
+}
+function fileStripe(path: string): Record<string, string> | undefined {
+  const h = fileStyle(path)?.header;
+  const bg = headerBackground(h, "180deg");
+  return bg ? { "--pawn-stripe": bg, "--pawn-stripe-accent": headerAccent(h) ?? "transparent" } : undefined;
+}
 const tabs = useTabsStore();
 
 type FilesView = "tree" | "recent";
@@ -58,6 +85,7 @@ interface FileNode extends TreeItem {
   kind: "folder" | "file";
   scratch?: boolean;
   modified?: string | null;
+  size?: number | null;
   tags?: string[];
   children?: FileNode[];
 }
@@ -75,6 +103,7 @@ function nodesFor(branch: string, prefix: string): FileNode[] | undefined {
         path: f.path,
         kind: "file",
         modified: f.modified,
+        size: f.size,
         tags: f.tags ?? [],
       }),
     ),
@@ -292,6 +321,17 @@ function fileTarget(path: string): Target {
     label: path.split("/").pop() ?? path,
     local: [
       { label: "Edit tags…", icon: "sell", run: () => editTags(path) },
+      {
+        label: "Appearance…",
+        icon: "palette",
+        run: () =>
+          styles.openEditor({
+            kind: "file",
+            ref: path,
+            title: path.split("/").pop() ?? path,
+            defaultIcon: fileIcon(path),
+          }),
+      },
       { label: "Move / rename…", icon: "drive_file_move", run: () => moveFile(path) },
       { label: "Delete…", icon: "delete", danger: true, run: () => deleteFile(path) },
     ],
@@ -411,7 +451,10 @@ function dirName(path: string): string {
         <template #default="{ node, open: isOpen }">
           <div
             v-target="node.kind === 'file' ? fileTarget(node.path) : null"
+            v-peek="node.kind === 'file' ? () => peekFile(node) : null"
             class="row items-center no-wrap full-width"
+            :class="{ 'pawn-stripe': node.kind === 'file' && fileStripe(node.path) }"
+            :style="node.kind === 'file' ? fileStripe(node.path) : undefined"
             :draggable="node.kind === 'file'"
             @dragstart="node.kind === 'file' && onDragStart($event, node.path)"
             @dblclick="node.kind === 'file' && open(node.path, true)"
@@ -424,13 +467,15 @@ function dirName(path: string): string {
                     ? isOpen
                       ? ICONS.folderOpen
                       : ICONS.folder
-                    : fileIcon(node.path)
+                    : fileStyle(node.path)?.icon || fileIcon(node.path)
               "
               class="row-icon"
               :class="node.scratch ? 'scratch-icon' : node.kind === 'folder' ? 'folder-icon' : ''"
+              :style="node.kind === 'file' ? fileIconStyle(node.path) : undefined"
             />
             <span class="col ellipsis-1" :class="{ 'text-weight-medium': node.scratch }">{{ node.label }}</span>
-            <q-icon v-if="node.tags?.length" :name="ICONS.tag" size="12px" class="text-muted q-ml-xs row-tag">
+            <TagDots v-if="styles.dotsFor(node.tags).colors.length" :tags="node.tags" />
+            <q-icon v-else-if="node.tags?.length" :name="ICONS.tag" size="12px" class="text-muted q-ml-xs row-tag">
               <q-tooltip>{{ node.tags.map((t: string) => "#" + t).join(" ") }}</q-tooltip>
             </q-icon>
             <span

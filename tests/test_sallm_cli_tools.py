@@ -21,6 +21,13 @@ from pawn_agent.tools.delete_session import delete_session_impl
 def test_build_pawn_clitools_names() -> None:
     tools = build_pawn_clitools()
     assert set(tools) == {
+        "media_play",
+        "media_find",
+        "media_control",
+        "media_now",
+        "library_search",
+        "library_read",
+        "library_save",
         "sessions_list",
         "session_transcript",
         "session_analyze",

@@ -20,6 +20,8 @@ import { colorOf } from "@/lib/highlights";
 import type { TreeItem } from "@/lib/tree";
 import { vTarget, type Target } from "@/lib/targets";
 import { useBoardsStore } from "@/stores/boards";
+import { useStylesStore } from "@/stores/styles";
+import { headerAccent, headerBackground, swatchVar } from "@/lib/palette";
 import BoardRow from "./BoardRow.vue";
 import NewBoardDialog from "./NewBoardDialog.vue";
 import ChatRow from "./ChatRow.vue";
@@ -33,6 +35,23 @@ const chats = useChatsStore();
 const files = useFilesStore();
 const tabs = useTabsStore();
 const boards = useBoardsStore();
+const styles = useStylesStore();
+
+/** Folder rows: custom icon, tint (or header colour), and header stripe. */
+function folderIcon(id: string | undefined, open: boolean): string {
+  const custom = id ? styles.entry("folder", id)?.icon : null;
+  return custom || (open ? ICONS.folderOpen : ICONS.folder);
+}
+function folderIconStyle(id: string | undefined): Record<string, string> | undefined {
+  const s = id ? styles.entry("folder", id) : null;
+  const color = swatchVar(s?.icon_tint) ?? headerAccent(s?.header);
+  return color ? { color } : undefined;
+}
+function folderStripe(id: string | undefined): Record<string, string> | undefined {
+  const s = id ? styles.entry("folder", id) : null;
+  const bg = headerBackground(s?.header, "180deg");
+  return bg ? { "--pawn-stripe": bg, "--pawn-stripe-accent": headerAccent(s?.header) ?? "transparent" } : undefined;
+}
 
 // ── pinned chip / dock ───────────────────────────────────────────────────
 const pinsDocked = ref(loadJson<boolean>("chat.pinsDocked", false));
@@ -840,13 +859,16 @@ async function deleteClip(c: Clip): Promise<void> {
             <div
               v-else
               class="row items-center no-wrap full-width folder-header"
+              :class="{ 'pawn-stripe': folderStripe(node.folder?.id) }"
+              :style="folderStripe(node.folder?.id)"
               :draggable="node.kind === 'folder'"
               @dragstart="node.folder && onFolderDragStart($event, node.folder)"
             >
               <q-icon
-                :name="node.kind === 'unfiled' ? ICONS.inbox : isOpen ? ICONS.folderOpen : ICONS.folder"
+                :name="node.kind === 'unfiled' ? ICONS.inbox : folderIcon(node.folder?.id, isOpen)"
                 class="row-icon"
                 :class="{ 'folder-icon': node.kind !== 'unfiled' }"
+                :style="folderIconStyle(node.folder?.id)"
               />
               <span class="col ellipsis-1">{{ node.label }}</span>
               <span class="count">{{ node.count || "" }}</span>
@@ -867,6 +889,12 @@ async function deleteClip(c: Clip): Promise<void> {
                     </q-item>
                     <q-item clickable @click="renameFolder(node.folder)">
                       <q-item-section>Rename…</q-item-section>
+                    </q-item>
+                    <q-item
+                      clickable
+                      @click="styles.openEditor({ kind: 'folder', ref: node.folder.id, title: node.folder.name, defaultIcon: ICONS.folder })"
+                    >
+                      <q-item-section>Appearance…</q-item-section>
                     </q-item>
                     <q-item v-if="node.folder.parent_id" clickable @click="chats.moveFolder(node.folder.id, null)">
                       <q-item-section>Move to top level</q-item-section>
@@ -897,6 +925,12 @@ async function deleteClip(c: Clip): Promise<void> {
               <div class="row items-center no-wrap full-width">
                 <q-icon :name="ICONS.tag" class="row-icon" />
                 <span class="col ellipsis-1">{{ node.label }}</span>
+                <span
+                  v-if="styles.tagColor(node.path)"
+                  class="tag-swatch"
+                  :class="{ inherited: styles.tagColor(node.path)?.inherited }"
+                  :style="{ '--tag-color': swatchVar(styles.tagColor(node.path)?.key) ?? undefined }"
+                />
                 <span class="count">{{ node.count }}</span>
                 <q-menu context-menu touch-position auto-close>
                   <q-list dense style="min-width: 170px">
@@ -908,6 +942,9 @@ async function deleteClip(c: Clip): Promise<void> {
                     </q-item>
                     <q-item clickable @click="renameTag(node.path)">
                       <q-item-section>Rename tag…</q-item-section>
+                    </q-item>
+                    <q-item clickable @click="styles.openEditor({ kind: 'tag', tag: node.path })">
+                      <q-item-section>Colour…</q-item-section>
                     </q-item>
                   </q-list>
                 </q-menu>
@@ -1006,6 +1043,20 @@ async function deleteClip(c: Clip): Promise<void> {
 <style scoped>
 .folder-header {
   min-height: 28px;
+}
+/* Tag view: a filled dot for a tag's own colour, a ring when inherited. */
+.tag-swatch {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-left: 6px;
+  background: var(--tag-color);
+}
+.tag-swatch.inherited {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--tag-color);
+  opacity: 0.8;
 }
 .count {
   flex: none;

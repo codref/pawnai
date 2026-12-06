@@ -44,9 +44,10 @@ def parse_output(text: str) -> Any:
     except ValueError:
         pass
     decoder = json.JSONDecoder()
-    for match in re.finditer(r"^[\[{]", stripped, re.MULTILINE):
+    # The JSON starts a line, or follows the ``tab: <id>`` prefix on the same line.
+    for match in re.finditer(r"^(?:tab: \S+[ \t]+)?([\[{])", stripped, re.MULTILINE):
         try:
-            value, _ = decoder.raw_decode(stripped, match.start())
+            value, _ = decoder.raw_decode(stripped, match.start(1))
             return value
         except ValueError:
             continue

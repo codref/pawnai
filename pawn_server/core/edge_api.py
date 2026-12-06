@@ -441,7 +441,9 @@ def parse_prompts(raw: str) -> dict[str, str]:
     try:
         data = json.loads(raw)
     except json.JSONDecodeError as exc:
-        raise HTTPException(status_code=422, detail=f"prompts must be a JSON object: {exc}") from exc
+        raise HTTPException(
+            status_code=422, detail=f"prompts must be a JSON object: {exc}"
+        ) from exc
     if not isinstance(data, dict):
         raise HTTPException(status_code=422, detail="prompts must be a JSON object")
     return {str(k).strip().lower(): str(v or "") for k, v in data.items()}
@@ -480,9 +482,9 @@ def decode_wav(data: bytes) -> Any:
         audio = audio.reshape(-1, channels).mean(axis=1)
     if rate != 16000 and audio.size:
         n = int(round(audio.size * 16000 / rate))
-        audio = np.interp(
-            np.linspace(0, audio.size - 1, n), np.arange(audio.size), audio
-        ).astype(np.float32)
+        audio = np.interp(np.linspace(0, audio.size - 1, n), np.arange(audio.size), audio).astype(
+            np.float32
+        )
     return audio
 
 

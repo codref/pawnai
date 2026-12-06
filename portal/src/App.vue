@@ -3,8 +3,10 @@ import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { api, MOCK_ENABLED } from "@/api";
 import { useAuthStore } from "@/stores/auth";
 import { useChatsStore } from "@/stores/chats";
+import { useStylesStore } from "@/stores/styles";
 import { useFilesStore } from "@/stores/files";
 import { useInboxStore } from "@/stores/inbox";
+import { useLibraryStore } from "@/stores/library";
 import { useJobsStore } from "@/stores/jobs";
 import { useSessionsStore } from "@/stores/sessions";
 import {
@@ -13,6 +15,7 @@ import {
   openDay,
   openDrops,
   openInbox,
+  openLibrary,
   openPulses,
   openSessions,
   openSettings,
@@ -32,13 +35,18 @@ import TokenDialog from "@/components/TokenDialog.vue";
 import QuickDropDialog from "@/components/QuickDropDialog.vue";
 import LinkPreviewDialog from "@/components/LinkPreviewDialog.vue";
 import BoardPicker from "@/components/BoardPicker.vue";
+import AppearanceDialog from "@/components/style/AppearanceDialog.vue";
 import Workspace from "@/components/Workspace.vue";
+import RowPeek from "@/components/RowPeek.vue";
 
 const auth = useAuthStore();
 const chats = useChatsStore();
+const styles = useStylesStore();
 const files = useFilesStore();
 const tabs = useTabsStore();
 const inbox = useInboxStore();
+const library = useLibraryStore();
+let libraryTimer: ReturnType<typeof setInterval> | undefined;
 const sessions = useSessionsStore();
 const jobs = useJobsStore();
 
@@ -64,10 +72,12 @@ applyAppearance();
 async function start(): Promise<void> {
   if (ready.value) return;
   ready.value = true;
-  await Promise.all([chats.refreshAll(), chats.loadModels(), files.load(""), tabs.hydrate()]);
+  await Promise.all([chats.refreshAll(), styles.refresh(), chats.loadModels(), files.load(""), tabs.hydrate()]);
   void files.startEvents();
   inbox.watch();
   void inbox.refreshCounts();
+  void library.refreshCounts();
+  libraryTimer = setInterval(() => void library.refreshCounts(), 60_000);
   sessions.watch();
   void sessions.refreshCount();
 }
@@ -113,6 +123,7 @@ function onGlobalKey(ev: KeyboardEvent): void {
     a: () => openAssistants(),
     b: () => openBrainmap(),
     q: () => openDrops(),
+    l: () => openLibrary(),
   };
   if (!go[key]) return;
   ev.preventDefault();
@@ -124,6 +135,7 @@ onMounted(() => {
   if (MOCK_ENABLED || !auth.needsToken) void start();
 });
 onBeforeUnmount(() => {
+  clearInterval(libraryTimer);
   window.removeEventListener("keydown", onGlobalKey);
   clearTimeout(chordTimer);
   files.stopEvents();
@@ -184,6 +196,13 @@ function signOut(): void {
             Inbox · {{ inbox.counts.items }} items · {{ inbox.counts.ideas }} ideas · {{ inbox.counts.captures }} captures · g i
           </q-tooltip>
         </q-btn>
+        <q-btn flat dense round :icon="ICONS.library" aria-label="Library" :disable="!ready" @click="openLibrary()">
+          <q-badge v-if="library.badge" floating color="pink" rounded :label="library.badge > 99 ? '99+' : library.badge" />
+          <q-tooltip>
+            Library · {{ library.counts?.shelves.intake ?? 0 }} intake · {{ library.counts?.unread ?? 0 }} unread
+            <template v-if="library.counts?.shelves.dead"> · {{ library.counts.shelves.dead }} dead</template> · g l
+          </q-tooltip>
+        </q-btn>
         <q-btn flat dense round :icon="ICONS.more" aria-label="More" :disable="!ready">
           <q-tooltip>More</q-tooltip>
           <q-menu anchor="bottom right" self="top right">
@@ -192,6 +211,11 @@ function signOut(): void {
                 <q-item-section avatar><q-icon :name="ICONS.brainmap" /></q-item-section>
                 <q-item-section>Brainmap</q-item-section>
                 <q-item-section side class="text-caption text-muted">g b</q-item-section>
+              </q-item>
+              <q-item v-close-popup clickable @click="openLibrary()">
+                <q-item-section avatar><q-icon :name="ICONS.library" /></q-item-section>
+                <q-item-section>Library</q-item-section>
+                <q-item-section side class="text-caption text-muted">g l</q-item-section>
               </q-item>
               <q-item v-close-popup clickable @click="openSpeakers()">
                 <q-item-section avatar><q-icon :name="ICONS.speakers" /></q-item-section>
@@ -254,6 +278,8 @@ function signOut(): void {
     <TokenDialog v-if="!MOCK_ENABLED && auth.needsToken" :submit="onToken" />
     <QuickDropDialog v-if="ready" />
     <BoardPicker v-if="ready" />
+    <AppearanceDialog v-if="ready" />
     <LinkPreviewDialog v-if="ready" />
+    <RowPeek v-if="ready" />
   </q-layout>
 </template>

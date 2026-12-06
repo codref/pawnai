@@ -9,6 +9,11 @@ import { closeRef, openBrainmap } from "@/router";
 import { confirmAction, promptTags, promptText } from "@/lib/dialogs";
 import { relativeTime } from "@/lib/time";
 import { DND_BOARD, DND_NODES, draggedNodes, hasType, leftElement, setDragLabel } from "@/lib/dnd";
+import { useStylesStore } from "@/stores/styles";
+import { useEntryDecor } from "@/components/style/useEntryDecor";
+import TagDots from "@/components/style/TagDots.vue";
+import { vPeek, type PeekData } from "@/lib/peek";
+import { boardPeek } from "@/lib/peekData";
 
 /** `compact`: a tree row (TreeList owns padding, hover and selection). */
 const props = defineProps<{ board: Board; dense?: boolean; compact?: boolean }>();
@@ -17,16 +22,21 @@ const chats = useChatsStore();
 const tabs = useTabsStore();
 
 const ICON: Record<string, string> = { manual: "dashboard", lens: "filter_alt", question: "bedtime", items: "hub" };
-const icon = computed(() => ICON[props.board.kind] ?? "dashboard");
-const kindLabel = computed(
-  () => ({ manual: "Board", lens: "Lens", question: "Question, worked overnight", items: "Items" })[props.board.kind],
-);
+const styles = useStylesStore();
+const decor = useEntryDecor("board", () => props.board.name, () => ICON[props.board.kind] ?? "dashboard");
 const flatFolders = computed(() => {
   const out: FolderNode[] = [];
   const walk = (list: FolderNode[]) => list.forEach((f) => (out.push(f), walk(f.children)));
   walk(chats.folders);
   return out;
 });
+function peekData(): PeekData {
+  return boardPeek(props.board, {
+    folders: chats.folders,
+    icon: decor.icon.value,
+    iconStyle: decor.iconStyle.value ?? null,
+  });
+}
 const active = computed(() => tabs.active?.kind === "brainmap" && tabs.active.ref === props.board.name);
 
 // Drop target: Inbox items (HTML5 drag) and brainmap cards (pointer drag reads data-board-drop).
@@ -85,8 +95,10 @@ async function remove(): Promise<void> {
 
 <template>
   <div
+    v-peek="peekData"
     class="board-row"
-    :class="compact ? 'row items-center no-wrap full-width board-compact' : ['hit', { active, dense }]"
+    :class="[compact ? 'row items-center no-wrap full-width board-compact' : ['hit', { active, dense }], decor.stripeClass.value]"
+    :style="decor.stripeStyle.value"
     :data-board-drop="droppable ? board.name : undefined"
     :draggable="!builtin"
     :data-drop-hot="dropHot || undefined"
@@ -96,17 +108,28 @@ async function remove(): Promise<void> {
     @dragleave="onDragLeave"
     @drop="onDrop"
   >
-    <q-icon :name="icon" class="type-board" :class="compact ? 'row-icon' : 'hit-icon'" />
+    <q-icon
+      :name="decor.icon.value"
+      class="type-board"
+      :class="[compact ? 'row-icon' : 'hit-icon', { tinted: decor.iconStyle.value }]"
+      :style="decor.iconStyle.value"
+    />
     <span class="col ellipsis-1">{{ board.title }}</span>
+    <TagDots :tags="board.tags" />
     <q-icon v-if="board.pinned" name="push_pin" size="12px" class="text-muted q-mr-xs" />
     <span v-if="board.updated_at" class="age">{{ relativeTime(board.updated_at) }}</span>
-    <q-tooltip :delay="600">{{ kindLabel }}<template v-if="board.tags.length"> · #{{ board.tags.join(" #") }}</template></q-tooltip>
     <q-menu context-menu touch-position auto-close>
       <q-list dense style="min-width: 180px">
         <q-item clickable @click="openBrainmap(board.name)"><q-item-section>Open</q-item-section></q-item>
         <template v-if="!builtin">
         <q-item clickable @click="rename"><q-item-section>Rename…</q-item-section></q-item>
         <q-item clickable @click="editTags"><q-item-section>Edit tags…</q-item-section></q-item>
+        <q-item
+          clickable
+          @click="styles.openEditor({ kind: 'board', ref: board.name, title: board.title, defaultIcon: ICON[board.kind] ?? 'dashboard' })"
+        >
+          <q-item-section>Appearance…</q-item-section>
+        </q-item>
         <q-item clickable @click="boards.patch(board.name, { pinned: !board.pinned })">
           <q-item-section>{{ board.pinned ? "Unpin" : "Pin" }}</q-item-section>
         </q-item>
@@ -147,6 +170,9 @@ async function remove(): Promise<void> {
 .type-board {
   color: var(--q-accent);
   opacity: 0.85;
+}
+.type-board.tinted {
+  opacity: 1;
 }
 .board-row[data-drop-hot] {
   outline: 2px dashed var(--q-primary);

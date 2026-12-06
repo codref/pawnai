@@ -10,6 +10,12 @@ import { ICONS } from "@/lib/icons";
 import { fullTime, relativeTime } from "@/lib/time";
 import { loadJson, saveJson } from "@/lib/storage";
 import { vTarget, type LocalAction, type Target } from "@/lib/targets";
+import { swatchVar } from "@/lib/palette";
+import { useStylesStore } from "@/stores/styles";
+import { useEntryDecor } from "@/components/style/useEntryDecor";
+import TagDots from "@/components/style/TagDots.vue";
+import { vPeek, type PeekData } from "@/lib/peek";
+import { chatPeek } from "@/lib/peekData";
 
 defineOptions({ name: "ChatRow" });
 
@@ -34,14 +40,28 @@ function toggle(): void {
   openSet.value = next;
 }
 
-const icon = computed(() => {
+const defaultIcon = computed(() => {
   if (side.value) return props.chat.origin?.kind === "file" ? ICONS.sideFile : ICONS.sideChat;
   return ICONS.chat;
 });
+const styles = useStylesStore();
+const decor = useEntryDecor("chat", () => props.chat.id, defaultIcon);
+const icon = decor.icon;
 
 const local = computed<LocalAction[]>(() => [
   { label: "Rename…", icon: "edit", run: rename },
   { label: "Edit tags…", icon: "sell", run: editTags },
+  {
+    label: "Appearance…",
+    icon: "palette",
+    run: () =>
+      styles.openEditor({
+        kind: "chat",
+        ref: props.chat.id,
+        title: props.chat.title || "Untitled chat",
+        defaultIcon: defaultIcon.value,
+      }),
+  },
   {
     label: props.chat.pinned ? "Unpin" : "Pin",
     icon: "push_pin",
@@ -67,6 +87,18 @@ const target = computed<Target>(() => ({
   label: props.chat.title || "Untitled chat",
   local: local.value,
 }));
+function peekData(): PeekData {
+  const parentId = props.chat.parent_chat_id ?? props.chat.origin?.chat_id ?? null;
+  const parent = parentId ? chats.byId.get(parentId) : undefined;
+  return chatPeek(props.chat, {
+    side: side.value,
+    sideCount: chats.sideChildren.get(props.chat.id)?.length ?? 0,
+    folders: chats.folders,
+    parentTitle: parent ? parent.title || "Untitled chat" : null,
+    icon: icon.value,
+    iconStyle: decor.iconStyle.value ?? null,
+  });
+}
 const stamp = computed(() => props.chat.last_message_at ?? props.chat.updated_at ?? props.chat.created_at);
 const when = computed(() => relativeTime(stamp.value));
 
@@ -101,17 +133,28 @@ async function remove(): Promise<void> {
   <div
     v-if="compact"
     v-target="target"
+    v-peek="peekData"
     class="row items-center no-wrap full-width chat-compact"
+    :class="decor.stripeClass.value"
+    :style="decor.stripeStyle.value"
     draggable="true"
     @dragstart="onDragStart"
     @click="openChat(chat.id)"
     @dblclick="openChat(chat.id, { pin: true })"
   >
-    <q-icon :name="icon" class="row-icon" />
+    <q-icon :name="icon" class="row-icon" :style="decor.iconStyle.value" />
     <span class="col ellipsis-1">{{ chat.title || "Untitled chat" }}</span>
-    <span v-for="t in chat.tags.slice(0, 1)" :key="t" class="tag-chip ellipsis-1 q-ml-xs row-tag" style="max-width: 90px">
+    <span
+      v-for="t in chat.tags.slice(0, 1)"
+      :key="t"
+      class="tag-chip ellipsis-1 q-ml-xs row-tag"
+      :class="{ 'tag-chip-colored': styles.tagColor(t) }"
+      :style="{ maxWidth: '90px', '--tag-color': swatchVar(styles.tagColor(t)?.key) ?? undefined }"
+    >
       #{{ t }}
     </span>
+    <TagDots :tags="chat.tags.length > 1 ? chat.tags.slice(1) : []" class="row-tag" />
+    <TagDots :tags="chat.tags" class="row-tag-narrow" />
     <q-icon v-if="chat.pinned" name="push_pin" size="12px" class="text-muted q-ml-xs" />
     <span v-if="children.length" class="side-count" @click.stop="toggle">
       <q-icon :name="ICONS.sideChat" size="12px" /> {{ children.length }}
@@ -125,12 +168,14 @@ async function remove(): Promise<void> {
   <template v-else>
     <q-item
       v-target="target"
+      v-peek="peekData"
       clickable
       :dense="dense"
       :active="active"
       active-class="chat-active"
       class="chat-row q-pr-sm"
-      :style="depth ? { paddingLeft: `${8 + depth * 16}px` } : undefined"
+      :class="decor.stripeClass.value"
+      :style="[depth ? { paddingLeft: `${8 + depth * 16}px` } : {}, decor.stripeStyle.value ?? {}, { '--pawn-stripe-x': '2px' }]"
       draggable="true"
       @dragstart="onDragStart"
       @click="openChat(chat.id)"
@@ -141,11 +186,23 @@ async function remove(): Promise<void> {
       </q-item-section>
       <q-item-section>
         <q-item-label class="ellipsis-1">
-          <q-icon :name="icon" size="14px" class="q-mr-xs text-muted chat-inline-icon" />
+          <q-icon
+            :name="icon"
+            size="14px"
+            class="q-mr-xs chat-inline-icon"
+            :class="{ 'text-muted': !decor.iconStyle.value }"
+            :style="decor.iconStyle.value"
+          />
           {{ chat.title || (side && chat.origin?.quote ? `“${chat.origin.quote}”` : "Untitled chat") }}
         </q-item-label>
         <q-item-label v-if="chat.tags.length" caption class="ellipsis-1 row-tag">
-          <span v-for="t in chat.tags" :key="t" class="tag-chip">#{{ t }}</span>
+          <span
+            v-for="t in chat.tags"
+            :key="t"
+            class="tag-chip"
+            :class="{ 'tag-chip-colored': styles.tagColor(t) }"
+            :style="{ '--tag-color': swatchVar(styles.tagColor(t)?.key) ?? undefined }"
+          >#{{ t }}</span>
         </q-item-label>
       </q-item-section>
       <q-item-section side class="age-side">

@@ -23,9 +23,15 @@ from pawn_core.vault import (
 class _FakeBody:
     def __init__(self, data: bytes) -> None:
         self._data = data
+        self._pos = 0
 
-    def read(self) -> bytes:
-        return self._data
+    def read(self, amt: int | None = None) -> bytes:
+        if amt is None:
+            out, self._pos = self._data[self._pos :], len(self._data)
+            return out
+        out = self._data[self._pos : self._pos + amt]
+        self._pos += len(out)
+        return out
 
 
 class FakeS3Client:
@@ -34,11 +40,15 @@ class FakeS3Client:
     def __init__(self) -> None:
         self.objects: dict[str, dict] = {}
 
-    def get_object(self, *, Bucket: str, Key: str) -> dict:
+    def get_object(self, *, Bucket: str, Key: str, Range: str = "") -> dict:
         obj = self.objects.get(Key)
         if obj is None:
             raise _no_such_key(Key)
-        return {"Body": _FakeBody(obj["body"]), "ETag": obj["etag"]}
+        body = obj["body"]
+        if Range:
+            start, _, end = Range.split("=", 1)[1].partition("-")
+            body = body[int(start) : int(end) + 1]
+        return {"Body": _FakeBody(body), "ETag": obj["etag"]}
 
     def head_object(self, *, Bucket: str, Key: str) -> dict:
         obj = self.objects.get(Key)

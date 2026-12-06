@@ -34,6 +34,10 @@ CONVERSATION_TOOLS = (
     "pulse_show",
     "pulse_update",
     "pulse_subscribe",
+    "media_play",
+    "media_find",
+    "media_control",
+    "media_now",
 )
 
 
@@ -548,6 +552,71 @@ def build_pawn_clitools() -> dict[str, CliTool]:
                 "--delete needs --confirm ID and the user's yes in chat first. It cannot "
                 "approve recipes: that is only the user's."
             ),
+        ),
+        "library_search": CliTool(
+            name="library_search",
+            argv=[*_cli_argv("library.py"), "search"],
+            summary=(
+                "Find articles the user saved to their library (docs/LIBRARY.md), by "
+                "meaning and by words. --query TEXT, which may include tag:X site:Y "
+                "status:unread|read|archived col:NAME before:/after:YYYY-MM-DD; --limit N. "
+                "Prints [id], title, site, URL, tags and summary."
+            ),
+        ),
+        "library_read": CliTool(
+            name="library_read",
+            argv=[*_cli_argv("library.py"), "read"],
+            summary=(
+                "Read one saved article: --id ID (from library_search). Prints the "
+                "summary, key points, the user's own notes and the article text "
+                "(--max-chars N for more)."
+            ),
+        ),
+        "library_save": CliTool(
+            name="library_save",
+            argv=[*_cli_argv("library.py"), "save"],
+            summary=(
+                "Save a web page to the user's library when they ask: --url URL, "
+                "optional --tags 'a,b' and --collection NAME. Pawn's browser reads the "
+                "page, the article goes to a vault note under Pawn/Library/, and it is "
+                "tagged and summarised."
+            ),
+        ),
+        "media_play": CliTool(
+            name="media_play",
+            argv=[*_cli_argv("media.py"), "play"],
+            summary=(
+                "Play library audio on the user's voice assistant (narrated articles, "
+                "uploaded music/podcasts). Pick ONE of: --id ID | --collection NAME | "
+                "--query TEXT | --latest | --shelf listen|music|unread; nothing = resume "
+                "what was playing, else the Listen queue. Optional --kind article|audio, "
+                "--shuffle, --limit N, --append (keep playing, add to the queue), --lang "
+                "it|en (language of the reply line). Articles without audio are narrated "
+                "and start when ready. Prints 'Say: …' — answer with that line only."
+            ),
+        ),
+        "media_find": CliTool(
+            name="media_find",
+            argv=[*_cli_argv("media.py"), "find"],
+            summary=(
+                "What media_play would play, without playing: same flags (--query, "
+                "--collection, --latest, --shelf, --kind). Prints numbered [id] matches "
+                "with kind, length and whether they have audio. Use it to offer at most "
+                "three choices before playing."
+            ),
+        ),
+        "media_control": CliTool(
+            name="media_control",
+            argv=[*_cli_argv("media.py"), "control"],
+            summary=(
+                "Control the assistant's media player: --op pause|resume|stop|next|prev|"
+                "seek (seek takes --seconds 90, +30 or -15)."
+            ),
+        ),
+        "media_now": CliTool(
+            name="media_now",
+            argv=[*_cli_argv("media.py"), "now"],
+            summary="What the user's assistant is playing (title, position, state).",
         ),
         "pulse_feed": CliTool(
             name="pulse_feed",

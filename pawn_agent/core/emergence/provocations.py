@@ -39,6 +39,7 @@ KIND_WEIGHT: dict[str, float] = {
     "momentum": 0.45,
     "overdue_theirs": 0.45,
     "hypothesis": 0.4,
+    "library_link": 0.5,
 }
 FEATURES = ("goal_thread", "tension", "momentum", "novelty", "recurrence", "people_weight")
 VERDICTS = ("useful", "wrong", "not_now")

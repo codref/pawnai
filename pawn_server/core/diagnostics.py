@@ -101,8 +101,22 @@ def _crons(cfg: Any, heartbeat: dict[str, Any]) -> list[dict[str, Any]]:
     last = beat.get("last") or {}
     running_next = beat.get("next") or {}
     rows = [
-        ("briefing", "Morning briefing", coworker.briefing_cron, coworker.enabled, "coworker.briefing_cron", "coworker.enabled"),
-        ("weekly", "Weekly review", coworker.weekly_cron, coworker.enabled, "coworker.weekly_cron", "coworker.enabled"),
+        (
+            "briefing",
+            "Morning briefing",
+            coworker.briefing_cron,
+            coworker.enabled,
+            "coworker.briefing_cron",
+            "coworker.enabled",
+        ),
+        (
+            "weekly",
+            "Weekly review",
+            coworker.weekly_cron,
+            coworker.enabled,
+            "coworker.weekly_cron",
+            "coworker.enabled",
+        ),
         (
             "night",
             "Emergence night shift",

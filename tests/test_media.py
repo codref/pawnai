@@ -1,0 +1,312 @@
+"""Library playback on assistants (docs/LIBRARY.md#voice-playback)."""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+import sqlalchemy as sa
+from fastapi.testclient import TestClient
+
+from pawn_agent.tools.cli import media as media_cli
+from pawn_agent.utils.config import DevicesConfig
+from pawn_agent.utils.db import Device, DeviceCommand, LibraryItem
+from pawn_server.core import api_server, device_commands, devices, library, media
+from tests.test_library import AUTH, _read
+from tests.test_library import env as library_env  # noqa: F401  (fixture)
+
+TRACK = b"ID3" + bytes(range(256)) * 40  # 10 kB of "audio"
+
+
+def _probe(seconds: float = 200.0, **tags: Any):
+    def probe(data: bytes, filename: str) -> dict[str, Any]:
+        return {"seconds": seconds, **tags}
+
+    return probe
+
+
+@pytest.fixture
+def env(
+    library_env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> SimpleNamespace:  # noqa: F811
+    engine = sa.create_engine(library_env.cfg.db_dsn)
+    from pawn_core.database import Base  # noqa: PLC0415
+
+    Base.metadata.create_all(engine, tables=[Device.__table__, DeviceCommand.__table__])
+    engine.dispose()
+    library_env.cfg.devices = DevicesConfig(command_timeout_s=5)
+    reg = devices.register_device(library_env.cfg.db_dsn, "Laptop", kind="desktop")
+    devices.update_device(
+        library_env.cfg.db_dsn,
+        reg["device_id"],
+        capabilities=["speak", "media_play", "media_control"],
+    )
+    library_env.device_id = reg["device_id"]
+    library_env.device_token = reg["device_token"]
+    return library_env
+
+
+def _article(env: SimpleNamespace, url: str, title: str, **fields: Any) -> dict[str, Any]:
+    item, _ = library.save(env.cfg, _read(url, title=title))
+    if fields:
+        with library._get_session(env.cfg.db_dsn) as db:
+            row = db.get(LibraryItem, item["id"])
+            for key, value in fields.items():
+                setattr(row, key, value)
+    return library.get_item(env.cfg.db_dsn, item["id"])
+
+
+def _narrated(env: SimpleNamespace, url: str, title: str, seconds: float = 300.0) -> dict:
+    item = _article(env, url, title)
+    key = library.audio_key(env.cfg, item["id"])
+    env.store.write_bytes(key, TRACK, content_type="audio/mpeg")
+    return library.set_narration_status(
+        env.cfg, item["id"], "done", audio_path=key, audio_seconds=seconds
+    )
+
+
+def _pending(env: SimpleNamespace) -> list[dict[str, Any]]:
+    return device_commands.take_pending(env.cfg.db_dsn, env.device_id)
+
+
+# ── audio items ──────────────────────────────────────────────────────────────
+
+
+def test_upload_creates_an_audio_item_once(env: SimpleNamespace) -> None:
+    item, created = library.add_audio_item(
+        env.cfg,
+        TRACK,
+        "01_blue_in_green.mp3",
+        collection="Jazz",
+        probe=_probe(
+            337.0, title="Blue in Green", artist="Miles Davis", album="Kind of Blue", track=3
+        ),
+    )
+    assert created and item["kind"] == "audio"
+    assert item["title"] == "Blue in Green" and item["artist"] == "Miles Davis"
+    assert item["audio_path"].startswith("Pawn/Library/media/") and item["audio_seconds"] == 337.0
+    assert item["position"] == 3.0 and item["collection"] == "Jazz"
+    assert env.store.read_bytes(item["audio_path"]) == TRACK
+    again, created2 = library.add_audio_item(env.cfg, TRACK, "copy.mp3", probe=_probe())
+    assert not created2 and again["id"] == item["id"]
+    note = env.store.read(item["note_path"])
+    assert "kind: audio" in note and "Miles Davis" in note
+    assert library.list_items(env.cfg, shelf="music")["total"] == 1
+    assert library.list_items(env.cfg, shelf="listen")["total"] == 0
+    assert library.list_items(env.cfg, q="kind:audio miles")["total"] == 1
+    with pytest.raises(library.LibraryError, match="unsupported"):
+        library.add_audio_item(env.cfg, TRACK, "notes.txt", probe=_probe())
+
+
+def test_enrich_skips_audio_items(env: SimpleNamespace) -> None:
+    item, _ = library.add_audio_item(env.cfg, TRACK, "song.mp3", probe=_probe())
+
+    def boom(*_a: Any, **_k: Any) -> str:
+        raise AssertionError("no model call for audio")
+
+    assert library.enrich(env.cfg, item["id"], complete=boom)["enrich_status"] == "done"
+
+
+# ── signed URLs and Range ────────────────────────────────────────────────────
+
+
+def test_signed_media_url_and_ranges(env: SimpleNamespace) -> None:
+    item = _narrated(env, "https://a.example/1", "One")
+    path = media.media_path(env.cfg, item["id"])
+    assert path.startswith(f"/v1/media/{item['id']}?exp=")
+    with TestClient(api_server.create_app(env.cfg)) as client:
+        full = client.get(path)
+        assert full.status_code == 200 and full.content == TRACK
+        assert full.headers["accept-ranges"] == "bytes"
+        part = client.get(path, headers={"Range": "bytes=10-19"})
+        assert part.status_code == 206 and part.content == TRACK[10:20]
+        assert part.headers["content-range"] == f"bytes 10-19/{len(TRACK)}"
+        tail = client.get(path, headers={"Range": "bytes=-5"})
+        assert tail.content == TRACK[-5:]
+        bad = client.get(path, headers={"Range": f"bytes={len(TRACK) + 5}-"})
+        assert bad.status_code == 416
+        assert client.get(path.replace("sig=", "sig=0")).status_code == 403
+        assert client.get(f"/v1/media/{item['id']}").status_code == 401
+        assert client.get(f"/v1/media/{item['id']}", headers=AUTH).status_code == 200
+    assert not media.signature_ok(
+        "tok", item["id"], 10, media.media_signature("tok", item["id"], 10)
+    )
+
+
+# ── resolver ─────────────────────────────────────────────────────────────────
+
+
+def test_resolve_collection_in_track_order(env: SimpleNamespace) -> None:
+    for n, name in ((2, "b.mp3"), (1, "a.mp3")):
+        library.add_audio_item(
+            env.cfg,
+            TRACK + name.encode(),
+            name,
+            collection="Kind of Blue",
+            probe=_probe(120.0, title=name, track=n),
+        )
+    out = media.resolve(env.cfg, {"collection": "kind of blu"}, lang="en")
+    assert [q["title"] for q in out["queue"]] == ["a.mp3", "b.mp3"]
+    assert out["say"] == "Playing Kind of Blue: 2 tracks, 4 minutes."
+    it = media.resolve(env.cfg, {"collection": "Kind of Blue"}, lang="it")
+    assert it["say"].startswith("Riproduco Kind of Blue: 2 brani")
+    none = media.resolve(env.cfg, {"collection": "opera"})
+    assert none["queue"] == [] and "nothing" in none["say"]
+
+
+def test_resolve_latest_resume_and_narrate_then_play(env: SimpleNamespace) -> None:
+    old = _narrated(env, "https://a.example/old", "Old one", seconds=600.0)
+    library.record_play(env.cfg, old["id"], position_s=120.0, state="paused")
+    fresh = _article(env, "https://a.example/new", "Fresh one")
+    out = media.resolve(env.cfg, {"latest": True}, device_id=env.device_id)
+    assert out["queue"] == [] and out["pending"] == [{"item_id": fresh["id"], "title": "Fresh one"}]
+    assert "narrating it now" in out["say"]
+    view = library.get_item(env.cfg.db_dsn, fresh["id"])
+    assert view["narration_status"] == "queued"
+
+    played: list[str] = []
+
+    def fake_narrate(cfg: Any, item_id: str) -> dict:
+        key = library.audio_key(cfg, item_id)
+        env.store.write_bytes(key, TRACK, content_type="audio/mpeg")
+        done = library.set_narration_status(
+            cfg, item_id, "done", audio_path=key, audio_seconds=90.0
+        )
+        media.after_narration(cfg, item_id, done)
+        played.append(item_id)
+        return done
+
+    assert media.narrate_queued(env.cfg, narrate=fake_narrate) == 1
+    assert played == [fresh["id"]]
+    cmds = _pending(env)
+    assert len(cmds) == 1 and cmds[0]["tool"] == "media_play"
+    assert cmds[0]["args"]["mode"] == "append"
+    assert cmds[0]["args"]["queue"][0]["item_id"] == fresh["id"]
+    assert cmds[0]["args"]["say"] == "Narration ready: Fresh one."
+    assert media.narrate_queued(env.cfg, narrate=fake_narrate) == 0  # marker cleared
+
+    # Resume: the old article keeps its position.
+    t = media.track(env.cfg, library.get_item(env.cfg.db_dsn, old["id"]))
+    assert t["start_s"] == 120.0
+    single = media.resolve(env.cfg, {"item_id": old["id"]})
+    assert single["say"] == "Resuming Old one, 8 minutes left."
+
+
+def test_bare_play_resumes_the_device(env: SimpleNamespace) -> None:
+    item = _narrated(env, "https://a.example/r", "Resume me", seconds=300.0)
+    _narrated(env, "https://a.example/s", "Something else")
+    media.record_progress(
+        env.cfg, env.device_id, item_id=item["id"], position_s=60.0, state="paused"
+    )
+    out = media.resolve(env.cfg, {}, device_id=env.device_id)
+    assert [q["item_id"] for q in out["queue"]] == [item["id"]]
+    assert out["queue"][0]["start_s"] == 60.0
+    media.record_progress(
+        env.cfg, env.device_id, item_id=item["id"], position_s=300.0, state="finished"
+    )
+    assert library.get_item(env.cfg.db_dsn, item["id"])["status"] == "read"
+    listen = media.resolve(env.cfg, {}, device_id=env.device_id)
+    assert len(listen["queue"]) == 2  # finished → the Listen queue
+
+
+# ── device protocol ──────────────────────────────────────────────────────────
+
+
+def test_media_command_validation() -> None:
+    ok = device_commands.validate_args(
+        "media_play",
+        {"queue": [{"item_id": "a", "url": "/v1/media/a?exp=1&sig=x", "seconds": "12"}]},
+    )
+    assert ok == {
+        "mode": "replace",
+        "queue": [
+            {"item_id": "a", "url": "/v1/media/a?exp=1&sig=x", "seconds": 12.0, "title": "a"}
+        ],
+    }
+    for bad in (
+        {"queue": []},
+        {"queue": [{"item_id": "a", "url": "file:///etc/passwd"}]},
+        {"queue": [{"url": "/v1/media/a"}]},
+        {"mode": "shuffle", "queue": [{"item_id": "a", "url": "/v1/media/a"}]},
+    ):
+        with pytest.raises(device_commands.CommandError):
+            device_commands.validate_args("media_play", bad)
+    assert device_commands.validate_args("media_control", {"op": "seek", "seconds": "-15"}) == {
+        "op": "seek",
+        "seconds": "-15",
+    }
+    with pytest.raises(device_commands.CommandError):
+        device_commands.validate_args("media_control", {"op": "rewind"})
+    with pytest.raises(device_commands.CommandError):
+        device_commands.validate_args("media_control", {"op": "seek"})
+
+
+def test_device_resolve_and_progress_routes(env: SimpleNamespace) -> None:
+    item = _narrated(env, "https://a.example/d", "Device item")
+    dev = {"Authorization": f"Bearer {env.device_token}"}
+    with TestClient(api_server.create_app(env.cfg)) as client:
+        got = client.post(
+            f"/v1/devices/{env.device_id}/media/resolve",
+            json={"target": {"item_id": item["id"]}, "lang": "it"},
+            headers=dev,
+        )
+        assert got.status_code == 200, got.text
+        body = got.json()
+        assert body["say"].startswith("Riproduco Device item")
+        assert client.get(body["queue"][0]["url"]).status_code == 200
+        bad = client.post(
+            f"/v1/devices/{env.device_id}/media/resolve",
+            json={"target": {"shelf": "nope"}},
+            headers=dev,
+        )
+        assert bad.status_code == 422
+        prog = client.post(
+            f"/v1/devices/{env.device_id}/media/progress",
+            json={"item_id": item["id"], "position_s": 42.5, "state": "paused"},
+            headers=dev,
+        )
+        assert prog.status_code == 200 and prog.json()["state"] == "paused"
+        nope = client.post(
+            f"/v1/devices/{env.device_id}/media/progress",
+            json={"item_id": item["id"], "state": "paused"},
+            headers={"Authorization": "Bearer wrong"},
+        )
+        assert nope.status_code == 401
+    assert library.get_item(env.cfg.db_dsn, item["id"])["play_position_s"] == 42.5
+    assert media.now_playing(env.cfg)["state"]["title"] == "Device item"
+
+
+# ── agent tools ──────────────────────────────────────────────────────────────
+
+
+def test_cli_play_targets_the_voice_device(env: SimpleNamespace) -> None:
+    devices.register_device(env.cfg.db_dsn, "Other", kind="desktop")
+    item = _narrated(env, "https://a.example/c", "From chat")
+    assert media_cli.device_for("", f"voice:{env.device_id}:20261205") == env.device_id
+    assert media_cli.device_for("Phone", "voice:x:1") == "Phone"
+    assert media_cli.device_for("", "chat:abc") == "auto"
+    args = argparse.Namespace(
+        id=item["id"],
+        collection="",
+        query="",
+        latest=False,
+        shelf="",
+        kind="",
+        shuffle=False,
+        limit=0,
+        lang="en",
+        append=False,
+        device="",
+        conversation=f"voice:{env.device_id}:20261205",
+    )
+    out = media_cli.play(env.cfg, args)
+    assert out.startswith("Say: Playing From chat")
+    cmds = _pending(env)
+    assert [c["tool"] for c in cmds] == ["media_play"]
+    found = media_cli.find(env.cfg, argparse.Namespace(**{**vars(args), "id": "", "query": "chat"}))
+    assert item["id"] in found
+    assert media.control(env.cfg, "pause", device=env.device_id) == "Laptop"
+    assert _pending(env)[0]["args"] == {"op": "pause"}

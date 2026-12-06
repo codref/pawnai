@@ -183,8 +183,7 @@ def resolve_queue_targets(
 
     known = ", ".join(f"{t.name} ({t.topic})" for t in targets)
     raise RuntimeError(
-        "Multiple queues are configured; pass --name, --topic, or --all. "
-        f"Known: {known}"
+        "Multiple queues are configured; pass --name, --topic, or --all. " f"Known: {known}"
     )
 
 
@@ -193,9 +192,7 @@ async def _build_queue_for_bucket(cfg: Any, bucket_name: str):
     try:
         from pawn_queue import PawnQueueBuilder
     except ImportError as exc:
-        raise ImportError(
-            "pawn-queue is not installed. Run: uv pip install pawn-queue"
-        ) from exc
+        raise ImportError("pawn-queue is not installed. Run: uv pip install pawn-queue") from exc
 
     s3_cfg = _require_s3(cfg)
     endpoint_url: str = s3_cfg.get("endpoint_url", "http://localhost:9000")
@@ -233,9 +230,7 @@ async def empty_queue(
     dry_run: bool = False,
 ) -> list[EmptyQueueResult]:
     """Delete pending messages and leases for one or more configured topics."""
-    targets = resolve_queue_targets(
-        cfg, name=name, topic=topic, all_targets=all_targets
-    )
+    targets = resolve_queue_targets(cfg, name=name, topic=topic, all_targets=all_targets)
     results: list[EmptyQueueResult] = []
     for target in targets:
         async with await _build_queue_for_bucket(cfg, target.bucket_name) as pq:
@@ -317,9 +312,7 @@ async def set_queue_paused(
     all_targets: bool = False,
 ) -> list[PauseResult]:
     """Write or clear S3 pause markers so listeners stop claiming work."""
-    targets = resolve_queue_targets(
-        cfg, name=name, topic=topic, all_targets=all_targets
-    )
+    targets = resolve_queue_targets(cfg, name=name, topic=topic, all_targets=all_targets)
     results: list[PauseResult] = []
     for target in targets:
         key = pause_marker_key(target.topic)
