@@ -166,16 +166,37 @@ def _reasoning_off(selection: Any) -> Any:
     return None
 
 
+def _native_ollama(selection: Any) -> tuple[str, Any]:
+    """``(litellm model, api_base)``, with ``ollama@…`` entries on Ollama's native API.
+
+    Catalog entries point at Ollama's OpenAI-compatible ``/v1`` endpoint and
+    become ``openai/<model>``, where ``think`` is not honoured: a reasoning
+    model (gemma4, qwen3.x) then spends the whole intent budget thinking and
+    the call returns empty content. ``ollama/<model>`` on the bare host takes
+    the ``/api/chat`` path, where ``think: false`` works.
+    """
+    model = str(selection.litellm_model or "")
+    api_base = selection.api_base
+    provider = str(getattr(selection, "provider", "") or "").lower()
+    if provider != "ollama" or not model.startswith("openai/"):
+        return model, api_base
+    base = str(api_base or "").rstrip("/")
+    if base.endswith("/v1"):
+        base = base[: -len("/v1")]
+    return "ollama/" + model[len("openai/") :], base or None
+
+
 def _call_kwargs(selection: Any) -> dict[str, Any]:
     from pawn_agent.utils.model_catalog import completion_headers  # noqa: PLC0415
 
-    kwargs: dict[str, Any] = {"model": selection.litellm_model, "api_base": selection.api_base}
+    model, api_base = _native_ollama(selection)
+    kwargs: dict[str, Any] = {"model": model, "api_base": api_base}
     if selection.api_key:
         kwargs["api_key"] = selection.api_key
     headers = completion_headers(selection, _SESSION)
     if headers:
         kwargs["extra_headers"] = headers
-    think = _reasoning_off(selection)
+    think = False if model.startswith("ollama/") else _reasoning_off(selection)
     if think is not None:
         kwargs["think"] = think
     return kwargs

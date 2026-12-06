@@ -183,6 +183,36 @@ def test_reasoning_is_switched_off(monkeypatch: pytest.MonkeyPatch, model: str, 
     assert seen[0].get("think", None) == think
 
 
+def test_ollama_v1_catalog_entry_uses_native_api(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A real ``ollama@…`` entry is ``openai/<model>`` on ``…:11434/v1``, where
+    ``think`` is ignored and a reasoning model returns empty intent JSON."""
+    seen: list[dict] = []
+
+    def selection(_cfg: Any, model_id: str) -> SimpleNamespace:
+        return SimpleNamespace(
+            catalog_id=model_id,
+            litellm_model="openai/gemma3:1b",
+            api_base="http://localhost:11434/v1/",
+            api_key="ollama",
+            user_agent=None,
+            provider="ollama",
+        )
+
+    def fake_complete(**kwargs: Any) -> dict:
+        seen.append(kwargs)
+        return {"content": '{"intent": "radio.play", "station": "bbc radio 2"}'}
+
+    monkeypatch.setattr(edge_api, "_selection", selection)
+    monkeypatch.setattr(edge_api, "complete", fake_complete)
+    body = {"system": "s", "text": "riproduci bbc radio 2", "schema": {}, "model": "ollama@gemma3:1b"}
+    resp = _client().post("/v1/pawn/edge/intent", json=body, headers=AUTH)
+    assert resp.status_code == 200
+    assert resp.json()["content"] == {"intent": "radio.play", "station": "bbc radio 2"}
+    assert seen[0]["model"] == "ollama/gemma3:1b"
+    assert seen[0]["api_base"] == "http://localhost:11434"
+    assert seen[0]["think"] is False
+
+
 def test_intent_unknown_model_is_422() -> None:
     golden = json.loads((CONTRACTS / "intent.json").read_text(encoding="utf-8"))["unknown_model"]
     body = {"system": "s", "text": "t", "schema": {}, "model": "ollama@nope"}
