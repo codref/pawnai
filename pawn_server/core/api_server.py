@@ -998,7 +998,9 @@ app.include_router(_build_drops_router(_get_cfg, _require_token))
 # Edge API (/v1/pawn/edge) — stateless model calls for desktop assistants.
 from pawn_server.core.edge_api import build_router as _build_edge_router  # noqa: E402
 
-app.include_router(_build_edge_router(_get_cfg, _require_token, _get_tts_engine))
+app.include_router(
+    _build_edge_router(_get_cfg, _require_token, _get_tts_engine, _get_transcription_engine)
+)
 
 
 @app.get("/health", include_in_schema=True)

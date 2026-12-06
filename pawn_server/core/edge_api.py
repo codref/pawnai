@@ -36,6 +36,10 @@ logger = logging.getLogger(__name__)
 
 PREFIX = "/v1/pawn/edge"
 ASR_SIZES = ("tiny", "base", "small", "medium")
+# The server-wide transcription engine (Parakeet by default) instead of an edge
+# Whisper: no language token, so mixed Italian/English stays as spoken.
+ASR_SERVER = "parakeet"
+ASR_MODELS = ASR_SIZES + (ASR_SERVER,)
 WARM_PARTS = ("llm", "tts", "asr")
 _SESSION = "pawn-edge"
 
@@ -79,7 +83,7 @@ class WarmRequest(BaseModel):
     # Catalog ids the client will call (its intent and phrase picks). Empty →
     # the server's own intent model. Unknown ids are skipped.
     models: list[str] = Field(default_factory=list)
-    # Whisper size for ``asr``; empty → edge.asr_model.
+    # Whisper size or ``parakeet`` for ``asr``; empty → edge.asr_model.
     asr_model: Optional[str] = None
 
 
@@ -166,16 +170,37 @@ def _reasoning_off(selection: Any) -> Any:
     return None
 
 
+def _native_ollama(selection: Any) -> tuple[str, Any]:
+    """``(litellm model, api_base)``, with ``ollama@…`` entries on Ollama's native API.
+
+    Catalog entries point at Ollama's OpenAI-compatible ``/v1`` endpoint and
+    become ``openai/<model>``, where ``think`` is not honoured: a reasoning
+    model (gemma4, qwen3.x) then spends the whole intent budget thinking and
+    the call returns empty content. ``ollama/<model>`` on the bare host takes
+    the ``/api/chat`` path, where ``think: false`` works.
+    """
+    model = str(selection.litellm_model or "")
+    api_base = selection.api_base
+    provider = str(getattr(selection, "provider", "") or "").lower()
+    if provider != "ollama" or not model.startswith("openai/"):
+        return model, api_base
+    base = str(api_base or "").rstrip("/")
+    if base.endswith("/v1"):
+        base = base[: -len("/v1")]
+    return "ollama/" + model[len("openai/") :], base or None
+
+
 def _call_kwargs(selection: Any) -> dict[str, Any]:
     from pawn_agent.utils.model_catalog import completion_headers  # noqa: PLC0415
 
-    kwargs: dict[str, Any] = {"model": selection.litellm_model, "api_base": selection.api_base}
+    model, api_base = _native_ollama(selection)
+    kwargs: dict[str, Any] = {"model": model, "api_base": api_base}
     if selection.api_key:
         kwargs["api_key"] = selection.api_key
     headers = completion_headers(selection, _SESSION)
     if headers:
         kwargs["extra_headers"] = headers
-    think = _reasoning_off(selection)
+    think = False if model.startswith("ollama/") else _reasoning_off(selection)
     if think is not None:
         kwargs["think"] = think
     return kwargs
@@ -450,19 +475,71 @@ def parse_prompts(raw: str) -> dict[str, str]:
 
 
 _asr = EdgeASR()
+# NeMo models are not safe to call from several threads at once.
+_server_asr_lock = threading.Lock()
+
+
+def server_transcribe(
+    engine: Any, audio: Any, *, language: str = "", languages: tuple[str, ...] = ()
+) -> dict[str, Any]:
+    """Decode with the shared ``TranscriptionEngine`` (Parakeet or large-v3).
+
+    It takes no prompt and reports no language: with ``language`` (or a single
+    entry in ``languages``) that one is echoed with probability 1.0, otherwise
+    ``language`` is ``null`` and the assistant tells the languages apart by the
+    words.
+    """
+    import os  # noqa: PLC0415
+    import tempfile  # noqa: PLC0415
+
+    import numpy as np  # noqa: PLC0415
+
+    pcm = (np.clip(np.asarray(audio, dtype=np.float32), -1.0, 1.0) * 32767.0).astype(np.int16)
+    fd, path = tempfile.mkstemp(suffix=".wav", prefix="edge-asr-")
+    try:
+        with os.fdopen(fd, "wb") as fh, wave.open(fh, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(16000)
+            wav.writeframes(pcm.tobytes())
+        with _server_asr_lock:
+            results = engine.transcribe([path], include_timestamps=False)
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+    text = str((results[0] if results else {}).get("text") or "").strip()
+    if not language and len(languages) == 1:
+        language = languages[0]
+    return {"text": text, "language": language or None, "language_prob": 1.0 if language else 0.0}
+
+
+def server_asr_label(engine: Any) -> str:
+    if getattr(engine, "backend", "") == "whisper":
+        return f"faster-whisper/{getattr(engine, 'whisper_model_name', 'large-v3')}"
+    return str(getattr(engine, "model_name", "") or ASR_SERVER)
+
+
+def warm_server_asr(engine: Any) -> None:
+    """Load the shared engine's model without decoding anything."""
+    if getattr(engine, "backend", "") == "whisper":
+        engine._initialize_whisper_model()
+    else:
+        engine._initialize_model()
 
 
 def resolve_asr_size(cfg: Any, requested: Optional[str]) -> str:
     text = (requested or "").strip().lower()
     if text:
-        if text not in ASR_SIZES:
+        if text not in ASR_MODELS:
             raise HTTPException(
                 status_code=422,
-                detail={"message": f"unknown ASR model {text!r}", "models": list(ASR_SIZES)},
+                detail={"message": f"unknown ASR model {text!r}", "models": list(ASR_MODELS)},
             )
         return text
     size = str(_edge(cfg).asr_model or "small").strip().lower()
-    return size if size in ASR_SIZES else "small"
+    return size if size in ASR_MODELS else "small"
 
 
 def decode_wav(data: bytes) -> Any:
@@ -497,6 +574,7 @@ def build_router(
     get_cfg: Callable[..., Any],
     require_token: Callable[..., Any],
     get_tts_engine: Optional[Callable[[Any], Any]] = None,
+    get_transcription_engine: Optional[Callable[[Any], Any]] = None,
 ) -> APIRouter:
     router = APIRouter(prefix=PREFIX, tags=["edge"], dependencies=[Depends(require_token)])
     warming: set[str] = set()
@@ -539,6 +617,28 @@ def build_router(
         per_language = parse_prompts(prompts)
         audio = decode_wav(await file.read())
         started = time.perf_counter()
+        if size == ASR_SERVER:
+            if get_transcription_engine is None:
+                raise HTTPException(
+                    status_code=422, detail="this server has no transcription engine"
+                )
+            try:
+                engine = get_transcription_engine(cfg)
+                out = await asyncio.to_thread(
+                    server_transcribe,
+                    engine,
+                    audio,
+                    language=language.strip().lower(),
+                    languages=allowed,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("edge ASR (%s) failed: %s", ASR_SERVER, exc)
+                raise HTTPException(status_code=502, detail=f"ASR failed: {exc}") from exc
+            return {
+                **out,
+                "ms": round((time.perf_counter() - started) * 1000.0, 1),
+                "model": server_asr_label(engine),
+            }
         try:
             out = await asyncio.to_thread(
                 _asr.transcribe,
@@ -586,6 +686,10 @@ def build_router(
             size = resolve_asr_size(cfg, body.asr_model)
         except HTTPException:
             size = resolve_asr_size(cfg, None)
+        if size == ASR_SERVER:
+            if get_transcription_engine is not None:
+                warm_server_asr(get_transcription_engine(cfg))
+            return
         _asr.model(cfg, size)
 
     warmers = {"llm": _warm_llm, "tts": _warm_tts, "asr": _warm_asr}

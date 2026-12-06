@@ -183,6 +183,36 @@ def test_reasoning_is_switched_off(monkeypatch: pytest.MonkeyPatch, model: str, 
     assert seen[0].get("think", None) == think
 
 
+def test_ollama_v1_catalog_entry_uses_native_api(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A real ``ollama@…`` entry is ``openai/<model>`` on ``…:11434/v1``, where
+    ``think`` is ignored and a reasoning model returns empty intent JSON."""
+    seen: list[dict] = []
+
+    def selection(_cfg: Any, model_id: str) -> SimpleNamespace:
+        return SimpleNamespace(
+            catalog_id=model_id,
+            litellm_model="openai/gemma3:1b",
+            api_base="http://localhost:11434/v1/",
+            api_key="ollama",
+            user_agent=None,
+            provider="ollama",
+        )
+
+    def fake_complete(**kwargs: Any) -> dict:
+        seen.append(kwargs)
+        return {"content": '{"intent": "radio.play", "station": "bbc radio 2"}'}
+
+    monkeypatch.setattr(edge_api, "_selection", selection)
+    monkeypatch.setattr(edge_api, "complete", fake_complete)
+    body = {"system": "s", "text": "riproduci bbc radio 2", "schema": {}, "model": "ollama@gemma3:1b"}
+    resp = _client().post("/v1/pawn/edge/intent", json=body, headers=AUTH)
+    assert resp.status_code == 200
+    assert resp.json()["content"] == {"intent": "radio.play", "station": "bbc radio 2"}
+    assert seen[0]["model"] == "ollama/gemma3:1b"
+    assert seen[0]["api_base"] == "http://localhost:11434"
+    assert seen[0]["think"] is False
+
+
 def test_intent_unknown_model_is_422() -> None:
     golden = json.loads((CONTRACTS / "intent.json").read_text(encoding="utf-8"))["unknown_model"]
     body = {"system": "s", "text": "t", "schema": {}, "model": "ollama@nope"}
@@ -420,7 +450,7 @@ def test_asr_rejects_unknown_size_and_bad_wav(whisper: dict[str, FakeWhisper]) -
         headers=AUTH,
     )
     assert resp.status_code == 422
-    assert resp.json()["detail"]["models"] == list(edge_api.ASR_SIZES)
+    assert resp.json()["detail"]["models"] == list(edge_api.ASR_MODELS)
     resp = client.post(
         "/v1/pawn/edge/asr", files={"file": ("x.wav", b"not a wav", "audio/wav")}, headers=AUTH
     )
@@ -470,3 +500,77 @@ def test_warm_returns_at_once_and_starts_parts(
     assert sorted(c["model"] for c in pinged) == ["ollama/gemma3:1b", "ollama/gemma3:4b"]
     assert all(c["max_tokens"] == 1 for c in pinged)
     assert "small" in whisper
+
+
+class FakeEngine:
+    backend = "nemo"
+    model_name = "nvidia/parakeet-tdt-0.6b-v3"
+
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+        self.loaded = False
+
+    def transcribe(self, paths: list[str], include_timestamps: bool = True) -> list[dict]:
+        with wave.open(paths[0], "rb") as w:
+            rate, frames = w.getframerate(), w.getnframes()
+        self.calls.append({"rate": rate, "frames": frames, "ts": include_timestamps})
+        return [{"text": " Riproduci stress fracture from the library. "}]
+
+    def _initialize_model(self) -> None:
+        self.loaded = True
+
+
+@pytest.fixture
+def engine(monkeypatch: pytest.MonkeyPatch) -> FakeEngine:
+    fake = FakeEngine()
+    monkeypatch.setattr(api_server, "_get_transcription_engine", lambda _cfg: fake)
+    return fake
+
+
+def _parakeet_client(cfg: SimpleNamespace | None = None) -> TestClient:
+    from fastapi import FastAPI
+
+    app = FastAPI()
+    app.include_router(
+        edge_api.build_router(
+            lambda: cfg or _cfg(), lambda: None, None, api_server._get_transcription_engine
+        )
+    )
+    return TestClient(app)
+
+
+def test_asr_parakeet(engine: FakeEngine, whisper: dict[str, FakeWhisper]) -> None:
+    client = _parakeet_client()
+    resp = client.post(
+        "/v1/pawn/edge/asr",
+        data={"model": "parakeet", "languages": "it,en", "prompts": json.dumps({"it": "luce"})},
+        files={"file": ("utt.wav", _wav(1.0, rate=48000, channels=2), "audio/wav")},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["text"] == "Riproduci stress fracture from the library."
+    assert body["model"] == "nvidia/parakeet-tdt-0.6b-v3"
+    assert body["language"] is None and body["language_prob"] == 0.0
+    assert engine.calls == [{"rate": 16000, "frames": 16000, "ts": False}]
+    assert not whisper  # no edge Whisper loaded
+
+    resp = client.post(
+        "/v1/pawn/edge/asr",
+        data={"model": "parakeet", "languages": "it"},
+        files={"file": ("utt.wav", _wav(), "audio/wav")},
+    )
+    assert resp.json()["language"] == "it" and resp.json()["language_prob"] == 1.0
+
+
+def test_asr_parakeet_as_default_and_warm(engine: FakeEngine, whisper: dict[str, FakeWhisper]) -> None:
+    client = _parakeet_client(_cfg(asr_model="parakeet"))
+    resp = client.post("/v1/pawn/edge/asr", files={"file": ("utt.wav", _wav(), "audio/wav")})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["model"] == "nvidia/parakeet-tdt-0.6b-v3"
+    with client:
+        warm = client.post("/v1/pawn/edge/warm", json={"parts": ["asr"]})
+        assert warm.json()["parts"] == ["asr"]
+        deadline = time.monotonic() + 2.0
+        while not engine.loaded and time.monotonic() < deadline:
+            time.sleep(0.01)
+    assert engine.loaded and not whisper

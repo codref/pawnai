@@ -369,7 +369,7 @@ edge:
   phrase_model: ""          # empty → same chain as intent_model
   intent_max_tokens: 96
   # faster-whisper for spoken commands: tiny | base | small | medium.
-  asr_model: small
+  asr_model: small          # tiny | base | small | medium | parakeet (the server-wide engine)
   asr_device: auto
   asr_compute_type: int8
   asr_idle_minutes: 10      # unload an idle edge Whisper model (0 = keep)
