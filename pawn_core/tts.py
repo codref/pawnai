@@ -23,13 +23,75 @@ from __future__ import annotations
 import io
 import logging
 import threading
-from typing import Dict, Optional
+import time
+import subprocess
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
 logger = logging.getLogger(__name__)
 
 _DEFAULT_SAMPLE_RATE = 24000  # Kokoro native output rate
+
+# When no GPU has room (another process, e.g. a local LLM, usually holds
+# them), synthesise on CPU for this long before looking at the GPUs again.
+_CPU_FALLBACK_SECONDS = 600.0
+
+# Free memory a GPU needs before Kokoro is loaded there: weights, CUDA
+# context and decoder activations come to roughly 1.5-2 GiB.
+_MIN_FREE_MIB = 1536
+
+
+def _cuda_free_mib() -> Optional[Dict[int, int]]:
+    """Free memory (MiB) per visible CUDA device, keyed by torch index.
+
+    Reads ``nvidia-smi`` so that no CUDA context is created on GPUs this
+    process does not use, and maps its rows to torch indices by UUID (which
+    honours ``CUDA_VISIBLE_DEVICES`` and device ordering). ``None`` when the
+    numbers cannot be read.
+    """
+    try:
+        import torch  # noqa: PLC0415
+
+        count = torch.cuda.device_count()
+        if count == 0:
+            return None
+        uuids = {
+            "GPU-" + str(torch.cuda.get_device_properties(i).uuid): i
+            for i in range(count)
+        }
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=uuid,memory.free", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=True,
+        ).stdout
+    except Exception as exc:
+        logger.debug("TTS: cannot read GPU free memory: %s", exc)
+        return None
+    free: Dict[int, int] = {}
+    for line in out.splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) == 2 and parts[0] in uuids:
+            try:
+                free[uuids[parts[0]]] = int(float(parts[1]))
+            except ValueError:
+                continue
+    return free or None
+
+
+def _is_cuda_oom(exc: BaseException) -> bool:
+    """True when *exc* is a CUDA out-of-memory error."""
+    try:
+        import torch  # noqa: PLC0415
+
+        if isinstance(exc, torch.OutOfMemoryError):
+            return True
+    except Exception:
+        pass
+    msg = str(exc).lower()
+    return "cuda" in msg and "out of memory" in msg
 
 # BCP-47 / common aliases → Kokoro lang_code
 # Authoritative set from kokoro.pipeline.LANG_CODES + ALIASES
@@ -88,7 +150,9 @@ class TTSEngine:
         self.device = device
         self.language_id = language_id
         self.voice = voice
-        self._pipelines: Dict[str, object] = {}
+        self._pipelines: Dict[Tuple[str, str], object] = {}
+        self._gpu_device: Optional[str] = None
+        self._cpu_fallback_until = 0.0
         self._lock = threading.Lock()
 
     # ------------------------------------------------------------------
@@ -111,22 +175,66 @@ class TTSEngine:
         """Map an OpenAI voice name to a Kokoro ID; pass through if already native."""
         return _VOICE_MAP.get(voice, voice)
 
-    def _get_pipeline(self, lang_code: str) -> object:
-        """Return a cached :class:`KPipeline` for *lang_code*, creating it if needed."""
-        if lang_code in self._pipelines:
-            return self._pipelines[lang_code]
+    def _get_pipeline(self, lang_code: str, device: Optional[str] = None) -> object:
+        """Return a cached :class:`KPipeline` for *lang_code* on *device*."""
+        key = (device or self.device, lang_code)
+        if key in self._pipelines:
+            return self._pipelines[key]
         with self._lock:
-            if lang_code not in self._pipelines:
+            if key not in self._pipelines:
                 from kokoro import KPipeline  # noqa: PLC0415
 
                 logger.info(
-                    "Loading Kokoro pipeline lang_code=%s on %s", lang_code, self.device
+                    "Loading Kokoro pipeline lang_code=%s on %s", lang_code, key[0]
                 )
-                self._pipelines[lang_code] = KPipeline(
-                    lang_code=lang_code, device=self.device
-                )
+                self._pipelines[key] = KPipeline(lang_code=lang_code, device=key[0])
                 logger.info("Kokoro pipeline lang_code=%s ready", lang_code)
-            return self._pipelines[lang_code]
+            return self._pipelines[key]
+
+    def _run(self, lang_code: str, device: str, text: str, voice_id: str, speed: float) -> list:
+        pipeline = self._get_pipeline(lang_code, device)
+        return [
+            result.audio
+            for result in pipeline(text, voice=voice_id, speed=speed)  # type: ignore[operator]
+            if result.audio is not None
+        ]
+
+    def _drop_device(self, device: str) -> None:
+        """Free the pipelines on *device* (after an OOM) so others get the memory."""
+        with self._lock:
+            for key in [k for k in self._pipelines if k[0] == device]:
+                del self._pipelines[key]
+        try:
+            import torch  # noqa: PLC0415
+
+            torch.cuda.empty_cache()
+        except Exception:
+            pass
+
+    def _pick_gpu(self, exclude: Sequence[str] = ()) -> Optional[str]:
+        """Choose the CUDA device to run on, or ``None`` to use CPU.
+
+        An explicit index in the config (``cuda:1``) is tried first as given.
+        A bare ``cuda`` takes the visible GPU with the most free memory, as
+        long as it has at least ``_MIN_FREE_MIB``; when free memory cannot be
+        read, plain ``cuda`` is used once.  Devices in *exclude* (those that
+        just ran out of memory) are skipped.
+        """
+        if ":" in self.device and self.device not in exclude:
+            return self.device
+        free = _cuda_free_mib()
+        if free is None:
+            return self.device if not exclude else None
+        candidates = {
+            f"cuda:{i}": mib
+            for i, mib in free.items()
+            if f"cuda:{i}" not in exclude
+            and not (i == 0 and "cuda" in exclude)
+            and mib >= _MIN_FREE_MIB
+        }
+        if not candidates:
+            return None
+        return max(candidates, key=lambda d: candidates[d])
 
     # ------------------------------------------------------------------
     # Public API
@@ -167,13 +275,10 @@ class TTSEngine:
 
         lang_code = self._resolve_lang(language_id or self.language_id)
         voice_id = self._resolve_voice(voice or self.voice)
-        pipeline = self._get_pipeline(lang_code)
-
-        chunks = [
-            result.audio
-            for result in pipeline(text, voice=voice_id, speed=speed)  # type: ignore[operator]
-            if result.audio is not None
-        ]
+        if not self.device.startswith("cuda"):
+            chunks = self._run(lang_code, self.device, text, voice_id, speed)
+        else:
+            chunks = self._run_cuda(lang_code, text, voice_id, speed)
         if not chunks:
             raise RuntimeError("Kokoro pipeline produced no audio output.")
 
@@ -181,6 +286,34 @@ class TTSEngine:
         buf = io.BytesIO()
         sf.write(buf, audio_np, _DEFAULT_SAMPLE_RATE, format="WAV")
         return buf.getvalue()
+
+    def _run_cuda(self, lang_code: str, text: str, voice_id: str, speed: float) -> list:
+        """Run on a GPU, moving to another GPU and then to CPU on out-of-memory."""
+        if time.monotonic() < self._cpu_fallback_until:
+            return self._run(lang_code, "cpu", text, voice_id, speed)
+
+        tried: List[str] = []
+        device = self._gpu_device or self._pick_gpu()
+        while device is not None:
+            try:
+                chunks = self._run(lang_code, device, text, voice_id, speed)
+                self._gpu_device = device
+                return chunks
+            except Exception as exc:
+                if not _is_cuda_oom(exc):
+                    raise
+                logger.warning("TTS: CUDA out of memory on %s", device)
+                self._drop_device(device)
+                tried.append(device)
+                device = self._pick_gpu(exclude=tried)
+
+        if self._gpu_device is not None or tried:
+            logger.warning(
+                "TTS: no GPU has room, using CPU for %.0fs", _CPU_FALLBACK_SECONDS
+            )
+        self._gpu_device = None
+        self._cpu_fallback_until = time.monotonic() + _CPU_FALLBACK_SECONDS
+        return self._run(lang_code, "cpu", text, voice_id, speed)
 
     def unload(self) -> None:
         """Release all cached pipeline weights from GPU/CPU memory.
@@ -190,6 +323,7 @@ class TTSEngine:
         reload the required pipeline.
         """
         with self._lock:
+            self._gpu_device = None
             if not self._pipelines:
                 return
             count = len(self._pipelines)

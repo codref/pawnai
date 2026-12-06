@@ -56,6 +56,10 @@ class PatchRequest(BaseModel):
     collection: Optional[str] = None
     position: Optional[float] = None
     accept_tags: bool = False
+    artist: Optional[str] = None
+    album: Optional[str] = None
+    filename: Optional[str] = None
+    rename_files: bool = True
 
 
 class BulkRequest(BaseModel):

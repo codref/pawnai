@@ -1991,6 +1991,13 @@ export interface LibraryPatch {
   collection?: string;
   position?: number;
   accept_tags?: boolean;
+  /** Audio items: track artist / album. */
+  artist?: string;
+  album?: string;
+  /** Audio items: new media file name (extension kept). */
+  filename?: string;
+  /** A new title also renames the note (and a track's file); false keeps them. */
+  rename_files?: boolean;
 }
 
 export type LibraryBulkOp =

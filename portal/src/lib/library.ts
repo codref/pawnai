@@ -2,6 +2,8 @@
 // tokens, the keyboard/shift-click selection model, and small formatters.
 // Pure functions so they are unit-tested (library.test.ts).
 
+import type { LibraryShelf } from "@/api";
+
 /** Drag payload type for library rows (JSON list of ids). */
 export const DRAG_TYPE = "application/x-pawn-library";
 
@@ -119,7 +121,7 @@ export function ledOf(item: {
   return "unread";
 }
 
-export const SHELF_LABELS: Record<string, string> = {
+export const SHELF_LABELS: Record<LibraryShelf, string> = {
   all: "All",
   intake: "Intake",
   untagged: "Untagged",
@@ -127,5 +129,6 @@ export const SHELF_LABELS: Record<string, string> = {
   dead: "Dead / changed",
   stale: "Stale",
   listen: "Listen queue",
+  music: "Music",
   archived: "Archived",
 };

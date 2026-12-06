@@ -3,9 +3,9 @@
 // title, tags (enrich's picks show dashed; ✕ rejects one so enrich learns),
 // collection and status, and shows summary, key points, the narration deck
 // and enrich's terminal log. READ shows the saved article in the reader slate.
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { Notify } from "quasar";
-import { api, type LibraryNote } from "@/api";
+import { api, type LibraryNote, type LibraryPatch } from "@/api";
 import { errorText } from "@/lib/errors";
 import { ageLabel } from "@/lib/library";
 import { openPreview } from "@/lib/linkPreview";
@@ -15,13 +15,27 @@ import { useLibraryStore } from "@/stores/library";
 import ReaderView from "@/components/ReaderView.vue";
 import AudioDeck from "./AudioDeck.vue";
 import ListenButton from "@/components/library/ListenButton.vue";
+import SegmentedControl from "@/components/SegmentedControl.vue";
+import type { SegmentOption } from "@/lib/segment";
 
 const lib = useLibraryStore();
 const note = ref<LibraryNote | null>(null);
 const loadingNote = ref(false);
 const title = ref("");
+const artist = ref("");
+const album = ref("");
+const fileStem = ref("");
 const busy = ref("");
+const editing = ref(false);
+const saving = ref(false);
+const titleInput = ref<{ focus: () => void; select: () => void } | null>(null);
 let ticket = 0;
+
+const statusOptions: SegmentOption<"unread" | "read" | "archived">[] = [
+  { value: "unread", label: "Unread", icon: "radio_button_unchecked", tooltip: "Not read yet: stays on the Inbox shelf" },
+  { value: "read", label: "Read", icon: "done", tooltip: "Read: leaves the Inbox shelf" },
+  { value: "archived", label: "Archived", icon: "inventory_2", tooltip: "Archived: hidden from shelves and from assistants" },
+];
 
 const item = computed(() => lib.focused);
 const tab = computed({
@@ -36,6 +50,7 @@ watch(
   () => item.value?.id,
   async (id) => {
     title.value = item.value?.title ?? "";
+    editing.value = false;
     note.value = null;
     if (!id) return;
     const mine = ++ticket;
@@ -54,13 +69,84 @@ watch(
 
 watch(
   () => item.value?.title,
-  (t) => (title.value = t ?? ""),
+  (t) => {
+    if (!editing.value) title.value = t ?? "";
+  },
 );
 
-function saveTitle(): void {
-  const it = item.value;
-  if (it && title.value.trim() && title.value.trim() !== it.title) void lib.patch(it.id, { title: title.value.trim() });
+const isTrack = computed(() => item.value?.kind === "audio");
+const fileExt = computed(() => {
+  const path = item.value?.audio_path ?? "";
+  return path.includes(".") ? path.slice(path.lastIndexOf(".") + 1) : "";
+});
+
+function stemOf(path: string): string {
+  const base = path.slice(path.lastIndexOf("/") + 1);
+  return base.includes(".") ? base.slice(0, base.lastIndexOf(".")) : base;
 }
+
+
+const fileName = computed(() => {
+  const path = item.value?.audio_path ?? "";
+  return path.slice(path.lastIndexOf("/") + 1);
+});
+
+function duration(seconds: number | null | undefined): string {
+  if (!seconds) return "";
+  const s = Math.round(seconds);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+function resetForm(): void {
+  const it = item.value;
+  title.value = it?.title ?? "";
+  artist.value = it?.artist ?? "";
+  album.value = it?.album ?? "";
+  fileStem.value = stemOf(it?.audio_path ?? "");
+}
+
+// Renaming is rare: the pencil (or F2) opens the panel; Save sends only what
+// changed. A new title also renames the vault note and, for an uploaded
+// track, its file to "Artist - Title" unless File says otherwise.
+async function startEdit(): Promise<void> {
+  resetForm();
+  editing.value = true;
+  await nextTick();
+  titleInput.value?.focus();
+  titleInput.value?.select();
+}
+
+function cancelEdit(): void {
+  if (saving.value) return;
+  resetForm();
+  editing.value = false;
+}
+
+async function saveEdit(): Promise<void> {
+  const it = item.value;
+  if (!it) return;
+  const body: LibraryPatch = {};
+  if (title.value.trim() && title.value.trim() !== it.title) body.title = title.value.trim();
+  if (isTrack.value) {
+    if (artist.value.trim() !== (it.artist ?? "")) body.artist = artist.value.trim();
+    if (album.value.trim() !== (it.album ?? "")) body.album = album.value.trim();
+    if (fileStem.value.trim() && fileStem.value.trim() !== stemOf(it.audio_path)) body.filename = fileStem.value.trim();
+  }
+  if (!Object.keys(body).length) {
+    editing.value = false;
+    return;
+  }
+  // Moving the note and the file takes a moment: keep the panel up, locked,
+  // until the server answers; on an error the edits stay for another try.
+  saving.value = true;
+  try {
+    if ((await lib.patch(it.id, body)) && item.value?.id === it.id) editing.value = false;
+  } finally {
+    saving.value = false;
+  }
+}
+
+defineExpose({ startEdit });
 
 function setTags(tags: string[]): void {
   const it = item.value;
@@ -129,32 +215,71 @@ function ask(): void {
       </div>
 
       <div v-if="tab === 'info'" class="insp__body">
-        <q-input v-model="title" dense borderless autogrow class="insp__title" @blur="saveTitle" @keydown.enter.prevent="saveTitle" />
-        <div class="insp__meta age">
-          <span>{{ item.site }}</span>
-          <span v-if="item.author"> · {{ item.author }}</span>
-          <span v-if="item.published"> · {{ item.published.slice(0, 10) }}</span>
-          <span> · {{ item.reading_minutes }} min</span>
-          <span> · saved {{ ageLabel(item.saved_at) }} ago</span>
+        <div class="insp__head">
+          <h2 class="insp__title">{{ item.title }}</h2>
+          <q-spinner-dots v-if="saving" size="18px" class="insp__edit insp__edit--on" />
+          <q-btn v-else flat dense round size="sm" icon="edit" class="insp__edit" :class="{ 'insp__edit--on': editing }" @click="editing ? cancelEdit() : startEdit()">
+            <q-tooltip>Rename (F2)</q-tooltip>
+          </q-btn>
         </div>
-        <a :href="item.url" target="_blank" rel="noopener noreferrer" class="insp__url ellipsis">{{ item.url }}</a>
+        <div v-if="isTrack" class="insp__meta age">
+          <span v-if="item.artist">{{ item.artist }}</span>
+          <span v-if="item.album"> · {{ item.album }}</span>
+          <span v-if="item.audio_seconds"> · {{ duration(item.audio_seconds) }}</span>
+          <span> · added {{ ageLabel(item.saved_at) }} ago</span>
+          <div class="insp__file ellipsis">{{ fileName }}</div>
+        </div>
+        <template v-else>
+          <div class="insp__meta age">
+            <span>{{ item.site }}</span>
+            <span v-if="item.author"> · {{ item.author }}</span>
+            <span v-if="item.published"> · {{ item.published.slice(0, 10) }}</span>
+            <span> · {{ item.reading_minutes }} min</span>
+            <span> · saved {{ ageLabel(item.saved_at) }} ago</span>
+          </div>
+          <a :href="item.url" target="_blank" rel="noopener noreferrer" class="insp__url ellipsis">{{ item.url }}</a>
+        </template>
 
-        <div class="insp__row">
-          <q-btn-toggle
-            :model-value="item.status"
-            dense
-            unelevated
-            no-caps
-            size="sm"
-            toggle-color="primary"
-            :options="[
-              { label: 'Unread', value: 'unread' },
-              { label: 'Read', value: 'read' },
-              { label: 'Archived', value: 'archived' },
-            ]"
-            @update:model-value="(s) => lib.patch(item!.id, { status: s })"
-          />
-        </div>
+        <form v-if="editing" class="insp__rename" :class="{ 'insp__rename--busy': saving }" :aria-busy="saving" @submit.prevent="saveEdit" @keydown.esc.stop.prevent="cancelEdit">
+          <div class="sub-label insp__label insp__label--tight">Rename</div>
+          <label class="insp__field">
+            <span class="age">title</span>
+            <input ref="titleInput" v-model="title" class="insp__in" :disabled="saving" spellcheck="false" />
+          </label>
+          <template v-if="isTrack">
+            <label class="insp__field">
+              <span class="age">artist</span>
+              <input v-model="artist" class="insp__in" :disabled="saving" spellcheck="false" />
+            </label>
+            <label class="insp__field">
+              <span class="age">album</span>
+              <input v-model="album" class="insp__in" :disabled="saving" spellcheck="false" />
+            </label>
+            <label class="insp__field">
+              <span class="age">file</span>
+              <input v-model="fileStem" class="insp__in" :disabled="saving" spellcheck="false" />
+              <span class="age">.{{ fileExt }}</span>
+            </label>
+          </template>
+          <div class="insp__hint age">
+            The note{{ isTrack ? " and the file follow" : " follows" }} the title{{ isTrack ? ' ("Artist - Title"), unless you set file' : "" }}.
+          </div>
+          <div class="insp__rename-actions">
+            <span v-if="saving" class="insp__saving">&gt; renaming<span class="caret">_</span></span>
+            <q-btn flat dense no-caps size="sm" label="Cancel" :disable="saving" @click="cancelEdit" />
+            <q-btn unelevated dense no-caps size="sm" color="primary" label="Save" type="submit" :loading="saving" />
+          </div>
+        </form>
+
+        <div class="sub-label insp__label">Status</div>
+        <SegmentedControl
+          :model-value="item.status"
+          :options="statusOptions"
+          size="sm"
+          stretch
+          aria-label="Reading status"
+          @update:model-value="(s) => lib.patch(item!.id, { status: s })"
+        />
 
         <div class="sub-label insp__label">Tags</div>
         <q-select
@@ -321,8 +446,13 @@ function ask(): void {
   min-height: 0;
 }
 .insp__title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
   font-size: 16px;
   font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 .insp__meta {
   font-size: 11px;
@@ -334,8 +464,96 @@ function ask(): void {
   color: var(--pawn-muted);
   margin: 2px 0 8px;
 }
-.insp__row {
-  margin: 6px 0;
+.insp__head {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+}
+.insp__edit {
+  flex: none;
+  margin-top: 2px;
+  color: var(--pawn-muted);
+  opacity: 0.35;
+  transition: opacity 0.15s;
+}
+.insp__head:hover .insp__edit,
+.insp__edit:focus-visible,
+.insp__edit--on {
+  opacity: 1;
+}
+.insp__edit--on {
+  color: var(--pawn-neon, var(--q-primary));
+}
+.insp__file {
+  font-family: var(--pawn-mono);
+  font-size: 11px;
+  opacity: 0.8;
+}
+.insp__rename {
+  margin: 10px 0 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--pawn-border);
+  border-left: 2px solid var(--pawn-neon, var(--q-primary));
+  background: var(--pawn-chip);
+}
+.insp__label--tight {
+  margin-top: 0;
+}
+.insp__field {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 3px 0;
+  font-family: var(--pawn-mono);
+  font-size: 12px;
+}
+.insp__field > .age:first-child {
+  width: 46px;
+  flex: none;
+  text-align: right;
+}
+.insp__in {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  border-bottom: 1px solid var(--pawn-border);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 2px 0;
+  outline: none;
+}
+.insp__in:focus {
+  border-bottom-color: var(--pawn-neon, var(--q-primary));
+}
+/* .age is a one-line right-aligned stamp elsewhere; here it wraps. */
+.insp__meta,
+.insp__hint {
+  white-space: normal;
+  text-align: left;
+  margin-left: 0;
+  overflow-wrap: anywhere;
+}
+.insp__hint {
+  margin: 6px 0 0 54px;
+  font-size: 11px;
+}
+.insp__rename--busy .insp__in {
+  opacity: 0.55;
+}
+.insp__saving {
+  margin-right: auto;
+  align-self: center;
+  font-family: var(--pawn-mono);
+  font-size: 11px;
+  color: var(--pawn-neon, var(--q-primary));
+}
+.insp__rename-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 6px;
 }
 .insp__label {
   margin: 14px 0 4px;

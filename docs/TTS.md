@@ -51,7 +51,7 @@ directly (e.g. `if_sara` for Italian, `ff_siwis` for French).
 models:
   tts_language: en          # default BCP-47 language code
   tts_voice: af_heart       # default voice (OpenAI alias or native Kokoro ID)
-  tts_device: cpu           # "cpu" or "cuda" (see note below)
+  tts_device: cpu           # "cpu", "cuda" (freest GPU) or "cuda:N" (see notes below)
   tts_idle_timeout_minutes: 10
   hf_cache_dir: /data/hf_cache  # optional; overrides HF_HUB_CACHE for all HF model downloads
 ```
@@ -67,6 +67,14 @@ models, and embedding models too, not just TTS.
 > compute capability. RTX 40-series and earlier work with the standard PyTorch
 > wheel. RTX 50-series (Blackwell, sm_120) requires a nightly or future
 > PyTorch release — use `tts_device: cpu` in the meantime.
+
+**GPU choice and fallback.** With `tts_device: cuda` Kokoro loads on the
+visible GPU with the most free memory (read from `nvidia-smi`, at least
+1.5 GiB) and stays there. `cuda:N` pins one GPU. On a CUDA out-of-memory
+error (typically a local LLM filling the cards) the request is retried on
+another GPU that has room, then on CPU; after that Kokoro stays on CPU for
+10 minutes before looking at the GPUs again. If no GPU has room when it
+loads, it goes straight to CPU.
 
 ## API
 

@@ -126,7 +126,8 @@ you upload to keep and listen to, such as music, podcasts or a talk.
   or `POST /v1/portal/library/upload` (multipart `file`, optional
   `collection`, `tags`, `title`). Accepted: mp3, m4a, aac, ogg, opus, flac,
   wav, webm, up to `library.max_upload_mb`.
-- The file is stored as is under `{library.dir}/media/{id}.{ext}`; it is
+- The file is stored as is under `{library.dir}/media/{id}.{ext}` (until it
+  is renamed, below); it is
   never transcribed (audio sent to `/v1/jobs/upload` still becomes a
   diarization session). Title, artist, album, track number and duration come
   from the file's tags (`mutagen` when installed, else `ffprobe`); the track
@@ -137,7 +138,15 @@ you upload to keep and listen to, such as music, podcasts or a talk.
   items; there is nothing to narrate.
 - Shelves: **Music** = audio items; **Listen** = narrated articles. The query
   language takes `kind:audio` / `kind:article`; free words also match artist,
-  album and collection.
+  album, collection and file name.
+- Renaming: edit the title in the inspector (or press F2), and for a track
+  the Artist, Album and File fields. A new title (or artist/album) renames
+  the vault note to `{date} {title}.md` and the track's file to
+  `media/{artist} - {title}.{ext}` (`(2)` on a clash), and rewrites the
+  note's heading. File gives a name of your own (the extension is kept).
+  `PATCH /{id}` takes `title`, `artist`, `album`, `filename`, and
+  `rename_files: false` to change the title only. Narration audio
+  (`audio/{id}.mp3`) keeps its name.
 
 ## Voice playback
 

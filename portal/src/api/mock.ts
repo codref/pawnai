@@ -1532,6 +1532,17 @@ export class MockApi implements PortalApi {
     const item = this.library.get(id);
     if (!item) throw new HttpError(404, "no library item");
     if (body.title) item.title = body.title;
+    if (item.kind === "audio") {
+      if (body.artist !== undefined) item.artist = item.author = body.artist;
+      if (body.album !== undefined) item.album = item.site = body.album;
+      const ext = item.audio_path.split(".").pop() ?? "mp3";
+      const stem = body.filename
+        ? body.filename.replace(new RegExp(`\\.${ext}$`, "i"), "")
+        : body.title || body.artist !== undefined
+          ? (item.artist ? `${item.artist} - ${item.title}` : item.title)
+          : "";
+      if (stem) item.audio_path = `Pawn/Library/media/${stem}.${ext}`;
+    }
     if (body.status) {
       item.status = body.status;
       item.read_at = body.status === "read" ? new Date().toISOString() : body.status === "unread" ? null : item.read_at;

@@ -101,6 +101,49 @@ def test_upload_creates_an_audio_item_once(env: SimpleNamespace) -> None:
         library.add_audio_item(env.cfg, TRACK, "notes.txt", probe=_probe())
 
 
+def test_rename_audio_item_moves_note_and_file(env: SimpleNamespace) -> None:
+    item, _ = library.add_audio_item(env.cfg, TRACK, "track01.mp3", probe=_probe())
+    assert item["title"] == "track01"
+    old_note, old_media = item["note_path"], item["audio_path"]
+    got = library.patch(
+        env.cfg, item["id"], {"title": "So What", "artist": "Miles Davis", "album": "Kind of Blue"}
+    )
+    assert got["title"] == "So What" and got["artist"] == "Miles Davis"
+    assert got["album"] == "Kind of Blue" and got["author"] == "Miles Davis"
+    assert got["note_path"].endswith(" So What.md") and got["note_path"] != old_note
+    assert got["audio_path"] == "Pawn/Library/media/Miles Davis - So What.mp3"
+    assert not env.store.exists(old_note) and not env.store.exists(old_media)
+    assert env.store.read_bytes(got["audio_path"]) == TRACK
+    note = env.store.read(got["note_path"])
+    assert "# So What" in note and "- Artist: Miles Davis" in note
+    assert "Miles Davis - So What.mp3" in note and "track01" not in note.split("---", 2)[2]
+    assert "title: So What" in note
+    assert library.list_items(env.cfg, q="kind:audio so what")["total"] == 1
+    # explicit file name, extension kept; a clash gets a "(2)"
+    other, _ = library.add_audio_item(env.cfg, TRACK + b"x", "b.mp3", probe=_probe())
+    clash = library.patch(env.cfg, other["id"], {"filename": "Miles Davis - So What.mp3"})
+    assert clash["audio_path"] == "Pawn/Library/media/Miles Davis - So What (2).mp3"
+    again = library.patch(env.cfg, item["id"], {"filename": "kob 02"})
+    assert again["audio_path"] == "Pawn/Library/media/kob 02.mp3"
+    assert again["title"] == "So What"
+    # resolver finds the renamed track by its new name
+    assert item["id"] in [i["id"] for i in media.find_items(env.cfg, "so what")]
+    # opt out leaves the files alone
+    kept = library.patch(env.cfg, item["id"], {"title": "Freddie", "rename_files": False})
+    assert kept["note_path"] == again["note_path"] and kept["audio_path"] == again["audio_path"]
+
+
+def test_rename_article_moves_note(env: SimpleNamespace) -> None:
+    item = _article(env, "https://blog.example/a", "Old name")
+    got = library.patch(env.cfg, item["id"], {"title": "New name"})
+    assert got["note_path"].endswith(" New name.md")
+    assert not env.store.exists(item["note_path"])
+    note = env.store.read(got["note_path"])
+    assert "# New name" in note and "# Old name" not in note
+    same = library.patch(env.cfg, item["id"], {"title": "New name", "status": "read"})
+    assert same["note_path"] == got["note_path"]
+
+
 def test_enrich_skips_audio_items(env: SimpleNamespace) -> None:
     item, _ = library.add_audio_item(env.cfg, TRACK, "song.mp3", probe=_probe())
 

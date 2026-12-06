@@ -184,16 +184,21 @@ def _source_line(item: LibraryItem) -> str:
     return "> Source: " + " · ".join(bits)
 
 
+def _audio_header(item: LibraryItem) -> str:
+    """Heading and track facts at the top of an audio item's note."""
+    meta = item.media_meta or {}
+    lines = [f"# {item.title}", ""]
+    for label, key in (("Artist", "artist"), ("Album", "album"), ("Track", "track")):
+        if meta.get(key):
+            lines.append(f"- {label}: {meta[key]}")
+    if item.audio_path:
+        lines.append(f"- File: `{item.audio_path}`")
+    return "\n".join(lines)
+
+
 def render_new_note(item: LibraryItem, article_md: str) -> str:
     if item.kind == "audio":
-        meta = item.media_meta or {}
-        lines = [f"# {item.title}", ""]
-        for label, key in (("Artist", "artist"), ("Album", "album"), ("Track", "track")):
-            if meta.get(key):
-                lines.append(f"- {label}: {meta[key]}")
-        if item.audio_path:
-            lines.append(f"- File: `{item.audio_path}`")
-        body = "\n".join(lines) + "\n\n## Notes\n\n\n"
+        body = _audio_header(item) + "\n\n## Notes\n\n\n"
         return dump_frontmatter(_frontmatter(item), body)
     body = (
         f"# {item.title or item.url}\n\n"
@@ -595,6 +600,7 @@ def _matches(r: LibraryItem, f: dict[str, Any]) -> bool:
                 r.collection or "",
                 str((r.media_meta or {}).get("artist") or ""),
                 str((r.media_meta or {}).get("album") or ""),
+                str((r.media_meta or {}).get("filename") or ""),
                 " ".join(tags),
             ]
         ).lower()
@@ -820,7 +826,13 @@ def undo(cfg: Any, token: str) -> dict[str, Any]:
 
 
 def patch(cfg: Any, item_id: str, fields: dict[str, Any]) -> dict[str, Any]:
-    """Change one item: ``title``, ``status``, ``tags``, ``collection``, ``position``."""
+    """Change one item: ``title``, ``status``, ``tags``, ``collection``, ``position``,
+    and for audio items ``artist`` / ``album`` / ``filename``.
+
+    A new title (or artist/album) also renames the vault note and, for an
+    uploaded track, its media file, so both stay findable by name. ``filename``
+    picks the track's file name (extension kept); ``rename_files: false``
+    leaves the files where they are."""
     ops = {
         "title": ("title", {"title": fields.get("title")}),
         "status": ("status", {"status": fields.get("status")}),
@@ -828,9 +840,12 @@ def patch(cfg: Any, item_id: str, fields: dict[str, Any]) -> dict[str, Any]:
         "collection": ("collection", {"collection": fields.get("collection")}),
         "position": ("position", {"position": fields.get("position")}),
     }
+    store = _store(cfg)
     with _get_session(cfg.db_dsn) as db:
         row = _get(db, item_id)
+        before = (row.title, row.author, row.site)
         removed: list[str] = []
+        _apply_media_meta(row, fields)
         for key, (op, args) in ops.items():
             if key in fields and fields[key] is not None:
                 if key == "tags":
@@ -845,12 +860,119 @@ def patch(cfg: Any, item_id: str, fields: dict[str, Any]) -> dict[str, Any]:
         rejected = _rejected(row, removed)
         if rejected:
             row.auto_tags = [t for t in (row.auto_tags or []) if t not in rejected]
+        filename = str(fields.get("filename") or "").strip()
+        named = (row.title, row.author, row.site) != before
+        if fields.get("rename_files", True) and (named or filename):
+            rename_files(cfg, row, store, filename=filename)
         db.flush()
-        _sync_frontmatter(cfg, row, _store(cfg))
+        _sync_frontmatter(cfg, row, store)
         view = item_view(row)
     if rejected:
         _remember_rejections(cfg, rejected)
     return view
+
+
+def _apply_media_meta(row: LibraryItem, fields: dict[str, Any]) -> None:
+    """``artist`` / ``album`` of an audio item (mirrored on author / site)."""
+    if row.kind != "audio":
+        return
+    meta = dict(row.media_meta or {})
+    for key, col in (("artist", "author"), ("album", "site")):
+        if fields.get(key) is None:
+            continue
+        value = " ".join(str(fields[key]).split())[:200]
+        if value == str(meta.get(key) or ""):
+            continue
+        meta[key] = value
+        setattr(row, col, value or None)
+        row.updated_at = _now()
+    row.media_meta = meta
+
+
+def _free_key(store: Any, base: str, ext: str, current: str) -> str:
+    """``{base}.{ext}``, or ``{base} (n).{ext}`` when another file has it."""
+    key = f"{base}.{ext}"
+    n = 2
+    while key != current and store.exists(key):
+        key = f"{base} ({n}).{ext}"
+        n += 1
+    return key
+
+
+def _same_name(key: str, current: str) -> bool:
+    """True when ``current`` is ``key`` or its ``(n)``-suffixed twin."""
+    if key == current:
+        return True
+    stem, _, ext = key.rpartition(".")
+    return bool(re.fullmatch(re.escape(stem) + r" \(\d+\)\." + re.escape(ext), current))
+
+
+def _media_stem(row: LibraryItem, filename: str) -> str:
+    if filename:
+        stem = filename.rsplit("/", 1)[-1]
+        ext = (row.audio_path or "").rsplit(".", 1)[-1].lower()
+        if stem.lower().endswith(f".{ext}"):
+            stem = stem[: -len(ext) - 1]
+        return safe_title(stem, 120)
+    artist = str((row.media_meta or {}).get("artist") or "").strip()
+    return safe_title(f"{artist} - {row.title}" if artist else row.title, 120)
+
+
+def rename_files(cfg: Any, row: LibraryItem, store: Any, *, filename: str = "") -> None:
+    """Move the note (and an uploaded track's media file) to names that follow
+    the item's title. Failures are logged on the item; the new title stays."""
+    old_note = row.note_path
+    folder = old_note.rsplit("/", 1)[0] if "/" in old_note else library_dir(cfg)
+    when = row.saved_at or _now()
+    base = f"{folder}/{when:%Y-%m-%d} {safe_title(row.title)}"
+    if not _same_name(f"{base}.md", old_note):
+        new_note = _free_key(store, base, "md", old_note)
+        try:
+            store.move(old_note, new_note)
+            row.note_path = new_note
+            _drop_index(cfg, old_note)
+            _after_write(cfg, [old_note, new_note])
+            _log(row, f"[rename] note → {new_note.rsplit('/', 1)[-1]}")
+        except VaultNotFound:
+            row.note_path = new_note
+        except Exception as exc:  # noqa: BLE001 — keep the title, report the file
+            logger.warning("library: rename note %s: %s", old_note, exc)
+            _log(row, f"[rename] note not moved: {exc}")
+    old_media = row.audio_path or ""
+    if row.kind == "audio" and old_media and "." in old_media:
+        ext = old_media.rsplit(".", 1)[-1].lower()
+        mbase = f"{library_dir(cfg)}/media/{_media_stem(row, filename)}"
+        if not _same_name(f"{mbase}.{ext}", old_media):
+            new_media = _free_key(store, mbase, ext, old_media)
+            try:
+                store.move(old_media, new_media)
+                row.audio_path = new_media
+                meta = dict(row.media_meta or {})
+                meta["filename"] = new_media.rsplit("/", 1)[-1]
+                row.media_meta = meta
+                _log(row, f"[rename] file → {meta['filename']}")
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("library: rename media %s: %s", old_media, exc)
+                _log(row, f"[rename] file not moved: {exc}")
+    _retitle_note(cfg, row, store)
+
+
+def _retitle_note(cfg: Any, row: LibraryItem, store: Any) -> None:
+    """Put the new title in the note's heading (audio: the whole track header)."""
+    try:
+        text = store.read(row.note_path)
+    except VaultNotFound:
+        return
+    meta, body = parse_frontmatter(text)
+    if row.kind == "audio":
+        head, sep, rest = body.partition("\n## Notes")
+        body = _audio_header(row) + "\n" + sep + rest if sep else body
+    else:
+        body = re.sub(r"\A(\s*)# [^\n]*", lambda m: f"{m.group(1)}# {row.title}", body, count=1)
+    new = dump_frontmatter(_frontmatter(row, meta), body)
+    if new != text:
+        store.write(row.note_path, new)
+        _after_write(cfg, [row.note_path])
 
 
 def _sync_frontmatter(cfg: Any, row: LibraryItem, store: Any) -> None:
@@ -1609,9 +1731,7 @@ def add_audio_item(
         return item_view(row), True
 
 
-def record_play(
-    cfg: Any, item_id: str, *, position_s: float, state: str
-) -> dict[str, Any]:
+def record_play(cfg: Any, item_id: str, *, position_s: float, state: str) -> dict[str, Any]:
     """Remember where playback of ``item_id`` is. ``finished`` clears the
     position (and marks an article read); playing/paused/stopped keep it."""
     if state not in ("playing", "paused", "stopped", "finished"):

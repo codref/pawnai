@@ -178,14 +178,18 @@ export const useLibraryStore = defineStore("library", () => {
     await refresh();
   }
 
-  async function patch(id: string, body: LibraryPatch): Promise<void> {
+  /** Change one item; false when the server refused (the error is shown). */
+  async function patch(id: string, body: LibraryPatch): Promise<boolean> {
+    let ok = true;
     try {
       const got = await api().libraryPatch(id, body);
       items.value = items.value.map((i) => (i.id === id ? { ...i, ...got } : i));
     } catch (e) {
+      ok = false;
       Notify.create({ type: "negative", message: errorText(e), position: "bottom-right" });
     }
     void refreshCounts();
+    return ok;
   }
 
   function replace(item: LibraryItem): void {

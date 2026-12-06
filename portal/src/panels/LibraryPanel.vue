@@ -155,6 +155,12 @@ async function uploadAudio(ev: Event): Promise<void> {
   }
 }
 
+const inspector = ref<InstanceType<typeof LibraryInspector> | null>(null);
+
+function renameFocused(): void {
+  if (lib.focusId) void inspector.value?.startEdit();
+}
+
 function showHelp(): void {
   Dialog.create({
     title: "Library keys",
@@ -166,6 +172,7 @@ t / T        add / remove tags
 c            move to collection
 e            archive       r         read / unread
 l            narrate       delete    delete (asks)
+F2           rename (note and file follow)
 /            filter        esc       clear selection
 ?            this help</pre>`,
   });
@@ -216,6 +223,8 @@ function onKey(ev: KeyboardEvent): void {
       return handled(() => void lib.bulk("narrate"));
     case "Delete":
       return handled(confirmDelete);
+    case "F2":
+      return handled(renameFocused);
     case "/":
       return handled(() => queryInput.value?.focus());
     case "?":
@@ -303,7 +312,7 @@ function onKey(ev: KeyboardEvent): void {
       </div>
       <div class="libp__insp" :style="{ width: `${widths.insp}px` }">
         <ResizeHandle v-model:width="widths.insp" side="right" :min="280" :max="760" :reset="380" />
-        <LibraryInspector />
+        <LibraryInspector ref="inspector" />
       </div>
     </div>
   </div>
