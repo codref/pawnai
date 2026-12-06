@@ -38,7 +38,7 @@ edge:
   intent_model: ollama@gemma3:1b   # small, fast, follows a JSON schema
   phrase_model: ""                 # empty → intent_model
   intent_max_tokens: 96
-  asr_model: small                 # tiny | base | small | medium
+  asr_model: small                 # tiny | base | small | medium | parakeet
   asr_device: auto
   asr_compute_type: int8
   asr_idle_minutes: 10             # 0 = keep loaded
@@ -98,8 +98,8 @@ after that, the sentence just ends.
 
 Multipart: `file` (16-bit PCM WAV; mono 16 kHz is what the assistant sends,
 anything else is downmixed and resampled), plus optional `language`, `prompt`
-(Whisper's initial prompt) and `model` (`tiny|base|small|medium`, default
-`edge.asr_model`).
+(Whisper's initial prompt) and `model` (`tiny|base|small|medium|parakeet`,
+default `edge.asr_model`).
 
 ```json
 {"text": "accendi la luce in cucina", "ms": 640.2, "model": "faster-whisper/small",
@@ -123,6 +123,19 @@ speed more than accuracy. One model is cached per size, and it unloads after
 `edge.asr_idle_minutes` without use. Decoding uses beam 1 with VAD on. An
 unknown size or a bad WAV is a **422**. The assistant applies its own
 hallucination and prompt-echo filter to `text`.
+
+**`model=parakeet`** decodes with the server-wide transcription engine
+instead (`models.transcription_model`, Parakeet TDT v3 by default; large-v3
+when `transcription_backend: whisper`). Parakeet has no language token, so a
+command that mixes Italian and English comes out as spoken, where Whisper
+decodes the whole clip in one language and translates or garbles the rest. It
+ignores `prompt`/`prompts` and does not identify the language: `language` is
+the forced one (or the only entry of `languages`) with probability 1.0, else
+`null`, and the assistant guesses it from the words. Expect punctuation,
+spelled-out acronyms ("B B C") and numbers as words ("Due"). `model` in the
+reply is the engine's model id. The engine is shared with
+`/v1/audio/transcriptions` and stays loaded; edge calls to it run one at a
+time.
 
 ## Warm-up: `POST /v1/pawn/edge/warm`
 
