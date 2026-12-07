@@ -562,6 +562,41 @@ def test_asr_parakeet(engine: FakeEngine, whisper: dict[str, FakeWhisper]) -> No
     assert resp.json()["language"] == "it" and resp.json()["language_prob"] == 1.0
 
 
+def test_asr_models_catalog(engine: FakeEngine) -> None:
+    resp = _parakeet_client(_cfg(asr_model="parakeet")).get("/v1/pawn/edge/asr/models")
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["default"] == "parakeet"
+    assert [m["id"] for m in body["models"]] == list(edge_api.ASR_MODELS)
+    by_id = {m["id"]: m for m in body["models"]}
+    assert by_id["small"] == {
+        "id": "small",
+        "label": "faster-whisper/small",
+        "detects_language": True,
+        "server_engine": False,
+    }
+    assert by_id["parakeet"]["label"] == "nvidia/parakeet-tdt-0.6b-v3"
+    assert by_id["parakeet"]["detects_language"] is False
+    assert by_id["parakeet"]["server_engine"] is True
+    assert not engine.loaded  # listing does not load the model
+
+
+def test_asr_models_whisper_backend_and_no_engine() -> None:
+    whisper_engine = SimpleNamespace(backend="whisper", whisper_model_name="large-v3")
+    body = edge_api.asr_catalog(_cfg(), whisper_engine)
+    assert body["default"] == "small"
+    assert body["models"][-1]["label"] == "faster-whisper/large-v3"
+
+    # A router without a transcription engine does not offer parakeet.
+    from fastapi import FastAPI
+
+    app = FastAPI()
+    app.include_router(edge_api.build_router(lambda: _cfg(), lambda: None))
+    resp = TestClient(app).get("/v1/pawn/edge/asr/models")
+    assert resp.status_code == 200, resp.text
+    assert [m["id"] for m in resp.json()["models"]] == list(edge_api.ASR_SIZES)
+
+
 def test_asr_parakeet_as_default_and_warm(engine: FakeEngine, whisper: dict[str, FakeWhisper]) -> None:
     client = _parakeet_client(_cfg(asr_model="parakeet"))
     resp = client.post("/v1/pawn/edge/asr", files={"file": ("utt.wav", _wav(), "audio/wav")})

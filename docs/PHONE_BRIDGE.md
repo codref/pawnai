@@ -44,6 +44,10 @@ pawn-agent ← phone_events / phone_devices / knowledge_search --kind phone_sms
 | POST | `/v1/devices/{id}/presence` | device token or shared | `{state: active\|idle\|away, headset?, on_call?, in_session?, last_wake_at?}`. Used by `--device auto`. |
 | GET | `/v1/devices/{id}/commands/stream` | device token or shared | SSE for desktops: `ready`, then `cmd` with `{commands}` (rows become `delivered`), plus keep-alives. |
 | GET | `/v1/devices/{id}/commands` | shared token only | Command history, newest first (`?limit=`). |
+| POST | `/v1/devices/{id}/media/resolve` | device token or shared | `{target, lang, narrate?}` → `{say, queue, pending, items, what}` (LIBRARY.md#voice-playback). |
+| POST | `/v1/devices/{id}/media/progress` | device token or shared | `{item_id, position_s, state, seconds?, title?}`: resume point and player state. |
+| GET | `/v1/devices/{id}/media/library` | device token or shared | Read-only browse root `{collections, shelves, resume}` (LIBRARY.md#browsing-from-devices). |
+| GET | `/v1/devices/{id}/media/items` | device token or shared | `?collection=\|shelf=listen\|music\|q=&limit=&offset=` → `{items, total}` of browse entries. |
 
 ## Live tools (command queue)
 

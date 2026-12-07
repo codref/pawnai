@@ -322,6 +322,91 @@ def test_device_resolve_and_progress_routes(env: SimpleNamespace) -> None:
     assert media.now_playing(env.cfg)["state"]["title"] == "Device item"
 
 
+# ── browsing ─────────────────────────────────────────────────────────────────
+
+
+def _album(env: SimpleNamespace) -> None:
+    for n, name in ((2, "b.mp3"), (1, "a.mp3")):
+        library.add_audio_item(
+            env.cfg,
+            TRACK + name.encode(),
+            name,
+            collection="Kind of Blue",
+            probe=_probe(120.0, title=name, track=n, artist="Miles Davis"),
+        )
+
+
+def test_library_overview_counts_playable_items(env: SimpleNamespace) -> None:
+    _album(env)
+    library.upsert_collection(env.cfg, "Reading")  # empty: left out
+    narrated = _narrated(env, "https://a.example/n", "Narrated", seconds=300.0)
+    _article(env, "https://a.example/u", "Unnarrated", collection="Papers")
+    _article(env, "https://a.example/x", "Gone", collection="Papers", status="archived")
+    library.record_play(env.cfg, narrated["id"], position_s=60.0, state="paused")
+
+    out = media.library_overview(env.cfg)
+    cols = {c["name"]: c for c in out["collections"]}
+    assert set(cols) == {"Kind of Blue", "Papers"}
+    assert cols["Kind of Blue"] == {
+        "name": "Kind of Blue",
+        "color": "",
+        "count": 2,
+        "seconds": 240.0,
+    }
+    assert cols["Papers"]["count"] == 1  # archived left out, unnarrated counted
+    assert out["shelves"] == {
+        "listen": {"count": 1, "seconds": 300.0},
+        "music": {"count": 2, "seconds": 240.0},
+    }
+    assert [r["item_id"] for r in out["resume"]] == [narrated["id"]]
+    assert out["resume"][0]["start_s"] == 60.0 and out["resume"][0]["ready"] is True
+
+
+def test_library_items_pages_in_track_order(env: SimpleNamespace) -> None:
+    _album(env)
+    paper = _article(env, "https://a.example/p", "Paper", collection="Kind of Blue", position=99.0)
+
+    page = media.library_items(env.cfg, collection="Kind of Blue", limit=2)
+    assert page["total"] == 3
+    assert [i["title"] for i in page["items"]] == ["a.mp3", "b.mp3"]
+    first = page["items"][0]
+    assert first["url"].startswith("/v1/media/") and first["ready"] is True
+    assert first["artist"] == "Miles Davis" and first["seconds"] == 120.0
+    rest = media.library_items(env.cfg, collection="Kind of Blue", offset=2)["items"]
+    assert [i["item_id"] for i in rest] == [paper["id"]]
+    assert rest[0]["ready"] is False and "url" not in rest[0]
+
+    assert media.library_items(env.cfg, shelf="music")["total"] == 2
+    everything = media.library_items(env.cfg)  # audio only
+    assert {i["title"] for i in everything["items"]} == {"a.mp3", "b.mp3"}
+    assert media.library_items(env.cfg, q="Paper")["items"][0]["item_id"] == paper["id"]
+    with pytest.raises(media.MediaError):
+        media.library_items(env.cfg, shelf="intake")
+
+
+def test_device_library_routes(env: SimpleNamespace) -> None:
+    _album(env)
+    dev = {"Authorization": f"Bearer {env.device_token}"}
+    base = f"/v1/devices/{env.device_id}/media"
+    with TestClient(api_server.create_app(env.cfg)) as client:
+        root = client.get(f"{base}/library", headers=dev)
+        assert root.status_code == 200, root.text
+        assert set(root.json()) == {"collections", "shelves", "resume"}
+        assert client.get(f"{base}/library", headers=AUTH).status_code == 200
+        wrong = client.get(f"{base}/library", headers={"Authorization": "Bearer no"})
+        assert wrong.status_code == 401
+        page = client.get(
+            f"{base}/items", params={"collection": "Kind of Blue", "limit": 1}, headers=dev
+        )
+        assert page.status_code == 200, page.text
+        body = page.json()
+        assert body["total"] == 2 and len(body["items"]) == 1
+        assert client.get(body["items"][0]["url"]).status_code == 200
+        bad = client.get(f"{base}/items", params={"shelf": "nope"}, headers=dev)
+        assert bad.status_code == 422
+        assert client.get(f"{base}/items", params={"limit": 0}, headers=dev).status_code == 422
+
+
 # ── agent tools ──────────────────────────────────────────────────────────────
 
 

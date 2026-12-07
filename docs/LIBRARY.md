@@ -186,6 +186,33 @@ Anything in the library with audio plays on a voice assistant
   queues `media_play` (append) with "Narration ready: …" on the device that
   asked; a failure is spoken instead.
 
+### Browsing from devices
+
+An assistant can show the library as well as play it. These routes are
+read-only: uploads, collections, tags and archive stay in the portal. Both
+take the device token (or the shared one).
+
+- `GET /v1/devices/{id}/media/library` → `{collections, shelves, resume}`.
+  `collections` are `[{name, color, count, seconds}]` in the portal's order,
+  counting playable items only; empty ones are left out. `shelves` is
+  `{listen, music}`, each with `{count, seconds}`. `resume` holds up to five
+  items started and not finished, latest first.
+- `GET /v1/devices/{id}/media/items?collection=|shelf=listen|music|q=&limit=&offset=`
+  → `{items, total}`.
+  - A collection keeps its track order and includes articles not narrated
+    yet.
+  - `q` matches keywords, then meaning, as voice does.
+  - With no filter you get everything with audio, newest first. `limit` is
+    at most 100.
+- **Entries** are the queue entries of `resolve` (`item_id, title, kind,
+  url, collection?, artist?, seconds?, start_s?`) plus `ready`,
+  `position_s`, `played_at` and `saved_at`. `url` is there only when
+  `ready`. An entry that isn't ready (an article with no narration yet)
+  carries `narration_status` and is played through `media/resolve
+  {item_id}`, which narrates it and queues it when it's done.
+- The device builds its own queue from these entries: play from here, play
+  next, add to queue. Golden: `contracts/voice/media_library.json`.
+
 ## Console
 
 The **Library** tool tab (`panels/LibraryPanel.vue`, `g l`; the top bar badge
@@ -316,6 +343,7 @@ Models.
   the brief and the CLI;
 - `tests/test_narration.py`;
 - `tests/test_media.py`: audio uploads, signed URLs and Range, the
-  resolver, narrate-then-play, device routes and the media CliTool;
+  resolver, narrate-then-play, device routes (resolve, progress, library
+  browsing) and the media CliTool;
 - reader and fallback cases in `tests/test_link_preview.py`;
 - portal: `src/lib/library.test.ts`, `src/lib/reader.test.ts`.

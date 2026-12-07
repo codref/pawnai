@@ -209,6 +209,9 @@ Direct media commands skip the voice turn (see LIBRARY.md#voice-playback):
 - `POST /v1/devices/{id}/media/progress {item_id, position_s, state,
   seconds?, title?}`, with `state` one of `playing|paused|stopped|finished`.
 - `GET /v1/media/{id}?exp=&sig=`: the audio, with HTTP Range.
+- `GET /v1/devices/{id}/media/library` and `GET /v1/devices/{id}/media/items?collection=|shelf=|q=&limit=&offset=`:
+  read-only browsing (LIBRARY.md#browsing-from-devices). Golden:
+  `contracts/voice/media_library.json`.
 
 Golden command stream: `contracts/voice/media_stream.sse` (`cases.json` →
 `media_stream`). Fast-path utterances: `contracts/utterances/media.fixtures`,

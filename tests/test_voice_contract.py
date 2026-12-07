@@ -159,6 +159,25 @@ def test_media_resolve_golden_matches_resolver_shape(tmp_path: Path) -> None:
         assert {"id", "title", "kind", "collection", "seconds", "audio"} == set(item)
 
 
+def test_media_library_golden_matches_browse_shape() -> None:
+    from pawn_server.core import device_commands, media
+
+    body = json.loads((CONTRACTS / "voice" / "media_library.json").read_text(encoding="utf-8"))
+    root, page = body["library"], body["items"]
+    assert {"collections", "shelves", "resume"} == set(root)
+    assert set(root["shelves"]) == set(media.BROWSE_SHELVES)
+    for c in root["collections"]:
+        assert {"name", "color", "count", "seconds"} == set(c)
+    assert {"items", "total"} == set(page)
+    entries = root["resume"] + page["items"]
+    base = {"item_id", "title", "kind", "ready", "position_s", "played_at", "saved_at"}
+    for e in entries:
+        assert base <= set(e)
+        assert ("url" in e) == e["ready"]
+    ready = [e for e in entries if e["ready"]]
+    device_commands.validate_args("media_play", {"queue": ready})
+
+
 def test_device_stream_golden_uses_known_tools() -> None:
     from pawn_server.core.device_commands import TOOLS
 

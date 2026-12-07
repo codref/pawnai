@@ -137,6 +137,36 @@ reply is the engine's model id. The engine is shared with
 `/v1/audio/transcriptions` and stays loaded; edge calls to it run one at a
 time.
 
+## ASR choices: `GET /v1/pawn/edge/asr/models`
+
+What `POST /v1/pawn/edge/asr` accepts as `model`, so clients build their
+picker from the server instead of hardcoding it. Bearer token like the rest.
+
+```json
+{"default": "small",
+ "models": [
+   {"id": "tiny",     "label": "faster-whisper/tiny",   "detects_language": true,  "server_engine": false},
+   {"id": "base",     "label": "faster-whisper/base",   "detects_language": true,  "server_engine": false},
+   {"id": "small",    "label": "faster-whisper/small",  "detects_language": true,  "server_engine": false},
+   {"id": "medium",   "label": "faster-whisper/medium", "detects_language": true,  "server_engine": false},
+   {"id": "parakeet", "label": "nvidia/parakeet-tdt-0.6b-v3", "detects_language": false, "server_engine": true}
+ ]}
+```
+
+`default` is what an empty `model` resolves to (`edge.asr_model`, `small`
+when unset or unknown). `label` is the same string `model` carries in an ASR
+reply. For `parakeet` it is the server-wide engine's real model id:
+`nvidia/parakeet-tdt-0.6b-v3`, or `faster-whisper/large-v3` when
+`models.transcription_backend: whisper`. Reading the catalog only constructs
+the engine; it does not load the model. `parakeet` is missing when the server
+has no transcription engine. `detects_language: false` means the reply's
+`language` is only ever the forced one (see above). `server_engine: true`
+marks the shared engine, as opposed to a small edge Whisper kept for commands.
+Clients should ignore fields they don't know.
+
+An older server answers **404**: fall back to the list above
+(`tiny|base|small|medium|parakeet`).
+
 ## Warm-up: `POST /v1/pawn/edge/warm`
 
 ```json

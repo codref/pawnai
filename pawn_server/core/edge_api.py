@@ -10,6 +10,7 @@ memory, no tools: one request, one model call. See docs/EDGE_PROTOCOL.md.
 * ``POST /asr``     multipart ``file`` (WAV), ``language?``, ``prompt?``, ``model?``,
   ``languages?`` (comma list), ``prompts?`` (JSON per language)
   → ``{text, ms, model, language, language_prob}``
+* ``GET /asr/models`` → ``{default, models: [{id, label, detects_language, server_engine}]}``
 * ``POST /warm``    ``{parts: [llm, tts, asr], models?, asr_model?}`` → ``{ok, parts}`` (returns at once)
 
 Speech stays on ``POST /v1/audio/speech`` (Kokoro, ``response_format=pcm``).
@@ -542,6 +543,33 @@ def resolve_asr_size(cfg: Any, requested: Optional[str]) -> str:
     return size if size in ASR_MODELS else "small"
 
 
+def asr_catalog(cfg: Any, engine: Any = None) -> dict[str, Any]:
+    """What ``POST /asr`` accepts as ``model``, with labels, for client pickers.
+
+    ``parakeet`` is listed only when the server has a transcription engine
+    (``engine`` not ``None``); its label is that engine's real model id.
+    """
+    models: list[dict[str, Any]] = [
+        {
+            "id": size,
+            "label": f"faster-whisper/{size}",
+            "detects_language": True,
+            "server_engine": False,
+        }
+        for size in ASR_SIZES
+    ]
+    if engine is not None:
+        models.append(
+            {
+                "id": ASR_SERVER,
+                "label": server_asr_label(engine),
+                "detects_language": False,
+                "server_engine": True,
+            }
+        )
+    return {"default": resolve_asr_size(cfg, None), "models": models}
+
+
 def decode_wav(data: bytes) -> Any:
     """16-bit PCM WAV → float32 mono at 16 kHz (what faster-whisper expects)."""
     import numpy as np  # noqa: PLC0415
@@ -601,6 +629,16 @@ def build_router(
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
+
+    @router.get("/asr/models")
+    async def edge_asr_models(cfg: Any = Depends(get_cfg)) -> dict:
+        engine = None
+        if get_transcription_engine is not None:
+            try:
+                engine = get_transcription_engine(cfg)  # constructs only; no model load
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("edge ASR catalog: no transcription engine: %s", exc)
+        return asr_catalog(cfg, engine)
 
     @router.post("/asr")
     async def edge_asr(

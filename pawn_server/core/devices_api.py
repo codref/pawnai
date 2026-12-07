@@ -331,6 +331,45 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
         except media.MediaError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
+    @router.get("/{device_id}/media/library")
+    async def media_library(
+        device_id: str = Depends(require_device), cfg: Any = Depends(get_cfg)
+    ) -> dict:
+        """Browse root: ``{collections, shelves, resume}`` (read-only)."""
+        from pawn_server.core import media  # noqa: PLC0415
+
+        try:
+            return await asyncio.to_thread(media.library_overview, cfg)
+        except media.MediaError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    @router.get("/{device_id}/media/items")
+    async def media_items(
+        collection: str = Query(default="", max_length=200),
+        shelf: str = Query(default="", max_length=16),
+        q: str = Query(default="", max_length=200),
+        limit: int = Query(default=50, ge=1, le=100),
+        offset: int = Query(default=0, ge=0),
+        device_id: str = Depends(require_device),
+        cfg: Any = Depends(get_cfg),
+    ) -> dict:
+        """One page of playable items as browse entries: a signed ``url`` when
+        the audio exists, else play it through ``media/resolve {item_id}``."""
+        from pawn_server.core import media  # noqa: PLC0415
+
+        try:
+            return await asyncio.to_thread(
+                media.library_items,
+                cfg,
+                collection=collection,
+                shelf=shelf,
+                q=q,
+                limit=limit,
+                offset=offset,
+            )
+        except media.MediaError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
     @router.post("/{device_id}/media/progress")
     async def media_progress(
         body: MediaProgressRequest,

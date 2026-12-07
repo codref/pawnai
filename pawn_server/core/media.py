@@ -405,6 +405,125 @@ def resolve(
     }
 
 
+# ── browsing from devices ────────────────────────────────────────────────────
+#
+# Read-only: an assistant lists what it can play and builds its own queue.
+# Curation (uploads, collections, tags, archive) stays in the portal.
+
+#: Shelves a device can browse (a subset of ``library.SHELVES``).
+BROWSE_SHELVES = ("listen", "music")
+_RESUME_MAX = 5
+_ALL = 1_000_000
+
+
+def _playable(view: dict[str, Any]) -> bool:
+    """Has audio, or is an article that can be narrated on request."""
+    if view.get("status") == "archived":
+        return False
+    return bool(view.get("audio_path")) or (view.get("kind") or "article") == "article"
+
+
+def entry(cfg: Any, view: dict[str, Any]) -> dict[str, Any]:
+    """A browse row: the queue entry of :func:`track` plus what a list shows.
+
+    ``url`` is there only when the audio exists (``ready``); an article
+    without narration is played through :func:`resolve` with its
+    ``item_id``, which narrates it and queues it when ready."""
+    out = track(cfg, view)
+    ready = bool(view.get("audio_path"))
+    if not ready:
+        out.pop("url", None)
+        out.pop("start_s", None)
+        out["narration_status"] = view.get("narration_status") or ""
+    out["ready"] = ready
+    out["position_s"] = round(float(view.get("play_position_s") or 0.0), 1)
+    out["played_at"] = view.get("played_at") or ""
+    out["saved_at"] = view.get("saved_at") or ""
+    return out
+
+
+def _in_progress(view: dict[str, Any]) -> bool:
+    pos = float(view.get("play_position_s") or 0.0)
+    seconds = float(view.get("audio_seconds") or 0.0)
+    return bool(view.get("audio_path")) and pos > 5 and (not seconds or pos < seconds - 10)
+
+
+def _tally(views: list[dict[str, Any]]) -> dict[str, Any]:
+    seconds = sum(float(v.get("audio_seconds") or 0.0) for v in views)
+    return {"count": len(views), "seconds": round(seconds, 1)}
+
+
+def library_overview(cfg: Any) -> dict[str, Any]:
+    """What a device can play: ``{collections, shelves, resume}``.
+
+    ``collections`` keep the portal's order and count playable items only
+    (empty ones are left out); ``shelves`` are Listen (narrations) and Music
+    (uploads); ``resume`` the items started and not finished, latest first."""
+    views = [v for v in library.list_items(cfg, shelf="all", limit=_ALL)["items"] if _playable(v)]
+    by_col: dict[str, list[dict[str, Any]]] = {}
+    for v in views:
+        if v.get("collection"):
+            by_col.setdefault(v["collection"], []).append(v)
+    collections = []
+    for c in library.counts(cfg).get("collections") or []:
+        members = by_col.get(c["name"]) or []
+        if members:
+            collections.append(
+                {"name": c["name"], "color": c.get("color") or "", **_tally(members)}
+            )
+    ready = [v for v in views if v.get("audio_path")]
+    started = sorted(
+        (v for v in views if _in_progress(v)),
+        key=lambda v: v.get("played_at") or "",
+        reverse=True,
+    )
+    return {
+        "collections": collections,
+        "shelves": {
+            "listen": _tally([v for v in ready if v.get("kind") != "audio"]),
+            "music": _tally([v for v in ready if v.get("kind") == "audio"]),
+        },
+        "resume": [entry(cfg, v) for v in started[:_RESUME_MAX]],
+    }
+
+
+def library_items(
+    cfg: Any,
+    *,
+    collection: str = "",
+    shelf: str = "",
+    q: str = "",
+    limit: int = 50,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """One page of playable items: ``{items, total}``.
+
+    A collection keeps its track order and includes articles not narrated yet;
+    a query matches keywords, then meaning (as voice does); a shelf is Listen
+    or Music; nothing → everything with audio, newest first."""
+    if shelf and shelf not in BROWSE_SHELVES:
+        raise MediaError(f"shelf must be one of {', '.join(BROWSE_SHELVES)}")
+    if limit < 1 or offset < 0:
+        raise MediaError("limit must be at least 1 and offset not negative")
+    limit = min(limit, MAX_QUEUE)
+    if collection:
+        views = library.list_items(cfg, collection=collection, sort="position", limit=_ALL)
+        views = views["items"]
+    elif q.strip():
+        views = find_items(cfg, q.strip(), limit=min(MAX_QUEUE, offset + limit))
+    elif shelf:
+        views = library.list_items(cfg, shelf=shelf, sort="saved", desc=True, limit=_ALL)
+        views = views["items"]
+    else:
+        views = library.list_items(cfg, shelf="all", sort="saved", desc=True, limit=_ALL)
+        views = [v for v in views["items"] if v.get("audio_path")]
+    views = [v for v in views if _playable(v)]
+    return {
+        "items": [entry(cfg, v) for v in views[offset : offset + limit]],
+        "total": len(views),
+    }
+
+
 # ── device commands ──────────────────────────────────────────────────────────
 
 
