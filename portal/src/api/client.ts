@@ -8,6 +8,11 @@ import {
   type Board,
   type BoardCreate,
   type BoardPatch,
+  type BoardShift,
+  type BoardRead,
+  type BoardSources,
+  type BoardWall,
+  type BoardLogEntry,
   type BoardProposal,
   type BrainEdge,
   type BrainGraph,
@@ -17,6 +22,7 @@ import {
   type BrainLayout,
   type BrainNode,
   type BrainTieResult,
+  type TrayCard,
   type EmergenceStatus,
   type EmergenceSubject,
   type EmergenceSubjectDetail,
@@ -34,11 +40,13 @@ import {
   type Idea,
   type IdeaActionKind,
   type IdeaActionResult,
+  type InboxBoard,
   type InboxCounts,
   type InboxItem,
   type ItemAction,
   type ItemActionResult,
   type ItemBulkAction,
+  type ItemLane,
   type ItemsBulkResult,
   type MutedSource,
   type SourceMuteResult,
@@ -49,6 +57,8 @@ import {
   type SettingsStatus,
   type SchedulerDiagnostics,
   type ConfigDiagnostics,
+  type StorageHealth,
+  type BackupsPayload,
   type AnnotationListParams,
   type AnnotationPatch,
   type Chat,
@@ -638,8 +648,10 @@ export class HttpApi implements PortalApi {
 
   // ── inbox ───────────────────────────────────────────────────────────────
 
-  inboxCounts(): Promise<InboxCounts> {
-    return this.json<InboxCounts>("GET", "/v1/portal/inbox/counts");
+  /** `vault: false` counts items only (ideas/captures come back as -1). */
+  inboxCounts(opts: { vault?: boolean } = {}): Promise<InboxCounts> {
+    const qs = opts.vault === false ? "?vault=false" : "";
+    return this.json<InboxCounts>("GET", `/v1/portal/inbox/counts${qs}`);
   }
 
   listItems(params: ItemListParams = {}): Promise<ItemsPage> {
@@ -656,6 +668,14 @@ export class HttpApi implements PortalApi {
 
   bulkItems(ids: string[], action: ItemBulkAction, arg?: string): Promise<ItemsBulkResult> {
     return this.json<ItemsBulkResult>("POST", "/v1/items/bulk", { ids, action, arg });
+  }
+
+  expireItems(before: string, lanes?: ItemLane[]): Promise<{ count: number; ids: string[] }> {
+    return this.json("POST", "/v1/items/expire", { before, lanes });
+  }
+
+  inboxBoard(): Promise<InboxBoard> {
+    return this.json<InboxBoard>("GET", "/v1/portal/inbox/board");
   }
 
   async listMutedSources(): Promise<MutedSource[]> {
@@ -723,6 +743,18 @@ export class HttpApi implements PortalApi {
 
   settingsConfig(): Promise<ConfigDiagnostics> {
     return this.json<ConfigDiagnostics>("GET", "/v1/portal/settings/config");
+  }
+
+  settingsStorage(refresh = false): Promise<StorageHealth> {
+    return this.json<StorageHealth>("GET", `/v1/portal/settings/storage${refresh ? "?refresh=true" : ""}`);
+  }
+
+  settingsBackups(): Promise<BackupsPayload> {
+    return this.json<BackupsPayload>("GET", "/v1/portal/settings/backups");
+  }
+
+  startBackup(): Promise<{ started: boolean }> {
+    return this.json<{ started: boolean }>("POST", "/v1/portal/settings/backups");
   }
 
   // ── sessions / day / speakers ───────────────────────────────────────────
@@ -1010,8 +1042,37 @@ export class HttpApi implements PortalApi {
     return this.json("DELETE", `/v1/portal/boards/${encodeURIComponent(name)}`);
   }
 
-  pinToBoard(name: string, nodeIds: string[]): Promise<Board> {
-    return this.json<Board>("POST", `/v1/portal/boards/${encodeURIComponent(name)}/pins`, { node_ids: nodeIds });
+  pinToBoard(name: string, nodeIds: string[], place = false): Promise<Board> {
+    return this.json<Board>("POST", `/v1/portal/boards/${encodeURIComponent(name)}/pins`, {
+      node_ids: nodeIds,
+      ...(place ? { place: true } : {}),
+    });
+  }
+
+  sortBoardTray(name: string, nodeIds: string[], to: "place" | "discard" | "tray", why?: string): Promise<Board> {
+    return this.json<Board>("POST", `/v1/portal/boards/${encodeURIComponent(name)}/tray`, {
+      node_ids: nodeIds,
+      to,
+      ...(why ? { why } : {}),
+    });
+  }
+
+  boardTray(name: string, state: "tray" | "discarded" = "tray"): Promise<{ cards: TrayCard[] }> {
+    return this.json("GET", `/v1/portal/boards/${encodeURIComponent(name)}/tray?state=${state}`);
+  }
+
+  boardLog(
+    name: string,
+    params: { limit?: number; before?: string; actor?: string; target?: string } = {},
+  ): Promise<{ entries: BoardLogEntry[] }> {
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== "") q.set(k, String(v));
+    const qs = q.toString();
+    return this.json("GET", `/v1/portal/boards/${encodeURIComponent(name)}/log${qs ? `?${qs}` : ""}`);
+  }
+
+  undoBoardLog(name: string, id: string): Promise<{ receipt: string; entry: BoardLogEntry }> {
+    return this.json("POST", `/v1/portal/boards/${encodeURIComponent(name)}/log/${encodeURIComponent(id)}/undo`);
   }
 
   removeFromBoard(name: string, nodeIds: string[]): Promise<Board> {
@@ -1020,6 +1081,58 @@ export class HttpApi implements PortalApi {
 
   boardSeen(name: string): Promise<Board> {
     return this.json<Board>("POST", `/v1/portal/boards/${encodeURIComponent(name)}/seen`);
+  }
+
+  setBoardQuestion(name: string, question: string): Promise<Board> {
+    return this.json<Board>("POST", `/v1/portal/boards/${encodeURIComponent(name)}/question`, { question });
+  }
+
+  addBoardClaim(name: string, title: string): Promise<{ claim: BrainNode; board: Board }> {
+    return this.json("POST", `/v1/portal/boards/${encodeURIComponent(name)}/claims`, { title });
+  }
+
+  startBoardShift(name: string): Promise<BoardShift> {
+    return this.json("POST", `/v1/portal/boards/${encodeURIComponent(name)}/shifts`);
+  }
+
+  boardShifts(name: string, limit = 20): Promise<{ shifts: BoardShift[]; running: boolean }> {
+    return this.json("GET", `/v1/portal/boards/${encodeURIComponent(name)}/shifts?limit=${limit}`);
+  }
+
+  stopBoardShift(name: string): Promise<BoardShift> {
+    return this.json("POST", `/v1/portal/boards/${encodeURIComponent(name)}/shifts/stop`);
+  }
+
+  undoBoardShift(name: string, id: string): Promise<{ undone: number; kept: string[]; shift: BoardShift }> {
+    return this.json(
+      "POST",
+      `/v1/portal/boards/${encodeURIComponent(name)}/shifts/${encodeURIComponent(id)}/undo`,
+    );
+  }
+
+  reopenBoard(name: string): Promise<Board> {
+    return this.json<Board>("POST", `/v1/portal/boards/${encodeURIComponent(name)}/reopen`);
+  }
+
+  boardReads(name: string, shiftId?: string): Promise<{ reads: BoardRead[]; hosts: string[] }> {
+    const q = shiftId ? `?shift_id=${encodeURIComponent(shiftId)}` : "";
+    return this.json("GET", `/v1/portal/boards/${encodeURIComponent(name)}/reads${q}`);
+  }
+
+  setBoardSources(name: string, sources: BoardSources): Promise<Board> {
+    return this.json<Board>("PUT", `/v1/portal/boards/${encodeURIComponent(name)}/sources`, sources);
+  }
+
+  denyBoardSource(name: string, site: string): Promise<Board> {
+    return this.json<Board>("POST", `/v1/portal/boards/${encodeURIComponent(name)}/sources/deny`, { site });
+  }
+
+  allowOnlyBoardSources(name: string): Promise<Board> {
+    return this.json<Board>("POST", `/v1/portal/boards/${encodeURIComponent(name)}/sources/allow-only`);
+  }
+
+  boardWall(): Promise<BoardWall> {
+    return this.json<BoardWall>("GET", "/v1/portal/boards/wall");
   }
 
   boardChat(name: string): Promise<Chat> {

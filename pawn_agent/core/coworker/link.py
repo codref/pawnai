@@ -244,8 +244,13 @@ def related_lines(
     *,
     quote: str = "",
     limit: int | None = None,
+    hits_out: list[dict[str, Any]] | None = None,
 ) -> tuple[list[str], int]:
-    """Return wiki-link lines and a recurrence count of similar prior items."""
+    """Return wiki-link lines and a recurrence count of similar prior items.
+
+    *hits_out*, when given, receives every raw search hit (with distance), so
+    callers can match other things against the same search.
+    """
     from pawn_core.knowledge_index import search_chunks  # noqa: PLC0415
 
     coworker = cfg.coworker
@@ -283,6 +288,8 @@ def related_lines(
                 hits.append(hit)
                 seen_ids.add(key)
 
+    if hits_out is not None:
+        hits_out.extend(hits)
     selected, recurrence = select_related_hits(
         hits,
         source_ref=source_ref,

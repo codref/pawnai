@@ -39,7 +39,7 @@ function title(tab: Tab): string {
   if (tab.kind === "pulses") return "Pulses";
   if (tab.kind === "assistants") return "Assistants";
   if (tab.kind === "drops") return "Drops";
-  if (tab.kind === "brainmap") return "Brainmap";
+  if (tab.kind === "brainmap") return tab.ref === "wall" ? "Case wall" : "Brainmap";
   if (tab.kind === "library") return "Library";
   if (tab.kind === "web") return hostOf(tab.ref);
   return baseName(tab.ref);
@@ -70,7 +70,7 @@ function icon(tab: Tab): string {
   if (tab.kind === "pulses") return "monitor_heart";
   if (tab.kind === "assistants") return "devices";
   if (tab.kind === "drops") return "bolt";
-  if (tab.kind === "brainmap") return "hub";
+  if (tab.kind === "brainmap") return tab.ref === "wall" ? "view_quilt" : "hub";
   if (tab.kind === "library") return "local_library";
   if (tab.kind === "web") return "public";
   if (/\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(tab.ref)) return "image";

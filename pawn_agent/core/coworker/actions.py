@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from pawn_agent.core.coworker import db as itemdb
+from pawn_agent.core.coworker import effects
 from pawn_agent.core.coworker.notes import (
     append_thread_entry,
     parse_item_note,
@@ -22,7 +23,7 @@ from pawn_core.vault_config import vault_store_from_config
 logger = logging.getLogger(__name__)
 
 _COMMAND_RE = re.compile(
-    r"^(file|task|later|ignore|mute|unmute|check|done|approve|reject|todo|delete)\s+(\S+)(?:\s+(.+))?$",
+    r"^(file|task|later|ignore|mute|unmute|check|done|approve|reject|todo|delete|promote|reopen|remind|track|not_mine)\s+(\S+)(?:\s+(.+))?$",
     re.IGNORECASE,
 )
 
@@ -40,6 +41,13 @@ ACTIONS = frozenset(
         "reject",
         "todo",
         "delete",
+        # Inbox v2: move an item into the inbox lane / bring an expired one back.
+        "promote",
+        "reopen",
+        # Inbox v2 phase 4 (impact): someone else's item that affects you.
+        "remind",
+        "track",
+        "not_mine",
     }
 )
 
@@ -143,6 +151,14 @@ def _task_stem(title: str) -> str:
     return cleaned or "task"
 
 
+# ── single actions ───────────────────────────────────────────────────────────
+#
+# An action changes the item row and records its label; the note rewrite,
+# thread append and label embedding are effects (``effects.py``). Inside
+# ``pawn-server serve`` effects are queued and the request returns at once;
+# elsewhere they run inline. Blocking work never runs on the event loop.
+
+
 async def apply_action(
     cfg: AgentConfig,
     item_id: str,
@@ -158,60 +174,99 @@ async def apply_action(
     ``surface`` (inbox | matrix | note | chat) is recorded on the emergence
     label the action implies.
     """
+    del registry  # kept for call-site symmetry
     action = (action or "").strip().lower()
     if action not in ACTIONS:
         return f"Unknown action {action!r}."
-    item = itemdb.get_item(cfg.db_dsn, item_id)
+    item = await asyncio.to_thread(itemdb.get_item, cfg.db_dsn, item_id)
     if item is None:
         return f"No item {item_id}."
-    receipt = await _apply(cfg, item, action, arg, registry=registry, store=store)
-    from pawn_agent.core.emergence.labels import (  # noqa: PLC0415
-        drop_item_label,
-        record_item_label,
-    )
-
-    if action == "unmute":
-        await asyncio.to_thread(drop_item_label, cfg, item, ("background",))
+    defer = effects.worker_active()
+    sink = effects.Sink()
+    if action == "approve" and item.get("kind") == "proposal":
+        receipt = await _approve_research(cfg, item, sink, store)
     else:
-        await asyncio.to_thread(
-            record_item_label,
-            cfg,
-            item,
-            action,
-            surface=surface,
-            # Bulk mutes (Keep top, Mute background) are the importance signal.
-            embed=surface != "bulk" or action == "mute",
-        )
+        receipt = await asyncio.to_thread(_apply_sync, cfg, item, action, arg, sink, store)
+    await asyncio.to_thread(_finish, cfg, [item], action, surface, sink, store, defer, True)
     return receipt
 
 
-async def _apply(
+def _finish(
     cfg: AgentConfig,
-    item: dict[str, Any],
+    items: list[dict[str, Any]],
     action: str,
-    arg: Optional[str],
-    *,
-    registry: Any,
+    surface: str,
+    sink: effects.Sink,
     store: Any,
-) -> str:
-    vault = None
-    try:
-        vault = _store(cfg, store)
-    except Exception as exc:
-        logger.warning("coworker action has no vault: %s", exc)
+    defer: bool,
+    embed: bool,
+) -> None:
+    """Labels for *items* (pre-action rows), then run or queue the effects."""
+    from pawn_agent.core.emergence.labels import (  # noqa: PLC0415
+        drop_item_label,
+        labels_enabled,
+        record_item_label,
+    )
 
+    queue_embed = embed and defer and labels_enabled(cfg)
+    for item in items:
+        if action == "unmute":
+            drop_item_label(cfg, item, ("background",))
+            continue
+        record_item_label(cfg, item, action, surface=surface, embed=embed and not defer)
+        if queue_embed and item.get("kind") != "pulse":
+            sink.label_embed(item)
+    effects.dispatch(cfg, sink.effects, store, defer=defer)
+
+
+class _Plan:
+    """What a simple action does to one item (shared by single and bulk)."""
+
+    __slots__ = ("fields", "receipt", "suppress", "thread")
+
+    def __init__(
+        self,
+        receipt: str,
+        fields: Optional[dict[str, Any]] = None,
+        *,
+        suppress: bool = False,
+        thread: Optional[tuple[str, str]] = None,
+    ) -> None:
+        self.receipt = receipt
+        self.fields = fields
+        self.suppress = suppress
+        self.thread = thread  # (heading, line) appended to the item's thread
+
+
+SIMPLE_ACTIONS = frozenset(
+    {
+        "file",
+        "task",
+        "check",
+        "todo",
+        "done",
+        "later",
+        "ignore",
+        "mute",
+        "unmute",
+        "promote",
+        "reopen",
+        "remind",
+        "not_mine",
+    }
+)
+
+
+def _plan(cfg: AgentConfig, item: dict[str, Any], action: str, arg: Optional[str]) -> _Plan:
+    sid = item["short_id"]
     if action == "file":
-        _append(vault, cfg, item.get("thread") or "Inbox", "Filed", item.get("text") or "")
-        updated = itemdb.update_item(cfg.db_dsn, item["id"], status="filed")
-        _rewrite_note(vault, updated or item, status="filed")
-        return f"Filed {item['short_id']}."
-
+        return _Plan(f"Filed {sid}.", {"status": "filed"}, thread=("Filed", item.get("text") or ""))
     if action == "task":
-        _append(vault, cfg, item.get("thread") or "Inbox", "Open loops", item.get("text") or "")
-        updated = itemdb.update_item(cfg.db_dsn, item["id"], status="task")
-        _rewrite_note(vault, updated or item, status="task")
-        return f"Task captured for {item['short_id']}."
-
+        return _Plan(
+            f"Task captured for {sid}.",
+            {"status": "task"},
+            thread=("Open loops", item.get("text") or ""),
+        )
     if action in ("check", "todo"):
         # ``todo`` is the old verb: a TODO is now a check on the Day checklist.
         # A non-date argument (the old TODO project) falls back to the next
@@ -219,59 +274,138 @@ async def _apply(
         from pawn_agent.core.coworker import checks  # noqa: PLC0415
 
         day = checks.parse_check_day(cfg, arg)
-        updated = itemdb.update_item(
-            cfg.db_dsn,
-            item["id"],
-            status=checks.PLANNED,
-            snooze_until=None,
-            payload=checks.planned_payload(item, day),
+        return _Plan(
+            f"Check {sid} on {day}.",
+            {
+                "status": checks.PLANNED,
+                "snooze_until": None,
+                "payload": checks.planned_payload(item, day),
+            },
         )
-        _rewrite_note(vault, updated or item, status=checks.PLANNED)
-        return f"Check {item['short_id']} on {day}."
-
     if action == "done":
         from pawn_agent.core.coworker import checks  # noqa: PLC0415
 
-        updated = itemdb.update_item(
-            cfg.db_dsn, item["id"], status=checks.DONE, payload=checks.done_payload(item)
-        )
-        _rewrite_note(vault, updated or item, status=checks.DONE)
-        return f"Done {item['short_id']}."
-
+        return _Plan(f"Done {sid}.", {"status": checks.DONE, "payload": checks.done_payload(item)})
     if action == "later":
         until = _parse_until(arg)
-        updated = itemdb.update_item(cfg.db_dsn, item["id"], status="snoozed", snooze_until=until)
-        _rewrite_note(vault, updated or item, status="snoozed")
-        return f"Snoozed {item['short_id']} until {until.date().isoformat()}."
-
+        return _Plan(
+            f"Snoozed {sid} until {until.date().isoformat()}.",
+            {"status": "snoozed", "snooze_until": until},
+        )
     if action == "ignore":
-        itemdb.add_suppression(cfg.db_dsn, item["fingerprint"])
-        updated = itemdb.update_item(cfg.db_dsn, item["id"], status="dismissed")
-        _rewrite_note(vault, updated or item, status="dismissed")
-        return f"Ignored {item['short_id']}."
-
+        return _Plan(f"Ignored {sid}.", {"status": "dismissed"}, suppress=True)
     if action == "mute":
-        updated = itemdb.update_item(cfg.db_dsn, item["id"], status="muted", snooze_until=None)
-        _rewrite_note(vault, updated or item, status="muted")
-        return f"Muted {item['short_id']}."
-
+        return _Plan(f"Muted {sid}.", {"status": "muted", "snooze_until": None})
     if action == "unmute":
         if item.get("status") != "muted":
-            return f"{item['short_id']} is not muted."
-        updated = itemdb.update_item(cfg.db_dsn, item["id"], status="new")
-        _rewrite_note(vault, updated or item, status="new")
-        return f"Unmuted {item['short_id']}."
+            return _Plan(f"{sid} is not muted.")
+        return _Plan(f"Unmuted {sid}.", {"status": "new"})
+    if action == "remind":
+        # Someone else's commitment: a check on its due date (if one is set
+        # and still ahead), else on the day given, else the next working day.
+        from pawn_agent.core.coworker import admission, checks  # noqa: PLC0415
+
+        today = checks.today_local(cfg)
+        due = admission._due_date(item.get("due"))
+        if arg:
+            day = checks.parse_check_day(cfg, arg)
+        elif due is not None and due.date().isoformat() >= today:
+            day = due.date().isoformat()
+        else:
+            day = checks.next_working_day(cfg)
+        payload = checks.planned_payload(item, day)
+        payload["reminded"] = True
+        payload.pop("not_mine", None)
+        return _Plan(
+            f"Reminding you of {sid} on {day}.",
+            {
+                "status": checks.PLANNED,
+                "snooze_until": None,
+                "expires_at": None,
+                "payload": payload,
+            },
+        )
+    if action == "not_mine":
+        from pawn_agent.core.coworker import admission  # noqa: PLC0415
+
+        payload = dict(item.get("payload") or {})
+        payload["not_mine"] = True
+        payload["not_mine_from"] = item.get("lane")
+        payload.pop("reminded", None)
+        return _Plan(
+            f"{sid} is not your concern: moved to the ledger.",
+            {"lane": admission.LEDGER, "expires_at": None, "payload": payload},
+        )
+    if action in ("promote", "reopen"):
+        from pawn_agent.core.coworker import admission  # noqa: PLC0415
+
+        payload = dict(item.get("payload") or {})
+        if action == "promote":
+            if item.get("lane") == admission.INBOX:
+                return _Plan(f"{sid} is already in your inbox.")
+            payload.pop("over_budget", None)
+            payload["promoted_from"] = item.get("lane")
+            return _Plan(
+                f"Moved {sid} to your inbox.",
+                {
+                    "lane": admission.INBOX,
+                    "payload": payload,
+                    "expires_at": admission.expiry_for(cfg, item, admission.INBOX),
+                },
+            )
+        if item.get("status") != admission.EXPIRED:
+            return _Plan(f"{sid} is not expired.")
+        payload.pop("expired_at", None)
+        payload.pop("expired_by", None)
+        return _Plan(
+            f"Reopened {sid}.",
+            {
+                "status": "new",
+                "payload": payload,
+                "expires_at": admission.expiry_for(
+                    cfg, item, str(item.get("lane") or admission.INBOX)
+                ),
+            },
+        )
+    raise ValueError(f"not a simple action: {action}")
+
+
+def _plan_effects(
+    sink: effects.Sink,
+    item: dict[str, Any],
+    updated: Optional[dict[str, Any]],
+    plan: _Plan,
+) -> None:
+    if plan.fields is None:
+        return
+    if plan.thread is not None:
+        sink.thread(item, item.get("thread") or "Inbox", plan.thread[0], plan.thread[1])
+    sink.note(updated or item, plan.fields.get("status"))
+
+
+def _apply_sync(
+    cfg: AgentConfig,
+    item: dict[str, Any],
+    action: str,
+    arg: Optional[str],
+    sink: effects.Sink,
+    store: Any,
+) -> str:
+    if action in SIMPLE_ACTIONS:
+        plan = _plan(cfg, item, action, arg)
+        if plan.fields is None:
+            return plan.receipt
+        if plan.suppress:
+            itemdb.add_suppression(cfg.db_dsn, item["fingerprint"])
+        updated = itemdb.update_item(cfg.db_dsn, item["id"], **plan.fields)
+        _plan_effects(sink, item, updated, plan)
+        return plan.receipt
 
     if action == "delete":
-        return _delete_item_record(cfg, item, vault, label=False)
+        return _delete_item_record(cfg, item, sink, label=False)
 
-    if action == "approve" and item.get("kind") == "proposal":
-        from pawn_agent.core.coworker.pipeline import _run_research  # noqa: PLC0415
-
-        await _run_research(cfg, item, vault)
-        updated = itemdb.update_item(cfg.db_dsn, item["id"], status="filed")
-        _rewrite_note(vault, updated or item, status="filed")
-        return f"Ran research for {item['short_id']}."
+    if action == "track":
+        return _track(cfg, item, arg, sink)
 
     if action in {"approve", "reject"} and item.get("kind") == "task_proposal":
         from pawn_agent.core.coworker import task_proposals  # noqa: PLC0415
@@ -279,23 +413,111 @@ async def _apply(
         return task_proposals.resolve(cfg, item, action)
 
     if action == "approve" and item.get("kind") == "people_update":
-        return await _approve_people_update(cfg, item, vault)
+        return _approve_people_update(cfg, item, sink, store)
 
     if action == "reject" and item.get("kind") == "people_update":
         updated = itemdb.update_item(cfg.db_dsn, item["id"], status="dismissed")
-        _rewrite_note(vault, updated or item, status="dismissed")
+        sink.note(updated or item, "dismissed")
         return f"Rejected people update {item['short_id']}."
 
     if action in {"approve", "reject"} and item.get("kind") == "pulse_proposal":
-        return _resolve_pulse(cfg, item, action, vault)
+        return _resolve_pulse(cfg, item, action, sink)
 
     if action in {"approve", "reject"}:
-        return _resolve_proposal(cfg, item, action, vault)
+        return _resolve_proposal(cfg, item, action, sink)
 
     return f"Unknown action {action!r}."
 
 
-def _resolve_pulse(cfg: AgentConfig, item: dict[str, Any], action: str, vault: Any) -> str:
+_TRACK_KINDS = {"commitment": "commitment", "decision": "decision", "open_question": "question"}
+
+
+def _track(
+    cfg: AgentConfig, item: dict[str, Any], subject_id: Optional[str], sink: effects.Sink
+) -> str:
+    """Track someone else's item as an emergence subject.
+
+    *subject_id* links it to an existing subject; otherwise the ledger subject
+    its observation already has is reused, or a new one is created. The item
+    is then filed (the subject carries it) and remembered as tracked.
+    """
+    from pawn_agent.core.coworker.tasks import _linked_subjects, _obs_ids  # noqa: PLC0415
+    from pawn_agent.core.emergence import subjects as subj  # noqa: PLC0415
+
+    sid = item["short_id"]
+    obs = _obs_ids(item)
+    subject: Optional[dict[str, Any]] = None
+    if subject_id:
+        subject = subj.get_subject(cfg.db_dsn, subject_id)
+        if subject is None:
+            raise ValueError(f"no subject {subject_id}")
+    else:
+        linked = [
+            s for s in _linked_subjects(cfg.db_dsn, obs) if s["status"] not in ("done", "dismissed")
+        ]
+        if linked:
+            subject = subj.get_subject(cfg.db_dsn, linked[0]["id"])
+    created = subject is None
+    if subject is None:
+        kind = _TRACK_KINDS.get(str(item.get("kind") or ""), "thread")
+        fields = {
+            k: v
+            for k, v in {
+                "owner": item.get("owner") or "",
+                "due": item.get("due") or "",
+                "what": item.get("text") or "",
+                "item_id": item["id"],
+            }.items()
+            if v
+        }
+        subject = subj.create_subject(
+            cfg.db_dsn,
+            kind=kind,
+            title=" ".join(str(item.get("text") or sid).split())[:200],
+            origin="user",
+            status="open" if kind in ("commitment", "question") else "active",
+            fields=fields,
+            source_ref=item.get("source_ref"),
+        )
+    fields = dict(subject.get("fields") or {})
+    if not fields.get("affects_me"):
+        fields["affects_me"] = True
+        subj.update_subject(cfg.db_dsn, subject["id"], fields=fields)
+    for oid in obs:
+        subj.link(cfg.db_dsn, oid, subject["id"], role="mentions", linked_by="user")
+    subj.add_event(
+        cfg.db_dsn, subject["id"], "tracked", diff={"item_id": item["id"]}, causes=obs or None
+    )
+    payload = dict(item.get("payload") or {})
+    payload["tracked_subject"] = subject["id"]
+    payload.pop("not_mine", None)
+    updated = itemdb.update_item(
+        cfg.db_dsn, item["id"], status="filed", expires_at=None, payload=payload
+    )
+    sink.note(updated or item, "filed")
+    verb = "Tracking" if created else "Linked to"
+    return f"{verb} {subject['kind']} “{subject['title']}” for {sid}."
+
+
+async def _approve_research(
+    cfg: AgentConfig, item: dict[str, Any], sink: effects.Sink, store: Any
+) -> str:
+    from pawn_agent.core.coworker.pipeline import _run_research  # noqa: PLC0415
+
+    vault = None
+    try:
+        vault = await asyncio.to_thread(_store, cfg, store)
+    except Exception as exc:
+        logger.warning("coworker action has no vault: %s", exc)
+    await _run_research(cfg, item, vault)
+    updated = await asyncio.to_thread(itemdb.update_item, cfg.db_dsn, item["id"], status="filed")
+    sink.note(updated or item, "filed")
+    return f"Ran research for {item['short_id']}."
+
+
+def _resolve_pulse(
+    cfg: AgentConfig, item: dict[str, Any], action: str, sink: Optional[effects.Sink]
+) -> str:
     """Approve or reject a proposed pulse, or a changed recipe hash for one."""
     from pawn_server.core import pulses  # noqa: PLC0415
 
@@ -320,26 +542,34 @@ def _resolve_pulse(cfg: AgentConfig, item: dict[str, Any], action: str, vault: A
     except pulses.PulseError as exc:
         receipt, status = f"Pulse {item['short_id']} is stale ({exc}); closed it.", "dismissed"
     updated = itemdb.update_item(cfg.db_dsn, item["id"], status=status)
-    _rewrite_note(vault, updated or item, status=status)
+    if sink is not None:
+        sink.note(updated or item, status)
     return receipt
 
 
 def _delete_item_record(
     cfg: AgentConfig,
     item: dict[str, Any],
-    vault: Any,
+    sink: effects.Sink,
     *,
     label: bool = True,
     surface: str = "inbox",
+    defer: bool = False,
 ) -> str:
-    """Sync delete: suppress fingerprint, mark dismissed, remove vault note."""
+    """Suppress the fingerprint, mark dismissed, and queue the note removal."""
     if label:
-        from pawn_agent.core.emergence.labels import record_item_label  # noqa: PLC0415
+        from pawn_agent.core.emergence.labels import (  # noqa: PLC0415
+            labels_enabled,
+            record_item_label,
+        )
 
-        record_item_label(cfg, item, "delete", surface=surface, embed=surface != "bulk")
+        embed = surface != "bulk"
+        record_item_label(cfg, item, "delete", surface=surface, embed=embed and not defer)
+        if embed and defer and labels_enabled(cfg) and item.get("kind") != "pulse":
+            sink.label_embed(item)
     itemdb.add_suppression(cfg.db_dsn, item["fingerprint"])
     itemdb.update_item(cfg.db_dsn, item["id"], status="dismissed")
-    _delete_note(vault, item, dsn=cfg.db_dsn)
+    sink.delete_note(item)
     return f"Deleted {item['short_id']}."
 
 
@@ -386,19 +616,17 @@ def _delete_items_blocking(
     store: Any = None,
     surface: str = "inbox",
 ) -> list[str]:
-    """Delete many items synchronously (DB + S3). Must not run on the event loop."""
-    vault = None
-    try:
-        vault = _store(cfg, store)
-    except Exception as exc:
-        logger.warning("coworker bulk delete has no vault: %s", exc)
+    """Delete many items (DB now, notes as effects). Must not run on the event loop."""
+    defer = effects.worker_active()
+    sink = effects.Sink()
     receipts: list[str] = []
     for item_id in target_ids:
         item = itemdb.get_item(cfg.db_dsn, item_id)
         if item is None:
             receipts.append(f"No item {item_id}.")
             continue
-        receipts.append(_delete_item_record(cfg, item, vault, surface=surface))
+        receipts.append(_delete_item_record(cfg, item, sink, surface=surface, defer=defer))
+    effects.dispatch(cfg, sink.effects, store, defer=defer)
     return receipts
 
 
@@ -419,8 +647,8 @@ async def delete_items(
     One explicit id is a deliberate reject on ``surface``; anything larger
     (Delete all, multi-select) is labelled ``bulk`` and not trained on.
 
-    Resolution and per-item DB/S3 work run in a worker thread so long bulk
-    deletes (plugin flushClosed batches) do not stall Matrix sync / SSE.
+    Resolution and per-item DB work run in a worker thread so long bulk
+    deletes do not stall Matrix sync / SSE.
     """
     del registry  # unused; kept for call-site symmetry with apply_action
     target_ids = await asyncio.to_thread(
@@ -466,7 +694,9 @@ def _parse_until(arg: Optional[str]) -> datetime:
     return now + timedelta(days=1)
 
 
-async def _approve_people_update(cfg: AgentConfig, item: dict[str, Any], vault: Any) -> str:
+def _approve_people_update(
+    cfg: AgentConfig, item: dict[str, Any], sink: Optional[effects.Sink], store: Any
+) -> str:
     """Apply a proposed People/ note update payload."""
     from pawn_agent.core.people.refresh import apply_people_updates  # noqa: PLC0415
 
@@ -474,13 +704,16 @@ async def _approve_people_update(cfg: AgentConfig, item: dict[str, Any], vault: 
     updates = payload.get("updates") or []
     if not isinstance(updates, list) or not updates:
         return f"People update {item['short_id']} has no payload."
-    keys = apply_people_updates(cfg, updates, store=vault)
+    keys = apply_people_updates(cfg, updates, store=store)
     updated = itemdb.update_item(cfg.db_dsn, item["id"], status="filed")
-    _rewrite_note(vault, updated or item, status="filed")
+    if sink is not None:
+        sink.note(updated or item, "filed")
     return f"Applied people update {item['short_id']} ({len(keys)} note(s))."
 
 
-def _resolve_proposal(cfg: AgentConfig, item: dict[str, Any], action: str, vault: Any) -> str:
+def _resolve_proposal(
+    cfg: AgentConfig, item: dict[str, Any], action: str, sink: Optional[effects.Sink]
+) -> str:
     payload = item.get("payload") or {}
     proposal_id = str(payload.get("proposal_id") or "")
     if item.get("kind") != "schedule_proposal" or not proposal_id:
@@ -509,11 +742,28 @@ def _resolve_proposal(cfg: AgentConfig, item: dict[str, Any], action: str, vault
         status = "dismissed"
         receipt = f"Schedule {item['short_id']} is stale ({reason}); closed it."
     updated = itemdb.update_item(cfg.db_dsn, item["id"], status=status)
-    _rewrite_note(vault, updated or item, status=status)
+    if sink is not None:
+        sink.note(updated or item, status)
     return receipt
 
 
-BULK_ACTIONS = frozenset({"file", "later", "ignore", "mute", "unmute", "check", "done"})
+# ── bulk ─────────────────────────────────────────────────────────────────────
+
+BULK_ACTIONS = frozenset(
+    {
+        "file",
+        "later",
+        "ignore",
+        "mute",
+        "unmute",
+        "check",
+        "done",
+        "promote",
+        "reopen",
+        "remind",
+        "not_mine",
+    }
+)
 
 
 async def apply_bulk(
@@ -527,16 +777,59 @@ async def apply_bulk(
 ) -> dict[str, Any]:
     """Apply one reversible triage action to many items (surface ``bulk``).
 
-    Bulk labels are recorded without embeddings and never trained on.
+    The rows change in one transaction. Bulk labels are recorded without
+    embeddings and never trained on, except mute (the importance signal).
     """
+    del registry
     action = (action or "").strip().lower()
     if action not in BULK_ACTIONS:
         raise ValueError(f"bulk action must be one of {', '.join(sorted(BULK_ACTIONS))}")
+    return await asyncio.to_thread(
+        _apply_bulk_sync, cfg, list(ids), action, arg, store, effects.worker_active()
+    )
+
+
+def _apply_bulk_sync(
+    cfg: AgentConfig,
+    ids: list[str],
+    action: str,
+    arg: Optional[str],
+    store: Any,
+    defer: bool,
+) -> dict[str, Any]:
+    plans: dict[str, _Plan] = {}
+
+    def compute(item: dict[str, Any]) -> Optional[dict[str, Any]]:
+        plan = _plan(cfg, item, action, arg)
+        plans[item["id"]] = plan
+        return plan.fields
+
+    pairs = itemdb.update_items(cfg.db_dsn, ids, compute)
+    by_key: dict[str, tuple[dict[str, Any], Optional[dict[str, Any]]]] = {}
+    for before, after in pairs:
+        by_key[before["id"]] = (before, after)
+        by_key[before["short_id"]] = (before, after)
+
+    suppress = [b["fingerprint"] for b, _a in pairs if plans[b["id"]].suppress]
+    if suppress:
+        itemdb.add_suppressions(cfg.db_dsn, suppress)
+
+    sink = effects.Sink()
     receipts: list[str] = []
-    for item_id in ids:
-        receipts.append(
-            await apply_action(
-                cfg, item_id, action, arg, registry=registry, store=store, surface="bulk"
-            )
-        )
+    seen: set[str] = set()
+    labelled: list[dict[str, Any]] = []
+    for raw in ids:
+        hit = by_key.get(raw)
+        if hit is None:
+            receipts.append(f"No item {raw}.")
+            continue
+        before, after = hit
+        receipts.append(plans[before["id"]].receipt)
+        if before["id"] in seen:
+            continue
+        seen.add(before["id"])
+        _plan_effects(sink, before, after, plans[before["id"]])
+        labelled.append(before)
+    # Bulk mutes (Keep top, Mute background) are the importance signal.
+    _finish(cfg, labelled, action, "bulk", sink, store, defer, action == "mute")
     return {"count": len(receipts), "receipts": receipts}

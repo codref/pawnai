@@ -13,12 +13,22 @@ import {
   type InboxCounts,
   type InboxItem,
   type ItemAction,
+  type ItemLane,
   type ItemBulkAction,
   type MutedSource,
 } from "@/api";
 import { loadString, saveString } from "@/lib/storage";
 import { notifyError } from "@/lib/errors";
-import { PAGE_SIZE, inScope, statusesForScope, touchesInbox, type ItemsGroupBy, type ItemsScope } from "@/lib/inbox";
+import {
+  PAGE_SIZE,
+  inScope,
+  isItemNoteKey,
+  predictedStatus,
+  statusesForScope,
+  touchesInbox,
+  type ItemsGroupBy,
+  type ItemsScope,
+} from "@/lib/inbox";
 import { useFilesStore } from "./files";
 
 export type InboxSection = "items" | "ideas" | "captures";
@@ -45,6 +55,8 @@ export const useInboxStore = defineStore("inbox", () => {
   const scope = ref<ItemsScope>((loadString("inbox.scope") as ItemsScope) || "open");
   const groupBy = ref<ItemsGroupBy>((loadString("inbox.groupBy") as ItemsGroupBy) || "session");
   const kind = ref("");
+  /** Admission lane shown in the Open scope ("all" = every lane). */
+  const lane = ref<ItemLane | "all">((loadString("inbox.lane") as ItemLane | "all") || "inbox");
   const q = ref("");
   const sourceRef = ref("");
 
@@ -60,6 +72,11 @@ export const useInboxStore = defineStore("inbox", () => {
   let viewers = 0;
   let unwatch: (() => void) | null = null;
   let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  let itemsTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Item notes Pawn rewrites after our own actions arrive as vault events a
+   *  moment later; until then they only echo what the list already shows. */
+  let quietUntil = 0;
+  const QUIET_MS = 5000;
 
   /** The latest reversible action, for the Inbox's `z` shortcut. */
   let lastUndo: (() => unknown) | null = null;
@@ -80,9 +97,17 @@ export const useInboxStore = defineStore("inbox", () => {
     return true;
   }
 
-  async function refreshCounts(): Promise<void> {
+  /** Header counts. `vault: false` asks for the item count only (no S3
+   *  listings on the server), keeping the last ideas/captures counts. */
+  async function refreshCounts(vault = true): Promise<void> {
     try {
-      counts.value = await api().inboxCounts();
+      const next = await api().inboxCounts({ vault });
+      counts.value = {
+        items: next.items,
+        lanes: next.lanes ?? counts.value.lanes,
+        ideas: next.ideas < 0 ? counts.value.ideas : next.ideas,
+        captures: next.captures < 0 ? counts.value.captures : next.captures,
+      };
     } catch {
       /* the badge is best effort */
     }
@@ -93,7 +118,18 @@ export const useInboxStore = defineStore("inbox", () => {
     saveString("inbox.section", s);
   }
 
-  function setQuery(p: { scope?: ItemsScope; kind?: string; q?: string; sourceRef?: string; groupBy?: ItemsGroupBy }): void {
+  function setQuery(p: {
+    scope?: ItemsScope;
+    kind?: string;
+    q?: string;
+    sourceRef?: string;
+    groupBy?: ItemsGroupBy;
+    lane?: ItemLane | "all";
+  }): void {
+    if (p.lane !== undefined) {
+      lane.value = p.lane;
+      saveString("inbox.lane", p.lane);
+    }
     if (p.scope !== undefined) {
       scope.value = p.scope;
       saveString("inbox.scope", p.scope);
@@ -105,7 +141,13 @@ export const useInboxStore = defineStore("inbox", () => {
     if (p.kind !== undefined) kind.value = p.kind;
     if (p.q !== undefined) q.value = p.q;
     if (p.sourceRef !== undefined) sourceRef.value = p.sourceRef;
-    if (p.scope !== undefined || p.kind !== undefined || p.q !== undefined || p.sourceRef !== undefined) {
+    if (
+      p.scope !== undefined ||
+      p.kind !== undefined ||
+      p.q !== undefined ||
+      p.sourceRef !== undefined ||
+      p.lane !== undefined
+    ) {
       void loadItems();
     }
   }
@@ -118,6 +160,8 @@ export const useInboxStore = defineStore("inbox", () => {
         kind: kind.value || undefined,
         q: q.value.trim() || undefined,
         source_ref: sourceRef.value || undefined,
+        // Lanes split the Open scope; a session filter shows every lane.
+        lane: scope.value === "open" && lane.value !== "all" && !sourceRef.value ? lane.value : undefined,
         limit: PAGE_SIZE,
         offset: more ? items.value.length : 0,
       });
@@ -159,10 +203,26 @@ export const useInboxStore = defineStore("inbox", () => {
   /** Start watching vault events (call once at app start). */
   function watch(): void {
     if (unwatch) return;
-    unwatch = useFilesStore().onKeys(touchesInbox, () => {
-      if (refreshTimer) clearTimeout(refreshTimer);
-      refreshTimer = setTimeout(() => void refreshAll(), 400);
+    unwatch = useFilesStore().onKeys(touchesInbox, (keys: string[]) => {
+      const onlyItems = keys.length > 0 && keys.every(isItemNoteKey);
+      if (!onlyItems) {
+        if (refreshTimer) clearTimeout(refreshTimer);
+        refreshTimer = setTimeout(() => void refreshAll(), 400);
+        return;
+      }
+      // Item notes mirror the DB: reload items (not ideas/captures), and not
+      // while our own triage is still being written back.
+      if (Date.now() < quietUntil || busy.value.size > 0) return;
+      if (itemsTimer) clearTimeout(itemsTimer);
+      itemsTimer = setTimeout(() => {
+        if (Date.now() < quietUntil || busy.value.size > 0) return;
+        void Promise.all([refreshCounts(false), viewers ? loadItems() : null]);
+      }, 1500);
     });
+  }
+
+  function touchedByUs(): void {
+    quietUntil = Date.now() + QUIET_MS;
   }
 
   function attach(): void {
@@ -196,25 +256,49 @@ export const useInboxStore = defineStore("inbox", () => {
         await startTask({ id: target, text: item.text.replace(/^Make a task of:\s*/, "") });
       }
     }
+    // Drop the row right away when the action surely takes it out of view;
+    // put it back where it was if the server refuses.
+    const predicted = predictedStatus(item, action);
+    const index = items.value.findIndex((it) => it.id === item.id);
+    const optimistic = predicted !== null && index >= 0 && !inScope(scope.value, predicted);
+    if (optimistic) {
+      items.value = items.value.filter((it) => it.id !== item.id);
+      itemsTotal.value = Math.max(0, itemsTotal.value - 1);
+    }
     mark(item.id, true);
+    touchedByUs();
     try {
       const res = await api().itemAction(item.id, action, arg);
       if (action === "mute") offerUndo(res.receipt, () => act(res.item, "unmute"));
       else toast(res.receipt);
-      const stays = inScope(scope.value, res.item.status);
-      items.value = stays
-        ? items.value.map((it) => (it.id === item.id ? res.item : it))
-        : items.value.filter((it) => it.id !== item.id);
-      if (!stays) itemsTotal.value = Math.max(0, itemsTotal.value - 1);
-      else if (action === "unmute" && !items.value.some((it) => it.id === item.id)) void loadItems();
-      void refreshCounts();
+      const leftLane =
+        scope.value === "open" && lane.value !== "all" && !sourceRef.value && (res.item.lane ?? "inbox") !== lane.value;
+      const stays = inScope(scope.value, res.item.status) && !leftLane;
+      const present = items.value.some((it) => it.id === item.id);
+      if (stays && present) items.value = items.value.map((it) => (it.id === item.id ? res.item : it));
+      else if (stays && optimistic) restore(res.item, index);
+      else if (!stays && present) {
+        items.value = items.value.filter((it) => it.id !== item.id);
+        itemsTotal.value = Math.max(0, itemsTotal.value - 1);
+      } else if (stays && action === "unmute") void loadItems();
+      void refreshCounts(false);
       return true;
     } catch (e) {
+      if (optimistic) restore(item, index);
       notifyError(e, `Could not ${action} item`);
       return false;
     } finally {
+      touchedByUs();
       mark(item.id, false);
     }
+  }
+
+  function restore(item: InboxItem, index: number): void {
+    if (items.value.some((it) => it.id === item.id)) return;
+    const next = [...items.value];
+    next.splice(Math.min(Math.max(index, 0), next.length), 0, item);
+    items.value = next;
+    itemsTotal.value += 1;
   }
 
   /** Drop rows locally right away; the next load corrects any mismatch. */
@@ -228,7 +312,9 @@ export const useInboxStore = defineStore("inbox", () => {
   /** One reversible action on many items (mute background, multi-select). */
   async function bulk(ids: string[], action: ItemBulkAction, arg?: string): Promise<boolean> {
     if (!ids.length) return false;
-    if (action !== "unmute" && scope.value === "open") removeLocal(ids);
+    const local = action !== "unmute" && scope.value === "open";
+    if (local) removeLocal(ids);
+    touchedByUs();
     try {
       const res = await api().bulkItems(ids, action, arg);
       const verbs: Partial<Record<ItemBulkAction, string>> = {
@@ -237,6 +323,12 @@ export const useInboxStore = defineStore("inbox", () => {
         mute: "Muted",
         check: `Checking on ${arg ?? "the next working day"}:`,
         done: "Done:",
+        reopen: "Reopened",
+        promote: "Moved to your inbox:",
+        remind: "Reminding you of",
+        not_mine: "Moved to the ledger:",
+        later: `Back on ${arg ?? "a later day"}:`,
+        ignore: "Never again:",
       };
       const verb = verbs[action] ?? "Updated";
       const message = `${verb} ${res.count} item(s).`;
@@ -245,9 +337,11 @@ export const useInboxStore = defineStore("inbox", () => {
       return true;
     } catch (e) {
       notifyError(e, `Could not ${action} items`);
+      if (local) void loadItems(); // put back what was dropped
       return false;
     } finally {
-      await Promise.all([loadItems(), refreshCounts()]);
+      touchedByUs();
+      await Promise.all([local ? null : loadItems(), refreshCounts(false)]);
     }
   }
 
@@ -287,6 +381,19 @@ export const useInboxStore = defineStore("inbox", () => {
       notifyError(e, "Could not delete items");
     }
     await Promise.all([loadItems(), refreshCounts()]);
+  }
+
+  /** "Bankruptcy": expire open items created before *day* (YYYY-MM-DD), with Undo. */
+  async function expireBefore(day: string): Promise<void> {
+    touchedByUs();
+    try {
+      const res = await api().expireItems(day);
+      if (res.count) offerUndo(`Expired ${res.count} item(s) older than ${day}.`, () => bulk(res.ids, "reopen"));
+      else toast(`Nothing open from before ${day}.`);
+    } catch (e) {
+      notifyError(e, "Could not expire items");
+    }
+    await Promise.all([loadItems(), refreshCounts(false)]);
   }
 
   async function deleteAllOpen(): Promise<void> {
@@ -344,6 +451,7 @@ export const useInboxStore = defineStore("inbox", () => {
 
   return {
     counts,
+    lane,
     total,
     section,
     scope,
@@ -375,6 +483,7 @@ export const useInboxStore = defineStore("inbox", () => {
     undoLast,
     deleteMany,
     deleteAllOpen,
+    expireBefore,
     ideaAction,
     captureIdea,
     fileCapture,

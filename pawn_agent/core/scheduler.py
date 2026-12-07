@@ -807,20 +807,28 @@ def _mirror_proposal_to_inbox(
     """Surface a schedule proposal as a coworker inbox item when the loop is on."""
     try:
         from pawn_agent.core.coworker import db as itemdb  # noqa: PLC0415
-        from pawn_agent.core.coworker.policy import fingerprint  # noqa: PLC0415
         from pawn_agent.utils.config import load_config  # noqa: PLC0415
 
         cfg = load_config()
         if not cfg.coworker.enabled:
             return
+        from pawn_agent.core.coworker.admission import (  # noqa: PLC0415
+            proposal_fingerprint,
+            supersede_proposals,
+        )
+
         text, reason = describe_proposal(action, payload, rationale, schedule_id)
+        fp = proposal_fingerprint(action, payload, schedule_id)
+        # A retry of the same proposal (often a minute later) replaces the
+        # older inbox item instead of piling up next to it.
+        supersede_proposals(cfg, fp, keep_proposal_id=proposal_id)
         row = itemdb.insert_item(
             cfg.db_dsn,
             source_kind="schedule",
             source_ref=proposal_id,
             kind="schedule_proposal",
             text=text,
-            fingerprint=fingerprint(text, proposal_id),
+            fingerprint=fp,
             payload={
                 "proposal_id": proposal_id,
                 "action": action,
@@ -832,9 +840,12 @@ def _mirror_proposal_to_inbox(
             reason=reason,
         )
         from pawn_agent.core.coworker.actions import item_note_key  # noqa: PLC0415
+        from pawn_agent.core.coworker.effects import keeps_note  # noqa: PLC0415
         from pawn_agent.core.coworker.notes import render_item_note  # noqa: PLC0415
         from pawn_core.vault_config import vault_store_from_config  # noqa: PLC0415
 
+        if not keeps_note(cfg, "new"):
+            return
         key = item_note_key(cfg, short_id=row["short_id"], text=text)
         note = render_item_note(
             item_id=row["id"],

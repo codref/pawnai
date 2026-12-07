@@ -2409,11 +2409,16 @@ async def items_list(
     q: Optional[str] = None,
     source_kind: Optional[str] = None,
     source_ref: Optional[str] = None,
+    lane: Optional[str] = None,
     limit: int = 100,
     offset: int = 0,
     cfg: Any = Depends(_get_cfg),
 ) -> dict:
-    """List coworker inbox items, newest first."""
+    """List coworker inbox items, newest first.
+
+    ``lane`` filters by admission lane (comma-separated: inbox, approvals,
+    watch, ledger, feed); omitted means every lane.
+    """
     from pawn_agent.core.coworker import db as itemdb  # noqa: PLC0415
 
     status_list: Optional[list[str]] = None
@@ -2431,6 +2436,7 @@ async def items_list(
     start = max(0, offset)
     sk = (source_kind or "").strip() or None
     sr = (source_ref or "").strip() or None
+    lanes = [part.strip() for part in (lane or "").split(",") if part.strip()] or None
 
     def _load() -> tuple[list, int]:
         rows = itemdb.list_items(
@@ -2441,6 +2447,7 @@ async def items_list(
             q=q or None,
             source_kind=sk,
             source_ref=sr,
+            lanes=lanes,
             limit=capped,
             offset=start,
         )
@@ -2452,6 +2459,7 @@ async def items_list(
             q=q or None,
             source_kind=sk,
             source_ref=sr,
+            lanes=lanes,
         )
         _with_source_titles(cfg.db_dsn, rows)
         return rows, total
@@ -2532,6 +2540,35 @@ async def items_bulk(body: ItemsBulkRequest, cfg: Any = Depends(_get_cfg)) -> di
         return await apply_bulk(cfg, body.ids, body.action, body.arg, registry=_sallm_registry)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+class ItemsExpireRequest(BaseModel):
+    """Expire open items created before a date (Inbox "bankruptcy")."""
+
+    before: str  # YYYY-MM-DD (local midnight) or an ISO datetime
+    lanes: Optional[list[str]] = None
+
+
+@app.post("/v1/items/expire", dependencies=[Depends(_require_token)])
+async def items_expire(body: ItemsExpireRequest, cfg: Any = Depends(_get_cfg)) -> dict:
+    """Expire every open item created before ``before`` (default lanes: inbox,
+    watch, fold, feed). Not a rejection: nothing is labelled. Undo with
+    ``POST /v1/items/bulk`` ``{"action": "reopen", "ids": [...]}``."""
+    from pawn_agent.core.coworker import admission  # noqa: PLC0415
+
+    raw = (body.before or "").strip()
+    try:
+        if len(raw) == 10:
+            local = datetime.strptime(raw, "%Y-%m-%d")
+            before = admission.day_start(cfg, local.replace(hour=12, tzinfo=timezone.utc))
+        else:
+            before = datetime.fromisoformat(raw)
+            if before.tzinfo is None:
+                before = before.replace(tzinfo=timezone.utc)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"bad date {raw!r}") from exc
+    ids = await asyncio.to_thread(admission.expire_before, cfg, before, lanes=body.lanes)
+    return {"count": len(ids), "ids": ids}
 
 
 @app.get("/v1/sources/muted", dependencies=[Depends(_require_token)])

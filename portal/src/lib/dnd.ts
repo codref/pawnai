@@ -80,3 +80,16 @@ export function setDragLabel(ev: DragEvent, label: string): void {
 
 /** The tab being dragged (HTML5 DnD hides the payload until drop). */
 export const draggingTab = ref<string | null>(null);
+
+/** Inbox board: JSON array of item ids dragged between columns. */
+export const DND_INBOX_ITEMS = "application/x-pawn-inbox-items";
+
+export function draggedItemIds(ev: DragEvent): string[] {
+  try {
+    const raw = ev.dataTransfer?.getData(DND_INBOX_ITEMS);
+    const ids = raw ? JSON.parse(raw) : [];
+    return Array.isArray(ids) ? ids.filter((i): i is string => typeof i === "string") : [];
+  } catch {
+    return [];
+  }
+}

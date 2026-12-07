@@ -121,9 +121,9 @@ function onGlobalKey(ev: KeyboardEvent): void {
     p: () => openSpeakers(),
     u: () => openPulses(),
     a: () => openAssistants(),
-    b: () => openBrainmap(),
     q: () => openDrops(),
     l: () => openLibrary(),
+    w: () => openBrainmap("wall"),
   };
   if (!go[key]) return;
   ev.preventDefault();
@@ -207,11 +207,6 @@ function signOut(): void {
           <q-tooltip>More</q-tooltip>
           <q-menu anchor="bottom right" self="top right">
             <q-list dense style="min-width: 200px">
-              <q-item v-close-popup clickable @click="openBrainmap()">
-                <q-item-section avatar><q-icon :name="ICONS.brainmap" /></q-item-section>
-                <q-item-section>Brainmap</q-item-section>
-                <q-item-section side class="text-caption text-muted">g b</q-item-section>
-              </q-item>
               <q-item v-close-popup clickable @click="openLibrary()">
                 <q-item-section avatar><q-icon :name="ICONS.library" /></q-item-section>
                 <q-item-section>Library</q-item-section>
@@ -221,6 +216,11 @@ function signOut(): void {
                 <q-item-section avatar><q-icon :name="ICONS.speakers" /></q-item-section>
                 <q-item-section>Speakers</q-item-section>
                 <q-item-section side class="text-caption text-muted">g p</q-item-section>
+              </q-item>
+              <q-item v-close-popup clickable @click="openBrainmap('wall')">
+                <q-item-section avatar><q-icon name="view_quilt" /></q-item-section>
+                <q-item-section>Case wall</q-item-section>
+                <q-item-section side class="text-caption text-muted">g w</q-item-section>
               </q-item>
               <q-item v-close-popup clickable @click="openPulses()">
                 <q-item-section avatar><q-icon :name="ICONS.pulses" /></q-item-section>

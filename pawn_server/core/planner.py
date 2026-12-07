@@ -1782,9 +1782,12 @@ def _open_items_for_day(cfg: Any, day: str) -> list[dict[str, Any]]:
     try:
         from pawn_agent.core.coworker import db as itemdb  # noqa: PLC0415
 
+        from pawn_agent.core.coworker.admission import ACTION_LANES  # noqa: PLC0415
+
         rows = itemdb.list_items(
             cfg.db_dsn,
             statuses=list(itemdb.OPEN_STATUSES),
+            lanes=list(ACTION_LANES),
             limit=200,
         )
     except Exception as exc:  # noqa: BLE001

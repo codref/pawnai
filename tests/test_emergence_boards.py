@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import pytest
 
 from pawn_agent.core.emergence import board_night, dream, night, route
@@ -76,7 +77,11 @@ def test_backfill_links_judged_candidates_and_skips_cut_pairs(
     async def ask(cfg: Any, prompt: str, **kw: Any) -> Any:
         prompts.append(prompt)
         return {
-            "links": [{"n": 1, "role": "evidence_against"}, {"n": 2, "role": "bogus"}, {"n": 9}]
+            "links": [
+                {"n": 1, "role": "evidence_against", "why": "  Rob denied it  "},
+                {"n": 2, "role": "bogus"},
+                {"n": 9},
+            ]
         }
 
     monkeypatch.setattr(board_night, "ask_json", ask)
@@ -89,6 +94,8 @@ def test_backfill_links_judged_candidates_and_skips_cut_pairs(
     assert "note 5" in prompts[0]  # shown as already on the board, not as a candidate
     assert [o["id"] for o in out] == ["o1"]
     assert linked[0][:2] == ("o1", "Q1") and linked[0][2]["linked_by"] == "board"
+    assert linked[0][2]["why"] == "Rob denied it"  # stored on the link, shown on the board
+    assert out[0]["why"] == "Rob denied it"
     assert events[0][0][2] == "linked" and events[0][1]["causes"] == ["o1"]
 
 
@@ -118,7 +125,7 @@ def test_work_boards_dreams_writes_note_and_provokes(
         board_night, "_post_note", lambda cfg, b, text, linked, hunches: posted.append((b, text))
     )
     monkeypatch.setattr(board_night.provocations, "add", lambda cfg, **kw: provoked.append(kw))
-    out = asyncio.run(board_night.work_boards(_cfg(), object()))
+    out = asyncio.run(board_night.work_board_subjects(_cfg(), object()))
     assert out == {"Q1": {"linked": 2, "hunches": 1, "board": "b-1"}}
     assert posted == [("b-1", "Two notes came in; one answers it.")]
     assert provoked[0]["kind"] == "board_update" and provoked[0]["subject_id"] == "Q1"
@@ -133,7 +140,7 @@ def test_quiet_board_gets_no_note(monkeypatch: pytest.MonkeyPatch, question: dic
     monkeypatch.setattr(board_night, "backfill", nothing)
     monkeypatch.setattr(board_night.dream, "dream_board", nothing)
     monkeypatch.setattr(board_night, "_post_note", lambda *a: pytest.fail("no note expected"))
-    assert asyncio.run(board_night.work_boards(_cfg(), object()))["Q1"]["linked"] == 0
+    assert asyncio.run(board_night.work_board_subjects(_cfg(), object()))["Q1"]["linked"] == 0
 
 
 def test_dream_board_uses_the_board_pool_and_parents_hunches(
@@ -150,7 +157,7 @@ def test_dream_board_uses_the_board_pool_and_parents_hunches(
     monkeypatch.setattr(dream.subj, "subject_observations", lambda dsn, sid, limit=200: pool)
     monkeypatch.setattr(dream, "ask_json", ask)
     monkeypatch.setattr(dream.labels, "embed_many", lambda cfg, texts: [_vec(7)])
-    monkeypatch.setattr(dream.subj, "list_subjects", lambda dsn, kinds=None: [])
+    monkeypatch.setattr(dream.subj, "list_subjects", lambda dsn, kinds=None, statuses=None: [])
     monkeypatch.setattr(
         dream.subj, "create_subject", lambda dsn, **f: created.append(f) or {"id": "H", **f}
     )
@@ -161,6 +168,88 @@ def test_dream_board_uses_the_board_pool_and_parents_hunches(
     made = asyncio.run(dream.dream_board(_cfg(), object(), "Q1", seed=2))
     assert len(made) == 1 and created[0]["parent_id"] == "Q1"
     assert not asyncio.run(dream.dream_board(_cfg(board_dream_max=0), object(), "Q1"))
+
+
+def _dream_world(
+    monkeypatch: pytest.MonkeyPatch, claims: list[dict], hunch_vec: list[float]
+) -> tuple[list[dict], list[tuple]]:
+    pool = [_obs(i, _vec(0, 1, 2 + i % 2), source_ref=f"s{i}") for i in range(6)]
+    created: list[dict] = []
+    links: list[tuple] = []
+
+    async def ask(cfg: Any, prompt: str, **kw: Any) -> Any:
+        if prompt.startswith("Be a strict"):
+            return {"keep": True}
+        return {"connected": True, "hypothesis": "h", "test": ""}
+
+    def list_subjects(dsn: str, kinds: Any = None, statuses: Any = None) -> list[dict]:
+        return claims
+
+    monkeypatch.setattr(dream.subj, "subject_observations", lambda dsn, sid, limit=200: pool)
+    monkeypatch.setattr(dream, "ask_json", ask)
+    monkeypatch.setattr(dream.labels, "embed_many", lambda cfg, texts: [hunch_vec])
+    monkeypatch.setattr(dream.subj, "list_subjects", list_subjects)
+    monkeypatch.setattr(
+        dream.subj, "create_subject", lambda dsn, **f: created.append(f) or {"id": "H", **f}
+    )
+    monkeypatch.setattr(dream.subj, "link", lambda *a, **k: links.append((a, k)) or True)
+    monkeypatch.setattr(dream.subj, "get_subject", lambda dsn, sid: None)
+    monkeypatch.setattr(dream.vault_notes, "render_subject", lambda *a, **k: "k")
+    monkeypatch.setattr(dream.provocations, "add", lambda *a, **k: None)
+    return created, links
+
+
+def _claim(i: int, vec: list[float]) -> dict[str, Any]:
+    return {"id": f"C{i}", "kind": "hypothesis", "parent_id": "Q1", "centroid": vec}
+
+
+def test_dream_board_stops_at_the_open_claims_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    claims = [_claim(i, _vec(i)) for i in range(5)]
+    created, _ = _dream_world(monkeypatch, claims, _vec(7))
+    assert not asyncio.run(dream.dream_board(_cfg(board_max_open_claims=5), object(), "Q1"))
+    assert created == []
+    made = asyncio.run(dream.dream_board(_cfg(board_max_open_claims=6), object(), "Q1", seed=2))
+    assert len(made) == 1
+
+
+def test_dream_board_drops_a_rewording_of_a_board_claim(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The hunch is 0.2 from claim C1 (above the global 0.15, below the board's 0.3).
+    hunch = np.array(_vec(1)) * 0.8 + np.array(_vec(6)) * 0.6
+    created, _ = _dream_world(monkeypatch, [_claim(1, _vec(1))], hunch.tolist())
+    assert not asyncio.run(dream.dream_board(_cfg(board_claim_dedupe_distance=0.3), object(), "Q1"))
+    assert created == []
+    made = asyncio.run(
+        dream.dream_board(_cfg(board_claim_dedupe_distance=0.1), object(), "Q1", seed=2)
+    )
+    assert len(made) == 1
+
+
+def test_dream_links_say_which_note_the_hunch_joins(monkeypatch: pytest.MonkeyPatch) -> None:
+    _created, links = _dream_world(monkeypatch, [], _vec(7))
+    asyncio.run(dream.dream_board(_cfg(), object(), "Q1", seed=2))
+    whys = [k["why"] for _a, k in links]
+    assert len(whys) == 2 and all(w.startswith("Hunch drawn from this and “note ") for w in whys)
+
+
+def test_stale_proposed_hunches_expire(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pawn_agent.core.emergence import threads
+
+    now = datetime(2026, 12, 7)
+    hunches = [
+        {"id": "old", "last_evidence_at": now - timedelta(days=20), "created_at": now},
+        {"id": "fresh", "last_evidence_at": now - timedelta(days=2), "created_at": now},
+        {"id": "never", "last_evidence_at": None, "created_at": now - timedelta(days=15)},
+    ]
+    expired: list[tuple] = []
+    monkeypatch.setattr(threads.subj, "now", lambda: now)
+    monkeypatch.setattr(threads.subj, "list_subjects", lambda dsn, **kw: hunches)
+    monkeypatch.setattr(
+        threads.subj, "set_status", lambda dsn, sid, status, **kw: expired.append((sid, status, kw))
+    )
+    assert threads.expire_stale_hunches(_cfg(hunch_expire_days=14)) == 2
+    assert [e[0] for e in expired] == ["old", "never"]
+    assert all(e[1] == "expired" and e[2]["reason"] == "no new evidence" for e in expired)
+    assert threads.expire_stale_hunches(_cfg(hunch_expire_days=0)) == 0
 
 
 def test_pairs_accept_a_closer_window() -> None:

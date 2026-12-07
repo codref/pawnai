@@ -110,9 +110,10 @@ export const useBoardsStore = defineStore("boards", () => {
     }
   }
 
+  /** Put cards straight on a board's wall (not a drop: they skip the tray). */
   async function pin(name: string, nodeIds: string[]): Promise<boolean> {
     try {
-      upsert(await api().pinToBoard(name, nodeIds));
+      upsert(await api().pinToBoard(name, nodeIds, true));
       return true;
     } catch (e) {
       notifyError(e, "Could not pin to the board");
@@ -137,7 +138,10 @@ export const useBoardsStore = defineStore("boards", () => {
     }
   }
 
-  /** Pin cards onto a board (existing name) or a new one (title). */
+  /**
+   * Drop cards on a board (existing name): they wait in its tray until sorted.
+   * A new board (title) gets them on its wall, since the user just chose them.
+   */
   async function sendToBoard(
     target: { name?: string; title?: string },
     ids: string[],
@@ -163,8 +167,9 @@ export const useBoardsStore = defineStore("boards", () => {
     reloadGraphs([from, b.name, items ? "items" : undefined]);
     const what = items && items === clean.length ? `${items} item(s)` : `${clean.length} card(s)`;
     const board = b;
+    const where = target.name ? `the tray of “${board.title}”` : `“${board.title}”`;
     Notify.create({
-      message: `Sent ${what} to “${board.title}”${items ? " (filed off the Items board)" : ""}.`,
+      message: `Sent ${what} to ${where}${items ? " (filed off the Items board)" : ""}.`,
       position: "bottom-right",
       timeout: 3000,
       actions: [{ label: "Open", color: "accent", handler: () => openBrainmap(board.name) }],

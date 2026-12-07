@@ -70,6 +70,10 @@ from pawn_server.cli.tts_commands import tts_app  # noqa: E402
 
 app.add_typer(tts_app, name="tts")
 
+from pawn_server.cli.backup_commands import backup_app  # noqa: E402
+
+app.add_typer(backup_app, name="backup")
+
 
 def _pulse_cfg(config: Optional[str]) -> Any:
     from pawn_agent.utils.config import load_config  # noqa: PLC0415
@@ -882,6 +886,82 @@ def coworker_people_refresh(
     console.print(result)
 
 
+@coworker_app.command("route")
+def coworker_route(
+    apply: bool = typer.Option(
+        False, "--apply", help="Write the lanes. Without it, only print what would move."
+    ),
+    stale: bool = typer.Option(
+        True,
+        "--stale/--no-stale",
+        help="Also close schedule-proposal items whose proposal is gone or resolved "
+        "(only with --apply).",
+    ),
+    config: Optional[str] = typer.Option(None, "--config", "-c"),
+) -> None:
+    """Route open inbox items into lanes (inbox, approvals, watch, ledger, feed).
+
+    New items are routed when they are created; this backfills items created
+    before lanes existed, or after ``coworker.me`` changed. Statuses are never
+    changed, so nothing is lost: ledger items stay on boards and in search.
+    """
+    from pawn_agent.core.coworker.admission import (  # noqa: PLC0415
+        close_stale_proposals,
+        reroute_open,
+    )
+    from pawn_agent.utils.config import load_config  # noqa: PLC0415
+
+    cfg = load_config(config)
+    if not (cfg.coworker.me or []):
+        console.print(
+            "[yellow]coworker.me is empty: owned items cannot be told apart, so "
+            "they all stay in the inbox.[/yellow]"
+        )
+    result = reroute_open(cfg, apply=apply)
+    table = Table(title="Open items by lane" + ("" if apply else " (dry run)"))
+    table.add_column("move")
+    table.add_column("items", justify="right")
+    for move, count in result["moves"].items():
+        table.add_row(move, str(count))
+    console.print(table)
+    verb = "Moved" if apply else "Would move"
+    console.print(f"{verb} {result['changed']} item(s).")
+    if apply and stale:
+        closed = close_stale_proposals(cfg)
+        console.print(f"Closed {closed} stale schedule-proposal item(s).")
+    elif not apply:
+        console.print("Run again with --apply to write the lanes.")
+
+
+@coworker_app.command("expire")
+def coworker_expire(
+    apply: bool = typer.Option(
+        False, "--apply", help="Write the dates and expire what is due. Without it, only count."
+    ),
+    config: Optional[str] = typer.Option(None, "--config", "-c"),
+) -> None:
+    """Give open items an expiry date (counted from when they were created).
+
+    New items get one when they are created; this backfills older ones. With
+    ``--apply`` items already past their date expire at once (status
+    ``expired``: not a rejection, nothing is labelled; Inbox → Expired brings
+    any back).
+    """
+    from pawn_agent.core.coworker.admission import backfill_expiry, expire_due  # noqa: PLC0415
+    from pawn_agent.utils.config import load_config  # noqa: PLC0415
+
+    cfg = load_config(config)
+    result = backfill_expiry(cfg, apply=apply)
+    console.print(
+        f"{'Set' if apply else 'Would set'} an expiry on {result['set']} open item(s); "
+        f"{result['already_due']} already past it {result['due_by_lane'] or ''}."
+    )
+    if apply:
+        console.print(f"Expired {expire_due(cfg)} item(s).")
+    else:
+        console.print("Run again with --apply to write them.")
+
+
 @coworker_app.command("observations")
 def coworker_observations(
     session: str = typer.Option(..., "--session", "-s", help="Source ref (session id)."),
@@ -1297,6 +1377,11 @@ def serve(
         "--browser-only",
         help="Run only the server browser worker (headless Chromium + Browse).",
     ),
+    no_backup: bool = typer.Option(
+        False,
+        "--no-backup",
+        help="Disable the backup cron loop even if backup.enabled is true.",
+    ),
     ssl_certfile: Optional[str] = typer.Option(
         None,
         "--ssl-certfile",
@@ -1397,6 +1482,7 @@ def serve(
     with_vault_watcher = bool(cfg.vault_watcher.enabled) and not no_vault_watcher
     with_coworker = bool(cfg.coworker.enabled) and not no_coworker
     with_browser = bool(cfg.browse.server.enabled) and not no_browser
+    with_backup = bool(cfg.backup.enabled) and not no_backup
     # Pulses fire next to the scheduler (they are schedules that cost no tokens).
     with_pulses = with_scheduler and bool(cfg.browse.pulses.enabled)
     effective_topic = topic or queue_cfg.get("topic", DEFAULT_TOPIC)
@@ -1429,7 +1515,8 @@ def serve(
         f"  notify   : [dim]{'via matrix bot' if with_matrix_notifier and with_matrix and not (scheduler_only or browser_only) else 'disabled'}[/dim]\n"
         f"  vault    : [dim]{'enabled' if with_vault_watcher and not (scheduler_only or matrix_only or coworker_only or browser_only) else 'disabled'}[/dim]\n"
         f"  coworker : [dim]{'enabled' if with_coworker and not (scheduler_only or matrix_only or browser_only) else 'disabled'}[/dim]\n"
-        f"  browser  : [dim]{'enabled' if with_browser and (browser_only or not only_mode) else 'disabled'}[/dim]"
+        f"  browser  : [dim]{'enabled' if with_browser and (browser_only or not only_mode) else 'disabled'}[/dim]\n"
+        f"  backup   : [dim]{('cron ' + cfg.backup.cron) if with_backup and not only_mode else 'disabled'}[/dim]"
     )
     console.print("[dim]Press Ctrl-C to stop.[/dim]\n")
 
@@ -1513,10 +1600,21 @@ def serve(
         from pawn_server.core.media import run_media_loop  # noqa: PLC0415
 
         media_task = asyncio.create_task(run_media_loop(cfg))
+        # Inbox triage: note rewrites, thread appends and label embeddings run
+        # here, so item actions return as soon as the row is updated.
+        from pawn_agent.core.coworker.effects import run_effects_loop  # noqa: PLC0415
+
+        effects_task = asyncio.create_task(run_effects_loop(cfg))
+        background = [index_task, drops_task, media_task, effects_task]
+        # Backups: full archives on backup.cron (docs/BACKUP.md).
+        if with_backup:
+            from pawn_server.core.backup.loop import run_backup_loop  # noqa: PLC0415
+
+            background.append(asyncio.create_task(run_backup_loop(cfg)))
         try:
             await _run_workers(server, shared_registry)
         finally:
-            for bg in (index_task, drops_task, media_task):
+            for bg in background:
                 bg.cancel()
                 try:
                     await bg

@@ -322,6 +322,130 @@ Use any of the surfaces. They call the same actions.
 
 `<id>` is the `short_id` or the full UUID.
 
+### Lanes
+
+Pawn has one user, so the Inbox only holds what you can act on. Every item
+gets a **lane** when it is created (`pawn_agent/core/coworker/admission.py`,
+migration 0046); nothing is deleted, and every lane stays on boards, the
+brainmap, session Items and search.
+
+| Lane | Gets |
+|------|------|
+| `inbox` (portal: **For you**) | Items owned by you (`coworker.me`, whole-word match: "Davide", "davide rossi", "Davide and Paul"); unowned commitments and blocks; unowned items that name you; manual checks |
+| `approvals` | Schedule, pulse and task proposals, People updates, research follow-ups |
+| `watch` | Someone else's item that touches you: it names you, or it is on a goal thread |
+| `ledger` | Someone else's item that does not; other unowned decisions and questions; unknown speakers (`SPEAKER_00`) |
+| `feed` | Pulse alerts without `--interrupt` |
+
+With `coworker.me` empty, owned items cannot be told apart and stay in `inbox`.
+Only `inbox` and `approvals` items may interrupt, and only they appear in
+`Today.md`, `/inbox`, and the Day tab's open items. Task proposals come only
+from `inbox` items. Under `item_notes: open`, ledger and feed items get no note.
+
+`GET /v1/items?lane=inbox,approvals` filters by lane (omitted: every lane);
+`GET /v1/portal/inbox/counts` returns `lanes` (open items per lane) and
+`items` (inbox + approvals). `pawn-server coworker route` shows how open items
+would move; `--apply` writes the lanes (statuses never change) and closes
+stale schedule-proposal items.
+
+Schedule proposals: a retry of the same proposal (same action, target, name
+and prompt, any time) replaces the older inbox item and rejects the older
+proposal as `superseded`. Every 10 minutes the coworker loop closes proposal
+items whose proposal was resolved elsewhere or no longer exists (`filed` when
+it was approved, else `dismissed`).
+
+### Expiry and the daily budget
+
+Doing nothing is a valid outcome. Items in `coworker.inbox.expire_lanes`
+(default `inbox`, `watch`, `fold`, `feed`) get `expires_at` when they are
+created (migration 0047), from `coworker.inbox.ttl_days`: `open_question` 3
+days, `decision` 2, `block` 5, `commitment` 7 (or the day after an ISO `due`
+date), `pulse` 2, `default` 7. Approvals, the ledger, manual checks, snoozed
+items and planned checks never expire.
+
+Every 10 minutes the coworker loop moves untouched items past their date to
+status **`expired`**. That is not a rejection: no label, no fingerprint
+suppression. The morning brief counts them; Inbox → **Expired** lists them,
+and **Reopen** (`reopen <id>`, bulk too) brings one back with a fresh date.
+**Expire older…** (`POST /v1/items/expire {"before": "YYYY-MM-DD"}`) expires
+every open item created before a day, with Undo (bulk `reopen`).
+`pawn-server coworker expire [--apply]` dates items created before expiry
+existed, and with `--apply` expires the ones already past it.
+
+**Coming back means it matters.** A new item that repeats an `expired` or
+`muted` one (same fingerprint, or a knowledge-index item hit within
+`resurface_max_distance`, which needs the old note, so `item_notes: all`)
+gets `payload.mentions` (count) and `resurfaced_from`; the card shows
+"mentioned again (n×)" and it ranks higher.
+
+**Daily budget.** At most `coworker.inbox.daily_budget` (default 10, 0 = off)
+session items enter the inbox lane per local day. Over it, a new item goes to
+lane **`fold`** ("below the fold") unless it outscores the weakest item
+admitted today, which moves below the fold instead (`payload.over_budget`).
+The score is `importance_score` when the importance model has one, else a
+kind weight, plus interrupt, recurrence and mention bonuses
+(`admission.priority`). Interrupts and topics mentioned `resurface_admit`
+(3) times always get in. **To my inbox** (`promote <id>`) moves any open item
+into the inbox lane; rerouting never moves it back.
+
+### Board view and impact
+
+The portal Inbox opens on a board (`GET /v1/portal/inbox/board`,
+`pawn_server/core/inbox_board.py`, DB only): Approvals strip, then
+**Incoming** (one card per session with its open inbox items, a one-line
+summary and "3 for you · 12 in ledger · 2 impacts · 1 unknown speaker"),
+**Today** (today's checks, carried ones first; amber past
+`coworker.inbox.today_limit`, 5), **This week** (checks by day), **Watch** and
+**Done today**, plus drop zones. Every drop is an existing action: Today →
+`check today`, a week day → `check <day>`, Watch → `later` +
+`coworker.inbox.watch_days` (7), Done → `done`, Keep → `file`, Not important
+→ `mute`, Never again → `ignore`. Dragging a session card applies the drop to
+all its inbox items in one bulk call.
+
+**Watch** groups others' items by person and shows why each one affects you
+(`admission.watch_reason`: it names you, it is on your thread, you track it).
+Three actions:
+
+- `remind <id> [day]`: a check on its due date (if it is still ahead), else
+  the day given or the next working day; marks `payload.reminded`.
+- `track <id> [subject_id]`: links it to an emergence subject, reusing the
+  ledger subject its observation already has or creating one
+  (`origin: user`, `fields.affects_me`); the item is filed with
+  `payload.tracked_subject`.
+- `not_mine <id>`: moves it to the ledger (`payload.not_mine`, label
+  `background`). After `NOT_MINE_LIMIT` (2) of these for one owner with no
+  remind/track since, new items from that owner go to the ledger instead of
+  Watch, unless they name you (`admission.learned_lane`).
+
+The weekly review adds "What others committed that affects you" and
+"Overdue commitments from others" (`pawn_agent/core/coworker/impact.py`), and
+rewrites a managed `## Commitments to you` section on each People note whose
+list changed.
+
+### How fast triage is
+
+An action changes the item row (and records its label) and returns. The
+slower parts are **effects**: rewriting or removing the item note, appending
+to a thread note, and embedding the label. Inside `pawn-server serve` they go
+to the `coworker_item_effects` table (migration 0045) and a background loop
+works them a moment later: repeated note rewrites of one item collapse into
+one write, label embeddings run as one batch, and a failed effect is retried
+with backoff (up to 6 times; the error stays on the row). Anywhere else (CLI,
+single workers) effects run inline, as before. `POST /v1/items/bulk` updates
+all rows in one transaction.
+
+`coworker.item_notes` decides which items keep a note under `items_dir`:
+
+| Value | Notes |
+|-------|-------|
+| `all` (default) | Every item keeps its note, whatever its status |
+| `open` | Only open and planned items. Closing an item removes its note (and its knowledge-search entry); reopening it writes the note again. On start, `serve` queues removal of existing closed items' notes |
+| `none` | No item notes. Note-frontmatter triage is off |
+
+The vault watcher applies `action:` frontmatter only from notes of **open**
+items, and only re-reads a note whose ETag changed since its last scan (one
+LIST call per tick).
+
 **Obsidian.** The plugin Inbox tab (and **Show inbox**) lists open meeting items from `GET /v1/items`. Toggle **Date** (default) or **Session** grouping: Session mode nests day → originating session → items (`source_ref`). A dismissible “Filtered: …” chip appears when opened from a session card. Each row shows the claim plus a short `context` subtitle (or quote fallback); session-origin rows can open the transcript. **Review** mode highlights one row and supports keyboard triage (`j`/`k`, `d` Done, `x` Delete, `t` TODO, `f` File, `e` expand, Enter open note) with optimistic remove and no jump-to-top. **Select** mode plus **Select all**, then **Delete**, clears noise in bulk. Row actions: **Done**, **Add TODO**, **File to thread** (when threaded), **Delete**; **Ask Pawn** lives under expand. A missing item note shows as an orphan. Expand a row for full context, quote, and source. The same primary actions appear on an open item note. Triage rewrites preserve `source_kind` / `source_ref` frontmatter. The **Ideas** chip lists idea notes (`status: inbox`) with Keep / Goal / Task / Drop. The status bar counts open items (and ideas) and opens the Inbox.
 
 **The item note.** Set `action:` to `check`, `todo`, `file`, `task`, `mute`, `delete`, or `ignore` and let it sync. The vault watcher applies it on its next poll (default 15 seconds). A note already filed, tasked, planned, done, muted or dismissed is left alone.

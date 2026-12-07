@@ -23,6 +23,8 @@ from pawn_agent.utils.config import AgentConfig
 from pawn_core.vault import VaultNotFound, dump_frontmatter, normalize_vault_key, parse_frontmatter
 from pawn_core.vault_config import vault_store_from_config
 
+COMMITMENTS_HEADING = "Commitments to you"
+
 # Section splitter: anything under ## Notes is preserved across updates.
 _SECTION_RE = re.compile(r"(?m)^(## .+)$")
 _UNSAFE = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
@@ -43,6 +45,9 @@ class PersonNote:
     facts: list[str] = field(default_factory=list)
     appearances: list[str] = field(default_factory=list)
     open_loops: list[str] = field(default_factory=list)
+    # Managed from Pawn's items (weekly review): what this person committed
+    # that affects the user. Replaced, never appended.
+    commitments_to_you: list[str] = field(default_factory=list)
     notes: str = ""  # user-owned body under ## Notes
     meta: dict[str, Any] = field(default_factory=dict)
     raw: str = ""
@@ -125,6 +130,7 @@ def render_person_note(
     open_loops: Optional[Sequence[str]] = None,
     notes: str = "",
     updated: Optional[str] = None,
+    commitments_to_you: Optional[Sequence[str]] = None,
 ) -> str:
     """Build a full person note from structured fields."""
     alias_list = [a.strip() for a in (aliases or []) if str(a).strip()]
@@ -156,6 +162,9 @@ def render_person_note(
     loops = list(open_loops or [])
     if loops:
         parts.extend(["## Open loops", _bullets_block(loops), ""])
+    owed = list(commitments_to_you or [])
+    if owed:
+        parts.extend([f"## {COMMITMENTS_HEADING}", _bullets_block(owed), ""])
     # Always emit Notes so the user has a stable place to write.
     notes_body = (
         notes or ""
@@ -201,6 +210,7 @@ def parse_person_note(text: str, *, key: str = "") -> PersonNote:
         facts=_bullet_lines(sections.get("Facts", "")),
         appearances=_bullet_lines(sections.get("Appearances", "")),
         open_loops=_bullet_lines(sections.get("Open loops", "")),
+        commitments_to_you=_bullet_lines(sections.get(COMMITMENTS_HEADING, "")),
         notes=notes.strip("\n"),
         meta=dict(meta),
         raw=text or "",
@@ -288,6 +298,7 @@ def update_person_note(
     status: Optional[str] = None,
     me: Optional[bool] = None,
     store: Any = None,
+    commitments_to_you: Optional[Sequence[str]] = None,
 ) -> str:
     """Merge managed fields into an existing note (or create one).
 
@@ -345,6 +356,9 @@ def update_person_note(
         open_loops=loops,
         notes=existing.notes,
         updated=_today_iso(),
+        commitments_to_you=(
+            existing.commitments_to_you if commitments_to_you is None else list(commitments_to_you)
+        ),
     )
     vault.write(key, body, skip_guards=True)
     return key

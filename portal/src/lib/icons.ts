@@ -110,6 +110,7 @@ export const SETTINGS_GROUP_ICONS: Record<string, string> = {
   agent: symOutlinedSmartToy,
   coworker: symOutlinedHandshake,
   emergence: symOutlinedPsychology,
+  boards: symOutlinedAccountTree,
   capture: symOutlinedTravelExplore,
   library: symOutlinedLocalLibrary,
   vault: symOutlinedInventory2,

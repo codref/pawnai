@@ -11,7 +11,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Optional
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from pawn_core.database import Base
@@ -160,6 +160,133 @@ class PortalBoard(Base):
     seen_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # Boards v2 (migration 0049). draft (no question) | open | stalled | concluded | dropped
+    state: Mapped[str] = mapped_column(String, nullable=False, default="draft")
+    # full | propose | off; None = the global default
+    autonomy: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    budget: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    sources: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    verdict: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    # case | matrix | web
+    view: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    # When a lens last added its new matches to the tray.
+    refreshed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
+class PortalBoardEntry(Base):
+    """One card's membership of a board (the ledger; replaces ``pins``/``hidden``).
+
+    ``tray`` = dropped, not sorted yet; ``placed`` = on the wall; ``discarded``
+    = off the board, with the reason. Context cards (people, tapes, one-hop
+    subjects) and a question board's evidence are not entries.
+    """
+
+    __tablename__ = "portal_board_entries"
+    __table_args__ = (UniqueConstraint("board", "ref", name="uq_portal_board_entries_board_ref"),)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    board: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    ref: Mapped[str] = mapped_column(String, nullable=False)
+    # tray | placed | merged | discarded
+    state: Mapped[str] = mapped_column(String, nullable=False, default="tray")
+    claim_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    # merged: the card this one restates (drawn stacked behind it)
+    fact_ref: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    # for | against | resolves | context
+    side: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    why: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # user | lens | shift | night
+    added_by: Mapped[str] = mapped_column(String, nullable=False, default="user")
+    shift_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    decided_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
+class PortalBoardLog(Base):
+    """Everything done on a board, by the user or by Pawn, with what it changed."""
+
+    __tablename__ = "portal_board_log"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    board: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    shift_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
+    at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    # user | pawn
+    actor: Mapped[str] = mapped_column(String, nullable=False, default="user")
+    action: Mapped[str] = mapped_column(String, nullable=False)
+    target_ref: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    before: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    after: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    why: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    evidence_refs: Mapped[Optional[list[str]]] = mapped_column(JSON, nullable=True)
+    url: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    undone_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    undone_by: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+
+
+class PortalBoardRating(Base):
+    """How one card bears on one claim (the evidence × claims matrix)."""
+
+    __tablename__ = "portal_board_ratings"
+    __table_args__ = (
+        UniqueConstraint("board", "ref", "claim_ref", name="uq_portal_board_ratings_cell"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    board: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    ref: Mapped[str] = mapped_column(String, nullable=False)
+    claim_ref: Mapped[str] = mapped_column(String, nullable=False)
+    # for | against | resolves | neutral
+    rating: Mapped[str] = mapped_column(String, nullable=False)
+    why: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    by: Mapped[str] = mapped_column(String, nullable=False, default="pawn")
+    shift_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
+class PortalBoardShift(Base):
+    """One working session by Pawn on a board (docs/plans/BOARDS_V2.md, phase 3)."""
+
+    __tablename__ = "portal_board_shifts"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    board: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    # drop | manual | night
+    trigger: Mapped[str] = mapped_column(String, nullable=False)
+    # queued | running | done | stopped | failed | undone | skipped
+    status: Mapped[str] = mapped_column(String, nullable=False, default="queued")
+    progress: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    job_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    ended_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    budget_used: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    stats: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    report_md: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    verdict_before: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    verdict_after: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    state_before: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    state_after: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+
+class PortalBoardRead(Base):
+    """A web page a shift read for a board (migration 0051). Cited pages are
+    the evidence cards ``read:{id}``; the others are the shift's reading log."""
+
+    __tablename__ = "portal_board_reads"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    board: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    shift_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
+    url: Mapped[str] = mapped_column(String, nullable=False)
+    host: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String, nullable=False, default="")
+    quote: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    why: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # cited | read | refused
+    status: Mapped[str] = mapped_column(String, nullable=False, default="cited")
+    note_key: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
 
 class PortalBoardProposal(Base):
@@ -279,6 +406,11 @@ PORTAL_TABLES = [
     PortalWorkspace.__table__,
     PortalBoard.__table__,
     PortalBoardProposal.__table__,
+    PortalBoardEntry.__table__,
+    PortalBoardLog.__table__,
+    PortalBoardRating.__table__,
+    PortalBoardShift.__table__,
+    PortalBoardRead.__table__,
     PortalDrop.__table__,
     PortalFileTags.__table__,
     PortalFileIndex.__table__,

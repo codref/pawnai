@@ -52,6 +52,7 @@ JOB_KINDS = (
     "session_reprocess",
     "meeting_prep",
     "research",
+    "board_shift",
 )
 TERMINAL_STATUSES = frozenset({"review", "done", "blocked"})
 # Finished enough to remove from the Jobs UI (running jobs must cancel first).

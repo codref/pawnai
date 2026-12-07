@@ -16,6 +16,8 @@ import type { SegmentOption } from "@/lib/segment";
 import SegmentedControl from "@/components/SegmentedControl.vue";
 import SchedulerActivity from "@/components/settings/SchedulerActivity.vue";
 import ConfigView from "@/components/settings/ConfigView.vue";
+import StorageHealth from "@/components/settings/StorageHealth.vue";
+import BackupsView from "@/components/settings/BackupsView.vue";
 
 const props = defineProps<{ tabId: string }>();
 const chats = useChatsStore();
@@ -40,7 +42,9 @@ const body = ref<HTMLElement | null>(null);
 const flashPath = ref("");
 
 /** Pages that are not a settings_registry group. */
-const LOCAL_PAGES = new Set(["appearance", "status", "activity", "config"]);
+const LOCAL_PAGES = new Set(["appearance", "status", "storage", "backups", "activity", "config"]);
+/** Diagnostics pages rendered by a child component with a refresh(). */
+const DIAG_PAGES = new Set(["storage", "backups", "activity", "config"]);
 
 watch(group, (g) => {
   saveString("settings.group", g);
@@ -71,11 +75,15 @@ const GROUP_HINTS: Record<string, string> = {
   matrix: "The optional Matrix chatbot worker.",
   portal: "Portal indexing, auto-naming and workspace.",
   emergence: "Observation layer, subjects, night shift and provocations.",
+  boards: "Pawn's shifts on boards: autonomy, budgets and when a board concludes or stalls.",
   library: "Saved articles: tagging, summaries, narrations and link checks.",
   speech: "Narration voices, XTTS-v2 (cloned voices, licence) and Kokoro.",
   status: "Server version, database migration and queues.",
   activity: "Schedules, fires, the coworker crons and background runs.",
   config: "The running configuration, credentials masked.",
+  storage: "Health checks and what the database, S3 buckets and server disk hold.",
+  backups: "Full archives of Pawn's data: last run, history, Back up now.",
+  backup: "Scheduled full archives: cron, folder, retention and what goes in.",
 };
 
 interface NavEntry {
@@ -91,6 +99,8 @@ const navSections = computed<{ title: string; entries: NavEntry[] }[]>(() => [
           title: "Diagnostics",
           entries: [
             { id: "status", label: "Status" },
+            { id: "storage", label: "Storage & health" },
+            { id: "backups", label: "Backups" },
             { id: "activity", label: "Scheduler activity" },
             { id: "config", label: "Configuration" },
           ],
@@ -501,7 +511,7 @@ onMounted(load);
               <div v-if="GROUP_HINTS[current.id]" class="page-hint">{{ GROUP_HINTS[current.id] }}</div>
             </div>
             <q-btn
-              v-if="view === 'status' || view === 'activity' || view === 'config'"
+              v-if="view === 'status' || DIAG_PAGES.has(view)"
               flat
               dense
               round
@@ -613,6 +623,11 @@ onMounted(load);
                   </tr>
                 </tbody>
               </q-markup-table>
+              <div class="text-caption text-muted q-mb-md">
+                Sizes, S3 buckets, disk space and backups:
+                <a href="#" class="link" @click.prevent="pick('storage')">Storage &amp; health</a> ·
+                <a href="#" class="link" @click.prevent="pick('backups')">Backups</a>
+              </div>
               <div class="sub-label">Queues</div>
               <div v-if="status?.queues_error" class="text-caption text-muted">{{ status.queues_error }}</div>
               <q-markup-table v-else-if="status?.queues.length" flat bordered dense>
@@ -642,6 +657,18 @@ onMounted(load);
             />
             <ConfigView
               v-else-if="view === 'config'"
+              ref="diagRef"
+              @loading="(on: boolean) => (diagLoading = on)"
+              @open-setting="openSetting"
+            />
+            <StorageHealth
+              v-else-if="view === 'storage'"
+              ref="diagRef"
+              @loading="(on: boolean) => (diagLoading = on)"
+              @open-page="pick"
+            />
+            <BackupsView
+              v-else-if="view === 'backups'"
               ref="diagRef"
               @loading="(on: boolean) => (diagLoading = on)"
               @open-setting="openSetting"

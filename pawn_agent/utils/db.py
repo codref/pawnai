@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, List, Optional, Tuple
 
 from pgvector.sqlalchemy import Vector
+from sqlalchemy import BigInteger as sa_BigInteger
 from sqlalchemy import (
     JSON,
     Boolean,
@@ -192,11 +193,39 @@ class CoworkerItem(_Base):
     fingerprint: Mapped[str] = mapped_column(String, nullable=False, index=True)
     recurrence: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     status: Mapped[str] = mapped_column(String, nullable=False, default="new", index=True)
+    # inbox | approvals | watch | ledger | feed (coworker/admission.py, migration 0046)
+    lane: Mapped[str] = mapped_column(
+        String, nullable=False, default="inbox", server_default="inbox", index=True
+    )
     snooze_until: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # When an untouched open item becomes ``expired`` (migration 0047).
+    expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True, index=True)
     note_key: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     payload: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
+class CoworkerItemEffect(_Base):
+    """A triage side effect waiting for the background worker (outbox).
+
+    ``effect`` is ``note`` (render the item note from the row), ``note_delete``
+    (``args.key``), ``thread_append`` (``args.thread``/``heading``/``line``) or
+    ``label_embed`` (embed the item's emergence label). See
+    ``pawn_agent/core/coworker/effects.py``.
+    """
+
+    __tablename__ = "coworker_item_effects"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    item_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    effect: Mapped[str] = mapped_column(String, nullable=False)
+    args: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    next_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    done_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
 
 class CoworkerSuppression(_Base):
@@ -779,6 +808,8 @@ class EmLink(_Base):
     # embedding | model | directed | cluster | user | ledger
     linked_by: Mapped[str] = mapped_column(String, nullable=False)
     created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # One line on why the observation bears on the subject (migration 0048).
+    why: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
 
 class EmSubjectEvent(_Base):
@@ -1254,3 +1285,22 @@ def clear_ip_blacklist(dsn: str) -> int:
         for row in rows:
             db.delete(row)
         return count
+
+
+class BackupRun(_Base):
+    """One backup attempt (docs/BACKUP.md): CLI, cron loop or portal button."""
+
+    __tablename__ = "backup_runs"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    trigger: Mapped[str] = mapped_column(String, nullable=False)  # cli | cron | portal
+    # running | ok | failed
+    status: Mapped[str] = mapped_column(String, nullable=False, default="running", index=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    path: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    remote_uri: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    size_bytes: Mapped[Optional[int]] = mapped_column(sa_BigInteger, nullable=True)
+    sections: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    warnings: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)

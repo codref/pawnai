@@ -45,6 +45,7 @@ ITEM_VERBS = ["check", "file", "task", "later", "mute", "ignore", "delete"]
 PROPOSAL_VERBS = ["approve", "reject", "delete"]
 HEALTH = {"holds": "ok", "weakened": "weak", "broken": "broken"}
 MAX_SUGGESTIONS = 40
+EVIDENCE_KINDS = ("item", "scrap", "wire")
 
 
 class BrainmapError(Exception):
@@ -116,6 +117,7 @@ def item_node(item: dict[str, Any]) -> dict[str, Any]:
             "due": item.get("due"),
             "note_key": item.get("note_key"),
             "thread": item.get("thread"),
+            "at": item.get("created_at"),
         },
         "actions": actions,
     }
@@ -199,6 +201,9 @@ def obs_node(o: dict[str, Any]) -> dict[str, Any]:
             "source_ref": o.get("source_ref"),
             "start_sec": o.get("start_sec"),
             "speaker": o.get("speaker_name") or None,
+            # When it was said (the source's date) and where (session, chat, capture).
+            "at": o.get("at"),
+            "source_kind": o.get("source_kind") or None,
         },
         "actions": [],
     }
@@ -213,8 +218,9 @@ def _edge(
     *,
     cuttable: bool,
     score: Optional[float] = None,
+    why: Optional[str] = None,
 ) -> dict[str, Any]:
-    return {
+    out = {
         "id": eid,
         "from": frm,
         "to": to,
@@ -223,6 +229,30 @@ def _edge(
         "cuttable": cuttable,
         "score": score,
     }
+    if why:
+        out["why"] = why
+    return out
+
+
+def annotate_why(nodes: dict[str, dict[str, Any]], edges: Iterable[dict[str, Any]]) -> None:
+    """Give each evidence card (item, scrap, wire) the reason it is on the board (``meta.why``).
+
+    The reason is the ``why`` of the card's own strings; a string with a role
+    other than ``mentions`` wins, so "evidence against the question" beats a
+    loose mention.
+    """
+    best: dict[str, tuple[int, str, str]] = {}
+    for e in edges:
+        why = e.get("why")
+        if not why or (nodes.get(e["from"]) or {}).get("kind") not in EVIDENCE_KINDS:
+            continue
+        rank = 0 if e.get("role") not in ("mentions", "parent") else 1
+        if e["from"] not in best or rank < best[e["from"]][0]:
+            best[e["from"]] = (rank, why, e.get("role") or "")
+    for nid, (_rank, why, role) in best.items():
+        meta = nodes[nid].setdefault("meta", {})
+        meta["why"] = why
+        meta["why_role"] = role
 
 
 def _by(linked_by: str) -> str:
@@ -254,6 +284,7 @@ def _links_for(
                 "linked_by": link.linked_by,
                 "score": link.score,
                 "created_at": link.created_at,
+                "why": link.why,
             }
             for link, _status in rows
         ]
@@ -312,6 +343,8 @@ def _observations(dsn: str, ids: Iterable[str]) -> dict[str, dict[str, Any]]:
                 "start_sec": obs.start_sec,
                 "status": obs.status,
                 "source_ref": source.ref if source is not None else "",
+                "source_kind": source.kind if source is not None else "",
+                "at": _iso((source.occurred_at if source is not None else None) or obs.created_at),
                 "embedding": (
                     [float(x) for x in obs.embedding] if obs.embedding is not None else None
                 ),
@@ -466,6 +499,7 @@ def build_items_board(
                 _by(lk["linked_by"]),
                 cuttable=True,
                 score=lk["score"],
+                why=lk.get("why"),
             )
         by_slug = {s["slug"]: s for s in goal_subjects}
         for item in items:
@@ -507,6 +541,7 @@ def build_items_board(
                     cuttable=False,
                 )
 
+    annotate_why(nodes, edges.values())
     return {
         "board": "items",
         "meta": {
@@ -574,6 +609,52 @@ def _suggestions(
 
 BOARDS: dict[str, Callable[..., dict[str, Any]]] = {"items": build_items_board}
 
+WEB_HOPS = 2
+WEB_CAP = 25
+
+
+def ego(
+    graph: dict[str, Any], center: str, *, hops: int = WEB_HOPS, cap: int = WEB_CAP
+) -> dict[str, Any]:
+    """Cut *graph* down to the cards within *hops* strings of *center* (at most *cap*).
+
+    Breadth first, so nearer cards win; among cards at the same distance the
+    ones with more strings into the kept set come first. Ghost strings count as
+    strings, so a suggested tie is part of the web.
+    """
+    nodes = {n["id"]: n for n in graph.get("nodes") or []}
+    if center not in nodes:
+        return graph
+    ties = [*(graph.get("edges") or []), *(graph.get("suggestions") or [])]
+    adj: dict[str, set[str]] = {}
+    for e in ties:
+        adj.setdefault(e["from"], set()).add(e["to"])
+        adj.setdefault(e["to"], set()).add(e["from"])
+    keep = [center]
+    kept = {center}
+    ring = [center]
+    for _ in range(hops):
+        nxt: dict[str, int] = {}
+        for nid in ring:
+            for other in adj.get(nid, ()):
+                if other in nodes and other not in kept:
+                    nxt[other] = nxt.get(other, 0) + 1
+        ring = sorted(nxt, key=lambda k: (-nxt[k], k))[: max(0, cap - len(keep))]
+        keep += ring
+        kept |= set(ring)
+        if len(keep) >= cap or not ring:
+            break
+    return {
+        **graph,
+        "nodes": [nodes[k] for k in keep],
+        "edges": [e for e in graph.get("edges") or [] if e["from"] in kept and e["to"] in kept],
+        "suggestions": [
+            s for s in graph.get("suggestions") or [] if s["from"] in kept and s["to"] in kept
+        ],
+        "meta": {**(graph.get("meta") or {}), "web": center},
+        "truncated": False,
+    }
+
 
 def build_board(cfg: Any, board: str, **params: Any) -> dict[str, Any]:
     """Built-in boards by name; user boards (lens, manual, question) via :mod:`boards`."""
@@ -584,12 +665,15 @@ def build_board(cfg: Any, board: str, **params: Any) -> dict[str, Any]:
         params.setdefault("filed", boards.filed_item_ids(cfg.db_dsn))
     elif builder is None:
         params.pop("show_filed", None)
+    web = params.pop("web", "") or ""
     if builder is not None:
+        if web:
+            params["focus"] = web
         graph = builder(cfg, **params)
         if board == "items":
             graph.setdefault("meta", {"name": "items", "title": "Items", "kind": "items"})
             graph.setdefault("proposals", [])
-        return graph
+        return ego(graph, web) if web else graph
     from pawn_server.core import boards  # noqa: PLC0415
 
     return boards.build(
@@ -620,6 +704,7 @@ def spill(cfg: Any, subject_id: str, *, limit: int = 40) -> dict[str, Any]:
                 link.id,
                 link.role,
                 link.linked_by,
+                link.why,
                 {
                     "id": obs.id,
                     "text": obs.text,
@@ -634,7 +719,7 @@ def spill(cfg: Any, subject_id: str, *, limit: int = 40) -> dict[str, Any]:
             for link, obs, source in rows
         ]
     nodes, edges = [], []
-    for link_id, role, linked_by, o in found:
+    for link_id, role, linked_by, why, o in found:
         if o["id"] in on_board or len(nodes) >= limit:
             continue
         n = obs_node(o)
@@ -647,6 +732,7 @@ def spill(cfg: Any, subject_id: str, *, limit: int = 40) -> dict[str, Any]:
                 role,
                 _by(linked_by),
                 cuttable=True,
+                why=why,
             )
         )
     return {"nodes": nodes, "edges": edges}

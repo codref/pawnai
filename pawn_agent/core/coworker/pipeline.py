@@ -23,6 +23,10 @@ from pawn_core.goals import Goals, load_goals_text, slugify
 logger = logging.getLogger(__name__)
 
 
+class _NoNote(Exception):
+    """Internal: skip the item note (``coworker.item_notes: none``)."""
+
+
 def _model_name(cfg: AgentConfig) -> str:
     return getattr(cfg, "chat_model_id", None) or "coworker"
 
@@ -274,15 +278,51 @@ async def process_source(
 
     saved: list[dict[str, Any]] = []
     interrupts = 0
+    from pawn_agent.core.coworker import admission  # noqa: PLC0415
+    from pawn_agent.core.coworker.admission import ACTION_LANES, route  # noqa: PLC0415
+
+    try:
+        not_mine = admission.not_mine_owners(cfg)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("not-mine owners skipped: %s", exc)
+        not_mine = {}
+
     for item in scored:
         thread = item.get("thread") or ""
         fp = fingerprint(item.get("text") or "", thread)
         if fp in triaged:
             continue
+        lane = route(
+            {
+                "kind": item.get("kind") or "open_question",
+                "source_kind": source_kind,
+                "owner": item.get("owner"),
+                "text": item.get("text"),
+                "quote": item.get("quote"),
+                "context": item.get("context"),
+                "thread": thread,
+            },
+            cfg,
+        )
+        lane = admission.learned_lane(
+            cfg,
+            {
+                "owner": item.get("owner"),
+                "text": item.get("text"),
+                "quote": item.get("quote"),
+                "context": item.get("context"),
+            },
+            lane,
+            not_mine,
+        )
         decision = apply_policy(
             text=item.get("text") or "",
             thread=thread,
-            interrupt=bool(item.get("interrupt")) and goals.valid and bool(goals.active),
+            # Only what the user can act on may interrupt (admission lanes).
+            interrupt=bool(item.get("interrupt"))
+            and goals.valid
+            and bool(goals.active)
+            and lane in ACTION_LANES,
             fingerprint_value=fp,
             ctx=PolicyContext(
                 now=now_local,
@@ -300,6 +340,7 @@ async def process_source(
             interrupts += 1
         recurrence = 0
         related: list[str] = []
+        hits: list[dict[str, Any]] = []
         try:
             from pawn_agent.core.coworker.link import related_lines  # noqa: PLC0415
 
@@ -308,9 +349,33 @@ async def process_source(
                 item.get("text") or "",
                 source_ref,
                 quote=item.get("quote") or "",
+                hits_out=hits,
             )
         except Exception as exc:
             logger.debug("coworker link skipped: %s", exc)
+        payload = _item_payload(item) or {}
+        resurfaced: Optional[dict[str, Any]] = None
+        try:
+            resurfaced = admission.find_resurfaced(cfg, fp, hits)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("resurface check skipped: %s", exc)
+        if resurfaced is not None:
+            payload["mentions"] = admission.mentions(resurfaced) + 1
+            payload["resurfaced_from"] = resurfaced["id"]
+        fields_for_budget = {
+            "kind": item.get("kind") or "open_question",
+            "source_kind": source_kind,
+            "interrupt": interrupt,
+            "recurrence": recurrence,
+            "payload": payload,
+        }
+        displaced: Optional[str] = None
+        try:
+            lane, displaced = admission.admit(cfg, fields_for_budget, lane)
+        except Exception as exc:  # noqa: BLE001 — never lose an item over the budget
+            logger.warning("inbox budget skipped: %s", exc)
+        if lane == admission.FOLD:
+            payload["over_budget"] = True
         row = itemdb.insert_item(
             cfg.db_dsn,
             source_kind=source_kind,
@@ -326,10 +391,25 @@ async def process_source(
             movement=bool(item.get("movement")),
             reason=item.get("reason") or decision.reason,
             fingerprint=fp,
+            lane=lane,
+            expires_at=admission.expiry_for(
+                cfg,
+                {"kind": item.get("kind"), "due": item.get("due"), "source_kind": source_kind},
+                lane,
+            ),
             recurrence=recurrence,
             status="new",
-            payload=_item_payload(item),
+            payload=payload or None,
         )
+        if resurfaced is not None:
+            try:
+                admission.mark_resurfaced(cfg, resurfaced["id"], row["id"])
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("resurfaced mark skipped: %s", exc)
+        if displaced:
+            moved = itemdb.get_item(cfg.db_dsn, displaced)
+            if moved is not None:
+                admission._queue_notes(cfg, [moved])
         from pawn_agent.core.coworker.actions import item_note_key  # noqa: PLC0415
 
         note_key = item_note_key(cfg, short_id=row["short_id"], text=row.get("text") or "")
@@ -350,10 +430,16 @@ async def process_source(
             related=related,
             start_sec=item.get("start_sec"),
         )
+        from pawn_agent.core.coworker.effects import keeps_note  # noqa: PLC0415
+
         try:
+            if not keeps_note(cfg, "new", lane):
+                raise _NoNote()
             store.write(note_key, note)
             itemdb.update_item(cfg.db_dsn, row["id"], note_key=note_key)
             row["note_key"] = note_key
+        except _NoNote:
+            pass  # coworker.item_notes: none
         except Exception as exc:
             logger.warning("could not write item note %s: %s", note_key, exc)
         else:
@@ -480,7 +566,11 @@ async def _notify_item(cfg: AgentConfig, item: dict[str, Any]) -> None:
 
 def _rewrite_today(cfg: AgentConfig, store: Any) -> None:
     try:
-        rows = itemdb.list_items(cfg.db_dsn, statuses=["new", "notified"], limit=200)
+        from pawn_agent.core.coworker.admission import ACTION_LANES  # noqa: PLC0415
+
+        rows = itemdb.list_items(
+            cfg.db_dsn, statuses=["new", "notified"], lanes=list(ACTION_LANES), limit=200
+        )
     except Exception as exc:
         logger.warning("today note skipped: %s", exc)
         return

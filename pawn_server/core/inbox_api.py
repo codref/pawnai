@@ -287,18 +287,35 @@ def list_capture_atoms(cfg: Any, store: VaultStore, scope: str = "inbox") -> lis
     return out
 
 
-def _open_items(cfg: Any) -> int:
+def _open_lanes(cfg: Any) -> dict[str, int]:
+    """Open items per admission lane (every lane present, zero when empty)."""
+    from pawn_agent.core.coworker.admission import LANES  # noqa: PLC0415
+
+    out = {lane: 0 for lane in LANES}
     try:
         from pawn_agent.core.coworker import db as itemdb  # noqa: PLC0415
 
-        return int(itemdb.count_items(cfg.db_dsn, statuses=list(itemdb.OPEN_STATUSES)))
+        for lane, n in itemdb.count_open_by_lane(cfg.db_dsn).items():
+            out[lane] = out.get(lane, 0) + n
     except Exception as exc:  # noqa: BLE001 - counts are a badge, never fatal
         logger.debug("inbox item count failed: %s", exc)
-        return 0
+    return out
 
 
-def counts(cfg: Any) -> dict[str, int]:
-    out = {"items": _open_items(cfg), "ideas": 0, "captures": 0}
+def counts(cfg: Any, *, vault: bool = True) -> dict[str, Any]:
+    """Header badge counts. ``items`` is the inbox lane plus approvals (what
+    asks for a decision); ``lanes`` has every lane. ``vault=False`` skips the
+    S3 listings (ideas and captures come back as -1, meaning "unchanged")."""
+    lanes = _open_lanes(cfg)
+    out: dict[str, Any] = {
+        "items": lanes.get("inbox", 0) + lanes.get("approvals", 0),
+        "lanes": lanes,
+        "ideas": 0,
+        "captures": 0,
+    }
+    if not vault:
+        out["ideas"] = out["captures"] = -1
+        return out
     try:
         store = _store(cfg)
     except HTTPException:
@@ -320,8 +337,14 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
     )
 
     @router.get("/counts")
-    async def inbox_counts(cfg: Any = Depends(get_cfg)) -> dict:
-        return await asyncio.to_thread(counts, cfg)
+    async def inbox_counts(vault: bool = Query(default=True), cfg: Any = Depends(get_cfg)) -> dict:
+        return await asyncio.to_thread(counts, cfg, vault=vault)
+
+    @router.get("/board")
+    async def inbox_board(cfg: Any = Depends(get_cfg)) -> dict:
+        from pawn_server.core.inbox_board import build_board  # noqa: PLC0415
+
+        return await asyncio.to_thread(build_board, cfg)
 
     @router.get("/ideas")
     async def ideas_list(status: str = Query(default="inbox"), cfg: Any = Depends(get_cfg)) -> dict:

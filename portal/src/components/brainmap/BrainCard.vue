@@ -106,6 +106,32 @@ const wireFields = computed(() => {
     .slice(0, 3);
 });
 
+/** Restated elsewhere: the folded wordings, and how many sessions and people said it. */
+const stack = computed(() => {
+  const list = props.node.meta.stack ?? [];
+  if (!list.length) return null;
+  const sources = props.node.meta.stack_sources ?? 0;
+  const people = props.node.meta.stack_speakers ?? 0;
+  const parts = [`said ${list.length + 1}×`];
+  if (sources > 1) parts.push(`${sources} sessions`);
+  if (people > 1) parts.push(`${people} people`);
+  return { count: list.length + 1, label: parts.join(" · "), list };
+});
+
+const WHY_ROLE: Record<string, string> = {
+  evidence_for: "FOR",
+  evidence_against: "AGAINST",
+  resolves: "RESOLVES",
+  updates: "UPDATES",
+  contradicts: "CONTRADICTS",
+};
+const why = computed(() => {
+  const text = props.node.meta.why;
+  if (!text) return null;
+  const role = String(props.node.meta.why_role || "");
+  return { text, role: WHY_ROLE[role] ?? "", against: role === "evidence_against" || role === "contradicts" };
+});
+
 const time = computed(() => {
   const s = props.node.meta.start_sec;
   return typeof s === "number" ? formatClock(s) : "";
@@ -123,6 +149,7 @@ const time = computed(() => {
         glow,
         burning,
         flashing,
+        stacked: Boolean(stack),
         proposed: node.proposed,
         done: ['done', 'dismissed', 'resolved', 'filed', 'task'].includes(node.status),
         'tie-ok': tieTarget === 'ok',
@@ -164,6 +191,15 @@ const time = computed(() => {
         <span v-if="countdown" class="chip" :class="{ hot: countdown.startsWith('OVERDUE') }">{{ countdown }}</span>
         <span v-else-if="time" class="chip">{{ time }}</span>
         <span v-if="node.meta.evidence_count" class="chip">{{ node.meta.evidence_count }} EV</span>
+        <span v-if="stack" class="chip stack-chip">
+          ×{{ stack.count }}
+          <q-tooltip class="bm-stack-tip" max-width="340px">
+            <div class="tip-head">{{ stack.label }}</div>
+            <div v-for="s in stack.list" :key="s.id" class="tip-row">
+              “{{ s.title }}”<span v-if="s.speaker"> — {{ s.speaker }}</span>
+            </div>
+          </q-tooltip>
+        </span>
       </div>
       <div class="title" :class="{ big: node.kind === 'question' }">{{ node.title }}</div>
       <div v-if="node.kind === 'thread' && momentum" class="momentum">
@@ -187,6 +223,10 @@ const time = computed(() => {
       </div>
       <div v-if="node.quote && (node.kind === 'item' || node.kind === 'scrap')" class="quote">“{{ node.quote }}”</div>
       <div v-else-if="node.body && (node.kind === 'hypothesis' || node.kind === 'note')" class="quote">{{ node.body }}</div>
+      <div v-if="why" class="why" :class="{ against: why.against }">
+        <span v-if="why.role" class="why-role">{{ why.role }}</span>{{ why.text }}
+      </div>
+      <div v-if="stack" class="stack-line">{{ stack.label }}</div>
       <div v-if="node.meta.owner || node.meta.speaker" class="who">
         ◉ {{ node.meta.owner || node.meta.speaker }}
       </div>
@@ -443,6 +483,45 @@ const time = computed(() => {
 .wire .field {
   color: #b8cfd6;
 }
+/* A stack: restatements of the same point sit as paper behind the card. */
+.bm-card.stacked {
+  box-shadow:
+    5px 5px 0 -1px #10151c,
+    5px 5px 0 0 color-mix(in srgb, var(--pin) 35%, transparent),
+    10px 10px 0 -1px #10151c,
+    10px 10px 0 0 color-mix(in srgb, var(--pin) 22%, transparent),
+    0 10px 22px rgba(0, 0, 0, 0.55),
+    inset 3px 0 0 var(--pin);
+  clip-path: none;
+}
+.stack-chip {
+  cursor: help;
+}
+.why {
+  margin-top: 6px;
+  font-size: 11px;
+  line-height: 1.3;
+  color: #9fd8e8;
+  border-left: 2px solid rgba(92, 225, 255, 0.5);
+  padding-left: 6px;
+}
+.why.against {
+  color: #ffb3c0;
+  border-left-color: #ff2a4d;
+}
+.why-role {
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  margin-right: 5px;
+  font-size: 9.5px;
+}
+.stack-line {
+  margin-top: 4px;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: rgba(216, 230, 238, 0.55);
+}
 .kind-scrap {
   font-size: 11.5px;
   background: linear-gradient(135deg, #171717, #101010);
@@ -696,5 +775,18 @@ const time = computed(() => {
   .bm-card.burning {
     opacity: 0;
   }
+}
+</style>
+
+<style>
+/* q-tooltip renders outside the card, so its styles cannot be scoped. */
+.bm-stack-tip .tip-head {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.bm-stack-tip .tip-row {
+  font-size: 11.5px;
+  margin-top: 3px;
+  opacity: 0.9;
 }
 </style>

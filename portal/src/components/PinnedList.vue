@@ -1,6 +1,7 @@
 <script setup lang="ts">
-// What the sidebar keeps at hand: the built-in Items board first, then pinned
-// boards and pinned chats. Shown in the pinned chip's flyout or docked inline.
+// What the sidebar keeps at hand: pinned boards and pinned chats. Shown in the
+// pinned chip's flyout or docked inline. The built-in Items board is not
+// listed: it opens from an item's "Show web" (docs/plans/BOARDS_V2.md).
 import { computed } from "vue";
 import { useBoardsStore } from "@/stores/boards";
 import { useChatsStore } from "@/stores/chats";
@@ -9,13 +10,11 @@ import ChatRow from "./ChatRow.vue";
 
 const boards = useBoardsStore();
 const chats = useChatsStore();
-const items = computed(() => boards.boards.find((b) => b.kind === "items") ?? null);
 const pinnedChats = computed(() => chats.pinned.filter((c) => !chats.nested(c)));
 </script>
 
 <template>
   <div class="pinned-list">
-    <BoardRow v-if="items" :board="items" dense />
     <BoardRow v-for="b in boards.pinned" :key="b.name" :board="b" dense />
     <ChatRow v-for="c in pinnedChats" :key="c.id" :chat="c" dense />
     <div v-if="!boards.pinned.length && !pinnedChats.length" class="text-caption text-muted q-px-sm q-py-xs">

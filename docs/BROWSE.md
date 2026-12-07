@@ -91,6 +91,12 @@ command log, so you can check the citations against what was really opened.
 `browse.research_model` picks the model (default: the background model). The
 job shows in the Jobs list; its result links the note.
 
+Board shifts run the same kind of turn on a board's top gap (session
+`board-shift:{shift}`, `boards.shift.max_pages`, `boards.shift.web_model`):
+the brief lands under `Pawn/Reads/` too, and the pages the agent cites become
+web cards on the board. See [PORTAL.md](PORTAL.md#boards) ("Shifts on the
+web") for the board's Sources rules.
+
 ## Recipes and pulses
 
 A **recipe** is a saved Browse script that reaches a page and returns JSON. A

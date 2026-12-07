@@ -6,7 +6,9 @@ export const OPEN_STATUSES = ["new", "notified", "snoozed"] as const;
 export const CLOSED_STATUSES = ["filed", "task", "dismissed", "planned", "done"] as const;
 /** "Not important": out of the inbox and boards, but reversible. */
 export const MUTED_STATUSES = ["muted"] as const;
-export type ItemsScope = "open" | "closed" | "muted" | "all";
+/** Untouched past `expires_at`: not a rejection, Reopen brings it back. */
+export const EXPIRED_STATUSES = ["expired"] as const;
+export type ItemsScope = "open" | "closed" | "muted" | "expired" | "all";
 export type ItemsGroupBy = "day" | "session";
 export const PAGE_SIZE = 50;
 /** Items shown per source group before the rest folds into Background. */
@@ -74,6 +76,7 @@ export function statusesForScope(scope: ItemsScope): string | undefined {
   if (scope === "open") return OPEN_STATUSES.join(",");
   if (scope === "closed") return CLOSED_STATUSES.join(",");
   if (scope === "muted") return MUTED_STATUSES.join(",");
+  if (scope === "expired") return EXPIRED_STATUSES.join(",");
   return "all";
 }
 
@@ -81,7 +84,13 @@ export function statusesForScope(scope: ItemsScope): string | undefined {
 export function inScope(scope: ItemsScope, status: string): boolean {
   if (scope === "all") return true;
   const list: readonly string[] =
-    scope === "open" ? OPEN_STATUSES : scope === "closed" ? CLOSED_STATUSES : MUTED_STATUSES;
+    scope === "open"
+      ? OPEN_STATUSES
+      : scope === "closed"
+        ? CLOSED_STATUSES
+        : scope === "expired"
+          ? EXPIRED_STATUSES
+          : MUTED_STATUSES;
   return list.includes(status);
 }
 
@@ -274,6 +283,61 @@ export function sourceLabel(item: InboxItem): string {
 }
 
 /** Vault keys whose writes should refresh the Inbox. */
+/** An item note under `{agent_root}/Items/` (a mirror of the item row). */
+export function isItemNoteKey(key: string): boolean {
+  return key.includes("/Items/") || key.endsWith("/Items/");
+}
+
+/**
+ * The status a triage action will surely leave the item in, or null when it
+ * depends on the server (approve/reject, task, unmute of a non-muted item).
+ * Used to drop a row before the response arrives.
+ */
+export function predictedStatus(item: InboxItem, action: ItemAction): string | null {
+  switch (action) {
+    case "file":
+      return "filed";
+    case "check":
+    case "todo":
+    case "remind":
+      return "planned";
+    case "track":
+      return "filed";
+    case "done":
+      return "done";
+    case "later":
+      return "snoozed";
+    case "ignore":
+    case "delete":
+      return "dismissed";
+    case "mute":
+      return "muted";
+    case "unmute":
+      return item.status === "muted" ? "new" : null;
+    case "reopen":
+      return item.status === "expired" ? "new" : null;
+    default:
+      return null;
+  }
+}
+
+/** How many times a topic came back after expiring or being muted (1 = new). */
+export function mentionsOf(item: InboxItem): number {
+  const n = Number(item.payload?.mentions ?? 1);
+  return Number.isFinite(n) && n > 1 ? n : 1;
+}
+
+/** "expires today" / "expires in 2d" for open items, or null. */
+export function expiryLabel(item: InboxItem, now: Date = new Date()): string | null {
+  if (!item.expires_at || !(OPEN_STATUSES as readonly string[]).includes(item.status)) return null;
+  const raw = item.expires_at.endsWith("Z") || /[+-]\d\d:\d\d$/.test(item.expires_at) ? item.expires_at : `${item.expires_at}Z`;
+  const ms = new Date(raw).getTime() - now.getTime();
+  if (!Number.isFinite(ms)) return null;
+  const days = Math.floor(ms / 86_400_000);
+  if (days <= 0) return "expires today";
+  return `expires in ${days}d`;
+}
+
 export function touchesInbox(key: string): boolean {
   return (
     key.startsWith("Ideas/") ||

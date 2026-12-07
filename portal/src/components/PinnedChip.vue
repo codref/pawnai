@@ -13,7 +13,6 @@ const chats = useChatsStore();
 
 const count = computed(
   () =>
-    (boards.boards.some((b) => b.kind === "items") ? 1 : 0) +
     boards.pinned.length +
     chats.pinned.filter((c) => !chats.nested(c)).length,
 );

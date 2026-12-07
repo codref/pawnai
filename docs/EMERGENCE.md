@@ -166,3 +166,6 @@ All under `emergence:` (env `PAWN_EMERGENCE__*`). The extraction settings are in
 | `board_directed_slots` | 3 | Board questions the directed pass always offers, beyond the nearest subjects |
 | `board_backfill_days` / `board_max_candidates` | 30 / 24 | How far back, and how many observations, the `boards` job judges per board |
 | `board_dream_pairs` / `board_dream_max` | 6 / 1 | Dreaming among one board's evidence |
+| `board_max_open_claims` | 5 | Open hunches per board question; board dreaming stops at this many |
+| `board_claim_dedupe_distance` | 0.3 | A board hunch this close to one of the board's own hunches is dropped (the global check is 0.15 against all hunches) |
+| `hunch_expire_days` | 14 | A proposed hunch with no new evidence for this long expires during `sync` (no label; 0 = never) |

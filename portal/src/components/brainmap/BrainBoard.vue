@@ -830,6 +830,11 @@ function showHelp(): void {
       "<b>Ghost strings</b> are Pawn's guesses: ✓ ties them, ✂ snips them. <kbd>Q</kbd> opens the queue (<kbd>Y</kbd> / <kbd>N</kbd> / <kbd>→</kbd>).",
       "<b>Shift-drag</b> on bare cork to lasso cards into a new thread, or file them under one.",
       "<b>Burn</b> a proposed card to drop it. <kbd>G</kbd> focuses the selected card's web, <kbd>F</kbd> fits, <kbd>/</kbd> searches.",
+      ...(store.custom
+        ? [
+            "<b>Cards sent here</b> (from the Inbox, a chat, another board, or a lens) wait in the <b>tray</b> until you place them on the wall or discard them. <kbd>T</kbd> opens the tray, the activity log (with Undo) and the discarded pile.",
+          ]
+        : []),
       "Every verdict here becomes a training label: Pawn ties better strings next time.",
     ].join("<br><br>"),
     ok: "Got it",
@@ -863,7 +868,9 @@ watch(
 
 watch(
   () => props.focus,
-  () => {
+  (focus) => {
+    // Items board: "Show web" on another item swaps the web it shows.
+    if (props.board === "items" && focus) store.setWeb(focus);
     if (fitted) focusFromProp();
   },
 );
@@ -1087,7 +1094,11 @@ const chipStyle = (p: Pt) => ({ left: `${toScreen(p).x}px`, top: `${toScreen(p).
     <div v-if="store.loaded && !store.graph.emergence_enabled" class="bm-banner">
       EMERGENCE OFFLINE — triage works, strings are read-only. Set <code>emergence.enabled</code> to tie and cut.
     </div>
-    <div v-if="store.graph.truncated" class="bm-banner low">Showing the newest leads only. Filter to see the rest.</div>
+    <div v-if="store.graph.truncated && !store.web" class="bm-banner low">Showing the newest leads only. Filter to see the rest.</div>
+    <div v-if="store.web" class="bm-banner new web">
+      WEB AROUND <b>{{ nodeTitle(store.web).slice(0, 60) || "this card" }}</b> · {{ store.graph.nodes.length }} cards, 2 hops
+      <button type="button" @click="store.setWeb('')">Show all items</button>
+    </div>
     <div v-if="store.custom && newCount" class="bm-banner new">
       <b>{{ newCount }} NEW</b> since you looked<template v-if="newSeenLabel"> ({{ newSeenLabel }})</template>
       <button type="button" @click="showNew">Show</button>
@@ -1124,6 +1135,7 @@ const chipStyle = (p: Pt) => ({ left: `${toScreen(p).x}px`, top: `${toScreen(p).
     <div v-if="selectedEdge" class="bm-chip" :style="chipStyle(selectedEdge.at)">
       <div class="chip-title">{{ edgeLabel(selectedEdge.edge) }}</div>
       <div class="chip-ends">{{ nodeTitle(selectedEdge.edge.from).slice(0, 50) }} ⟷ {{ nodeTitle(selectedEdge.edge.to).slice(0, 50) }}</div>
+      <div v-if="selectedEdge.edge.why" class="chip-why">{{ selectedEdge.edge.why }}</div>
       <div class="chip-btns">
         <q-btn v-if="selectedEdge.edge.cuttable" dense no-caps unelevated class="cut" icon="content_cut" label="Cut" @click="cutSelected" />
         <span v-else class="muted">Pawn wires people and tapes from the transcript.</span>
@@ -1528,6 +1540,11 @@ const chipStyle = (p: Pt) => ({ left: `${toScreen(p).x}px`, top: `${toScreen(p).
 }
 .chip-ends {
   color: #b9cad6;
+}
+.chip-why {
+  margin-top: 4px;
+  color: #9fd8e8;
+  font-style: italic;
 }
 .chip-btns {
   display: flex;

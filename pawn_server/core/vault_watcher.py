@@ -182,19 +182,66 @@ async def run_vault_watcher_tick(
     }
 
 
+# Item note key -> ETag last seen by the item scan (per process).
+_item_etags: dict[str, str] = {}
+
+
+def _open_item_note_keys(dsn: str) -> set[str]:
+    """Note keys of open items: the only notes whose ``action:`` can matter."""
+    from sqlalchemy import select  # noqa: PLC0415
+
+    from pawn_agent.core.coworker import db as itemdb  # noqa: PLC0415
+    from pawn_agent.utils.db import CoworkerItem, _get_session  # noqa: PLC0415
+
+    with _get_session(dsn) as db:
+        rows = db.scalars(
+            select(CoworkerItem.note_key).where(
+                CoworkerItem.status.in_(list(itemdb.OPEN_STATUSES)),
+                CoworkerItem.note_key.is_not(None),
+            )
+        ).all()
+    return {normalize_vault_key(k) for k in rows if k}
+
+
+def _changed_item_notes(store: Any, items_dir: str, open_keys: set[str]) -> list[str]:
+    """Open item notes whose ETag changed since the last scan (one LIST call).
+
+    The first scan reads every open note once; later scans read only notes
+    edited since (including Pawn's own rewrites, once each).
+    """
+    list_meta = getattr(store, "list_meta", None)
+    if list_meta is None:
+        return sorted(k for k in store.list(items_dir) if normalize_vault_key(k) in open_keys)
+    changed: list[str] = []
+    seen: set[str] = set()
+    for st in list_meta(items_dir, suffix=".md"):
+        key = normalize_vault_key(st.key)
+        if key not in open_keys:
+            continue
+        seen.add(key)
+        if _item_etags.get(key) != st.etag:
+            changed.append(st.key)
+            _item_etags[key] = st.etag
+    for key in list(_item_etags):
+        if key not in seen:
+            del _item_etags[key]
+    return changed
+
+
 async def _apply_item_actions(cfg: Any, store: Any, *, registry: Any) -> int:
-    """Apply ``action:`` frontmatter on coworker item notes."""
+    """Apply ``action:`` frontmatter on open coworker item notes that changed."""
     coworker = getattr(cfg, "coworker", None)
     if coworker is None or not getattr(coworker, "enabled", False):
         return 0
     items_dir = getattr(coworker, "items_dir", "") or ""
-    if not items_dir:
+    if not items_dir or getattr(coworker, "item_notes", "all") == "none":
         return 0
     from pawn_agent.core.coworker.actions import apply_action  # noqa: PLC0415
     from pawn_agent.core.coworker.notes import TERMINAL_STATUSES, parse_item_note  # noqa: PLC0415
 
     try:
-        keys = await asyncio.to_thread(store.list, items_dir)
+        open_keys = await asyncio.to_thread(_open_item_note_keys, cfg.db_dsn)
+        keys = await asyncio.to_thread(_changed_item_notes, store, items_dir, open_keys)
     except Exception as exc:
         logger.debug("item scan skipped: %s", exc)
         return 0
@@ -204,6 +251,7 @@ async def _apply_item_actions(cfg: Any, store: Any, *, registry: Any) -> int:
             body = await asyncio.to_thread(store.read, key)
             parsed = parse_item_note(body)
         except Exception:
+            _item_etags.pop(normalize_vault_key(key), None)  # try again next tick
             continue
         action = parsed.get("action") or ""
         if not action or parsed.get("status") in TERMINAL_STATUSES:

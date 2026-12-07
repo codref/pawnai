@@ -663,6 +663,9 @@ export interface InboxItem {
   source_ref: string;
   kind: string;
   text: string;
+  lane?: ItemLane;
+  /** When an untouched open item expires (null: never). */
+  expires_at?: string | null;
   owner?: string | null;
   due?: string | null;
   quote?: string | null;
@@ -689,6 +692,8 @@ export interface ItemListParams {
   q?: string;
   source_kind?: string;
   source_ref?: string;
+  /** Comma list of lanes; omitted means every lane. */
+  lane?: string;
   limit?: number;
   offset?: number;
 }
@@ -710,10 +715,26 @@ export type ItemAction =
   | "done"
   | "approve"
   | "reject"
-  | "delete";
+  | "delete"
+  | "promote"
+  | "reopen"
+  | "remind"
+  | "track"
+  | "not_mine";
 
 /** Reversible actions `/v1/items/bulk` accepts. */
-export type ItemBulkAction = "file" | "later" | "ignore" | "mute" | "unmute" | "check" | "done";
+export type ItemBulkAction =
+  | "file"
+  | "later"
+  | "ignore"
+  | "mute"
+  | "unmute"
+  | "check"
+  | "done"
+  | "promote"
+  | "reopen"
+  | "remind"
+  | "not_mine";
 
 export interface ItemsBulkResult {
   count: number;
@@ -793,8 +814,62 @@ export interface CaptureFileBody {
   ignore?: boolean;
 }
 
+/** Admission lanes (docs/COWORKER.md#lanes). */
+export type ItemLane = "inbox" | "approvals" | "watch" | "ledger" | "feed" | "fold";
+
+/** A Watch item with the routing rule that put it there. */
+export interface WatchItem extends InboxItem {
+  reason: string;
+}
+
+/** Someone else's items that affect you, by person (Watch column). */
+export interface WatchGroup {
+  person: string | null;
+  items: WatchItem[];
+  threads: string[];
+  kinds: Record<string, number>;
+}
+
+/** Incoming: one card per session, or a lone item. */
+export interface BoardSessionCard {
+  key: string;
+  source_kind: "session";
+  source_ref: string;
+  title: string;
+  summary: string | null;
+  created_at: string | null;
+  items: InboxItem[];
+  counts: { for_you: number; ledger: number; impacts: number; fold: number; unknown_speakers: number };
+}
+
+export interface BoardLoneCard {
+  key: string;
+  item: InboxItem;
+  created_at: string | null;
+}
+
+export type BoardCard = BoardSessionCard | BoardLoneCard;
+
+/** `GET /v1/portal/inbox/board`: the kanban view in one call. */
+export interface InboxBoard {
+  today: string;
+  limits: { today: number };
+  watch_days: number;
+  approvals: InboxItem[];
+  incoming: BoardCard[];
+  today_items: (InboxItem & { carried?: boolean })[];
+  week: { day: string; items: InboxItem[] }[];
+  watch: WatchGroup[];
+  snoozed: InboxItem[];
+  done: InboxItem[];
+  lanes: Partial<Record<ItemLane, number>>;
+}
+
 export interface InboxCounts {
+  /** Open items asking for a decision: inbox + approvals lanes. */
   items: number;
+  /** Open items per lane (absent on old servers). */
+  lanes?: Partial<Record<ItemLane, number>>;
   ideas: number;
   captures: number;
 }
@@ -999,6 +1074,155 @@ export interface ConfigDiagnostics {
   editable: Record<string, string>;
   config_file: string | null;
   override_file: string;
+}
+
+// ── Diagnostics: storage & health, backups (docs/BACKUP.md) ────────────────
+
+export type HealthLevel = "ok" | "warn" | "fail";
+
+export interface HealthCheck {
+  id: string;
+  level: HealthLevel;
+  title: string;
+  message: string;
+  /** Diagnostics page that explains it ("backups", "activity"). */
+  page?: string;
+}
+
+export interface DbTableStat {
+  name: string;
+  total_bytes: number;
+  table_bytes: number;
+  index_bytes: number;
+  rows: number;
+  dead_rows: number;
+  live_rows: number;
+}
+
+export interface BucketStat {
+  role: "vault" | "audio" | "backup" | string;
+  bucket: string;
+  prefix: string;
+  endpoint: string | null;
+  reachable: boolean;
+  error?: string;
+  latency_ms?: number;
+  objects?: number;
+  bytes?: number;
+  truncated?: boolean;
+  breakdown?: { group: string; objects: number; bytes: number }[];
+  largest?: { key: string; bytes: number }[];
+  newest_at?: string | null;
+  oldest_at?: string | null;
+  versioning?: string | null;
+  asymmetric_keys?: number;
+}
+
+export interface DiskStat {
+  paths: { label: string; path: string }[];
+  total_bytes: number;
+  used_bytes: number;
+  free_bytes: number;
+  free_ratio: number | null;
+}
+
+export interface LocalEntry {
+  name: string;
+  path: string;
+  files: number;
+  bytes: number;
+}
+
+export interface StorageHealth {
+  computed_at: string;
+  cached: boolean;
+  elapsed_ms: number;
+  overall: HealthLevel;
+  health: HealthCheck[];
+  database: {
+    reachable: boolean;
+    error?: string;
+    server_version?: string | null;
+    pgvector?: string | null;
+    size_bytes?: number | null;
+    connections?: number | null;
+    max_connections?: number | null;
+    longest_query_s?: number | null;
+    cache_hit_ratio?: number | null;
+    table_count?: number;
+    rows_estimate?: number;
+    tables?: DbTableStat[];
+    migration?: { reachable: boolean; revision: string | null; head: string | null; error?: string };
+  };
+  buckets: BucketStat[];
+  local: {
+    state_dir: string;
+    state_bytes: number;
+    state: LocalEntry[];
+    other: LocalEntry[];
+    disks: DiskStat[];
+  };
+  queues: QueueStat[];
+}
+
+export interface BackupSection {
+  bytes?: number;
+  objects?: number;
+  files?: number | string[];
+  tables?: number;
+  method?: string;
+  tool?: string;
+  bucket?: string;
+  path?: string;
+}
+
+export interface BackupRunRow {
+  id: string;
+  trigger: "cli" | "cron" | "portal" | string;
+  status: "running" | "ok" | "failed" | string;
+  started_at: string | null;
+  finished_at: string | null;
+  path: string | null;
+  remote_uri: string | null;
+  size_bytes: number | null;
+  sections: Record<string, BackupSection>;
+  warnings: string[];
+  error: string | null;
+}
+
+export interface BackupArchive {
+  name: string;
+  path?: string;
+  uri?: string;
+  size_bytes: number;
+  modified_at: string | null;
+  created_at?: string | null;
+  trigger?: string | null;
+  sections?: Record<string, BackupSection>;
+  warnings?: number;
+  error?: string;
+}
+
+export interface BackupsPayload {
+  config: {
+    enabled: boolean;
+    cron: string;
+    timezone: string;
+    dir: string;
+    keep_last: number;
+    remote_keep_last: number;
+    remote: string | null;
+    pg_dump: string;
+    include: Record<string, boolean>;
+    max_age_hours: number;
+  };
+  running: boolean;
+  progress: WorkerBeat | Record<string, unknown>;
+  next_fire: string | null;
+  runs: BackupRunRow[];
+  local: BackupArchive[];
+  remote: BackupArchive[];
+  remote_error: string | null;
 }
 
 // ── Sessions, Day, Speakers ────────────────────────────────────────────────
@@ -1528,7 +1752,11 @@ export type BrainKind =
   | "scrap"
   | "note"
   /** A pulse entry the board watches (external news). */
-  | "wire";
+  | "wire"
+  /** A web page a board shift read (`read:{id}`). */
+  | "web"
+  /** A saved Library article on a board (`lib:{id}`). */
+  | "article";
 
 export type BrainRole =
   | "mentions"
@@ -1569,7 +1797,27 @@ export interface BrainNodeMeta {
   by_when?: string | null;
   /** Items board: the user boards this item was sent to (it is filed there). */
   boards?: { name: string; title: string }[];
+  /** Why this card is on the board: the reason on its strongest string. */
+  why?: string | null;
+  /** The role of the string the reason comes from (evidence_for, evidence_against…). */
+  why_role?: string | null;
+  /** Restatements folded under this card (same point, other meetings). */
+  stack?: BrainStackEntry[];
+  /** Distinct sessions / speakers across the card and its stack. */
+  stack_sources?: number;
+  stack_speakers?: number;
   [key: string]: unknown;
+}
+
+/** One restatement folded under an evidence card. */
+export interface BrainStackEntry {
+  id: string;
+  title: string;
+  quote?: string | null;
+  speaker?: string | null;
+  source_ref?: string | null;
+  start_sec?: number | null;
+  why?: string | null;
 }
 
 export interface BrainNode {
@@ -1597,6 +1845,8 @@ export interface BrainEdge {
   score?: number | null;
   /** Tied since the user last looked at the board ("while you slept"). */
   new?: boolean;
+  /** One line on why the card bears on the other end (board night job, dreaming). */
+  why?: string | null;
 }
 
 export interface BrainSuggestion {
@@ -1618,9 +1868,20 @@ export interface BrainGraphMeta {
   subject_id?: string | null;
   seen_at?: string | null;
   spec?: BoardSpec;
+  state?: BoardState;
+  /** Cards dropped on the board and not sorted yet (not drawn on the wall). */
+  tray_count?: number;
+  /** The view the board was last shown in (null: Case for a question board, else Web). */
+  view?: BoardView | null;
+  verdict?: BoardVerdict | null;
+  autonomy?: BoardAutonomy | null;
+  /** What Pawn (or a lens) did since the user last looked, by log action. */
+  since?: Record<string, number>;
   /** Items board: open items pinned to a user board (hidden unless show_filed). */
   filed_count?: number;
   show_filed?: boolean;
+  /** Items board: the card whose web is shown (set when loaded with `web`). */
+  web?: string;
 }
 
 export interface BrainGraph {
@@ -1630,6 +1891,8 @@ export interface BrainGraph {
   edges: BrainEdge[];
   suggestions: BrainSuggestion[];
   proposals?: BoardProposal[];
+  /** Cards folded into a stack: folded id → the stack's card id. */
+  aliases?: Record<string, string>;
   emergence_enabled: boolean;
   truncated: boolean;
 }
@@ -1663,13 +1926,97 @@ export interface BoardNote {
   created_at?: string | null;
 }
 
+/** A board's lifecycle (docs/plans/BOARDS_V2.md): a draft has no question yet. */
+export type BoardState = "draft" | "open" | "stalled" | "concluded" | "dropped";
+
+export type BoardView = "case" | "matrix" | "web";
+
+/** The board's current answer, kept by Pawn's shifts (phase 3). */
+export interface BoardVerdict {
+  claim_id?: string | null;
+  leading_title?: string | null;
+  confidence?: "low" | "medium" | "high" | null;
+  summary?: string | null;
+  /** What moved since the last verdict. */
+  changed?: string | null;
+  gaps?: string[];
+  /** A stalled board: the one thing Pawn asks the user. */
+  ask?: string | null;
+  /** Shifts in a row with nothing that tells the claims apart / with no change. */
+  quiet?: number;
+  stale?: number;
+  /** Drafts: themes and candidate questions with how much of the board they cover. */
+  themes?: { name: string; cards: string[] }[];
+  candidates?: { question: string; cards: string[]; coverage: number }[];
+  updated_shift?: string | null;
+}
+
+export type BoardAutonomy = "full" | "propose" | "off";
+export type BoardShiftTrigger = "drop" | "manual" | "night";
+export type BoardShiftStatus = "queued" | "running" | "done" | "stopped" | "failed" | "undone" | "skipped";
+
+/** One working session by Pawn on a board. */
+export interface BoardShift {
+  id: string;
+  board: string;
+  trigger: BoardShiftTrigger;
+  status: BoardShiftStatus;
+  /** What it is doing now ("sorting 3 card(s) from the tray"). */
+  progress: string | null;
+  job_id: string | null;
+  started_at: string | null;
+  ended_at: string | null;
+  budget_used: { llm_calls?: number };
+  stats: {
+    placed?: number;
+    merged?: number;
+    discarded?: number;
+    proposed?: number;
+    found?: number;
+    rated?: number;
+    claims_added?: string[];
+    claims_retired?: string[];
+    /** Phase 4: web pages read, cited ones, pages Sources refused, the brief's note. */
+    pages?: number;
+    web_found?: number;
+    refused?: number;
+    brief?: string;
+    library_found?: number;
+    /** Phase 5: candidates left out because they look like ones you undid. */
+    learned_skips?: number;
+    dreamed?: number;
+    narrowed?: string;
+    split?: string[];
+  };
+  report_md: string | null;
+  verdict_before: BoardVerdict | null;
+  verdict_after: BoardVerdict | null;
+  state_before: BoardState | null;
+  state_after: BoardState | null;
+  error: string | null;
+}
+
 export interface Board {
   name: string;
   title: string;
   kind: BoardKind;
   spec: BoardSpec;
+  /** On the wall (ledger state `placed`). */
   pins: string[];
+  /** Dropped on the board, not sorted onto the wall yet. */
+  tray?: string[];
+  tray_count?: number;
+  /** Discarded (off the board, with a reason in the ledger). */
   hidden: string[];
+  state?: BoardState;
+  autonomy?: BoardAutonomy | null;
+  /** Which sites shifts may read for this board (on top of the global rules). */
+  sources?: BoardSources | null;
+  /** Per-board shift limits overriding Settings → Boards. */
+  budget?: BoardBudget | null;
+  view?: BoardView | null;
+  verdict?: BoardVerdict | null;
+  refreshed_at?: string | null;
   notes: BoardNote[];
   folder_id: string | null;
   tags: string[];
@@ -1680,6 +2027,36 @@ export interface Board {
   seen_at: string | null;
   created_at: string | null;
   updated_at: string | null;
+}
+
+/** One card's ledger row, plus the card as the board draws it (null when its source is gone). */
+export interface TrayCard {
+  ref: string;
+  state: "tray" | "placed" | "discarded";
+  why: string | null;
+  added_by: string;
+  created_at: string | null;
+  decided_at: string | null;
+  node: BrainNode | null;
+}
+
+/** One row of a board's activity log: what was done, by whom, and whether it can be undone. */
+export interface BoardLogEntry {
+  id: string;
+  board: string;
+  shift_id: string | null;
+  at: string;
+  actor: "user" | "pawn" | string;
+  action: string;
+  target_ref: string | null;
+  before: Record<string, unknown> | null;
+  after: Record<string, unknown> | null;
+  why: string | null;
+  evidence_refs: string[];
+  url: string | null;
+  undone_at: string | null;
+  undone_by: string | null;
+  undoable: boolean;
 }
 
 export interface BoardCreate {
@@ -1702,6 +2079,72 @@ export interface BoardPatch {
   pinned?: boolean;
   archived?: boolean;
   spec?: BoardSpec;
+  /** Remember the view the board is shown in. */
+  view?: BoardView;
+  /** Pawn's autonomy on this board; "" goes back to the global default. */
+  autonomy?: BoardAutonomy | "";
+  /** Per-board shift limits; {} clears them. */
+  budget?: BoardBudget;
+}
+
+export interface BoardSources {
+  /** open: any site but `deny`; allow_only: only `allow`. A host covers its subdomains. */
+  mode: "open" | "allow_only";
+  allow: string[];
+  deny: string[];
+}
+
+export interface BoardBudget {
+  max_llm_calls?: number;
+  max_minutes?: number;
+  max_pages?: number;
+  max_steps?: number;
+}
+
+/** A web page a shift read for a board. */
+export interface BoardRead {
+  id: string;
+  board: string;
+  shift_id: string | null;
+  url: string;
+  host: string;
+  title: string;
+  quote: string | null;
+  why: string | null;
+  /** cited (a web card) | read (opened, not used) | refused (Sources) */
+  status: "cited" | "read" | "refused";
+  note_key: string | null;
+  created_at: string | null;
+}
+
+/** One board on the case wall. */
+export interface WallTile {
+  name: string;
+  title: string;
+  kind: BoardKind;
+  state: BoardState;
+  autonomy: BoardAutonomy;
+  question: string | null;
+  leading: string | null;
+  confidence: "low" | "medium" | "high" | null;
+  summary: string | null;
+  ask: string | null;
+  cards: number;
+  tray_count: number;
+  last_shift: { status: BoardShiftStatus; trigger: BoardShiftTrigger; at: string | null } | null;
+  updated_at: string | null;
+  pinned: boolean;
+}
+
+export interface BoardWall {
+  boards: WallTile[];
+  /** Boards that have the same cards on their walls. */
+  links: { a: string; b: string; count: number; refs: string[] }[];
+  learning: {
+    accept: number;
+    reject: number;
+    ranker: { status?: string | null; labels?: number | null; auc?: number | null; needed?: number | null };
+  } | null;
 }
 
 export interface BoardProposal {
@@ -1724,6 +2167,8 @@ export interface BrainGraphParams {
   limit?: number;
   /** Items board: also show items already sent to a user board. */
   show_filed?: boolean;
+  /** Items board: only the web around this card (2 hops, at most 25 cards). */
+  web?: string;
 }
 
 export interface BrainPos {
@@ -2130,11 +2575,14 @@ export interface PortalApi {
   listModels(): Promise<ModelCatalog>;
   vaultEvents(since: number, timeout: number, signal?: AbortSignal): Promise<VaultEvents>;
 
-  inboxCounts(): Promise<InboxCounts>;
+  inboxCounts(opts?: { vault?: boolean }): Promise<InboxCounts>;
   listItems(params?: ItemListParams): Promise<ItemsPage>;
   itemAction(id: string, action: ItemAction, arg?: string): Promise<ItemActionResult>;
   deleteItems(body: ItemsDeleteBody): Promise<{ deleted: number; receipts: string[] }>;
   bulkItems(ids: string[], action: ItemBulkAction, arg?: string): Promise<ItemsBulkResult>;
+  /** Expire open items created before a day (bankruptcy); undo with bulk `reopen`. */
+  expireItems(before: string, lanes?: ItemLane[]): Promise<{ count: number; ids: string[] }>;
+  inboxBoard(): Promise<InboxBoard>;
   listMutedSources(): Promise<MutedSource[]>;
   muteSource(sourceKind: string, sourceRef: string, reason?: string): Promise<SourceMuteResult>;
   unmuteSource(sourceKind: string, sourceRef: string): Promise<SourceMuteResult>;
@@ -2151,6 +2599,9 @@ export interface PortalApi {
   settingsStatus(): Promise<SettingsStatus>;
   settingsScheduler(): Promise<SchedulerDiagnostics>;
   settingsConfig(): Promise<ConfigDiagnostics>;
+  settingsStorage(refresh?: boolean): Promise<StorageHealth>;
+  settingsBackups(): Promise<BackupsPayload>;
+  startBackup(): Promise<{ started: boolean }>;
 
   // Sessions, Day, Speakers. Append further methods below this block.
   listSessions(params?: ListSessionsParams): Promise<SessionsPage>;
@@ -2222,9 +2673,33 @@ export interface PortalApi {
   getBoard(name: string): Promise<Board>;
   patchBoard(name: string, patch: BoardPatch): Promise<Board>;
   deleteBoard(name: string): Promise<{ deleted: string }>;
-  pinToBoard(name: string, nodeIds: string[]): Promise<Board>;
+  /** Drop cards on a board: they wait in its tray, unless `place` puts them on the wall. */
+  pinToBoard(name: string, nodeIds: string[], place?: boolean): Promise<Board>;
+  /** Sort cards: `place` on the wall, `discard` (with a reason), or back to the `tray`. */
+  sortBoardTray(name: string, nodeIds: string[], to: "place" | "discard" | "tray", why?: string): Promise<Board>;
+  boardTray(name: string, state?: "tray" | "discarded"): Promise<{ cards: TrayCard[] }>;
+  boardLog(name: string, params?: { limit?: number; before?: string; actor?: string; target?: string }): Promise<{ entries: BoardLogEntry[] }>;
+  undoBoardLog(name: string, id: string): Promise<{ receipt: string; entry: BoardLogEntry }>;
   removeFromBoard(name: string, nodeIds: string[]): Promise<Board>;
   boardSeen(name: string): Promise<Board>;
+  /** Give a draft its question (it becomes an open question board), or rephrase it. */
+  setBoardQuestion(name: string, question: string): Promise<Board>;
+  /** Add a claim (candidate answer) under the board's question. */
+  addBoardClaim(name: string, title: string): Promise<{ claim: BrainNode; board: Board }>;
+  /** Work this board: start a full shift now. */
+  startBoardShift(name: string): Promise<BoardShift>;
+  boardShifts(name: string, limit?: number): Promise<{ shifts: BoardShift[]; running: boolean }>;
+  /** Pause: stop the running shift, keeping what it did. */
+  stopBoardShift(name: string): Promise<BoardShift>;
+  undoBoardShift(name: string, id: string): Promise<{ undone: number; kept: string[]; shift: BoardShift }>;
+  reopenBoard(name: string): Promise<Board>;
+  boardReads(name: string, shiftId?: string): Promise<{ reads: BoardRead[]; hosts: string[] }>;
+  setBoardSources(name: string, sources: BoardSources): Promise<Board>;
+  /** Never read this site for this board. */
+  denyBoardSource(name: string, site: string): Promise<Board>;
+  /** Only these sources from now on: the hosts of the web cards on the board. */
+  allowOnlyBoardSources(name: string): Promise<Board>;
+  boardWall(): Promise<BoardWall>;
   boardChat(name: string): Promise<Chat>;
   decideBoardProposal(
     name: string,

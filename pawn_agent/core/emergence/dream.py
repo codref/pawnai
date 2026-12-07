@@ -97,10 +97,34 @@ async def dream_board(
     cap = int(getattr(em, "board_dream_max", 1) or 0)
     if n <= 0 or cap <= 0:
         return []
+    # A board holds a few competing claims, not a pile of hunches: stop at the cap.
+    siblings = board_claims(cfg.db_dsn, subject_id)
+    room = int(getattr(em, "board_max_open_claims", 5) or 0) - len(siblings)
+    cap = min(cap, room)
+    if cap <= 0:
+        return []
     pool = [o for o in subj.subject_observations(cfg.db_dsn, subject_id, limit=200)]
     # A board is small and recent: pairs may be close in time, and closer in meaning.
     pairs = _pairs(pool, n, seed=seed, min_days=1, band=(0.2, 0.7))
-    return await _dream_pairs(cfg, store, pairs, cap, budget=budget, parent_id=subject_id)
+    return await _dream_pairs(
+        cfg,
+        store,
+        pairs,
+        cap,
+        budget=budget,
+        parent_id=subject_id,
+        siblings=siblings,
+        sibling_distance=float(getattr(em, "board_claim_dedupe_distance", 0.3) or 0.0),
+    )
+
+
+def board_claims(dsn: str, subject_id: str) -> list[dict[str, Any]]:
+    """Open hypotheses hanging off one board question (its competing claims)."""
+    return [
+        s
+        for s in subj.list_subjects(dsn, kinds=("hypothesis",), statuses=subj.OPEN_STATUSES)
+        if s.get("parent_id") == subject_id
+    ]
 
 
 async def _dream_pairs(
@@ -111,8 +135,17 @@ async def _dream_pairs(
     *,
     budget: Any = None,
     parent_id: Optional[str] = None,
+    siblings: Optional[list[dict[str, Any]]] = None,
+    sibling_distance: float = 0.0,
 ) -> list[dict[str, Any]]:
+    """Dream over *pairs*, keeping at most *cap* hypotheses.
+
+    A hypothesis within 0.15 of any existing one is dropped; with *siblings*
+    (a board's own claims) it is also dropped within *sibling_distance* of one
+    of them, so a board does not fill up with rewordings of the same hunch.
+    """
     made: list[dict[str, Any]] = []
+    siblings = [s for s in siblings or [] if s.get("centroid") is not None]
     kept = 0
     for a, b, distance in pairs:
         if (budget is not None and budget.exhausted) or kept >= cap:
@@ -145,6 +178,9 @@ async def _dream_pairs(
         dupes = subj.nearest(vector, subj.list_subjects(cfg.db_dsn, kinds=("hypothesis",)))
         if dupes and dupes[0][0] < 0.15:
             continue
+        near = subj.nearest(vector, siblings) if siblings and sibling_distance > 0 else []
+        if near and near[0][0] < sibling_distance:
+            continue
         h = subj.create_subject(
             cfg.db_dsn,
             kind="hypothesis",
@@ -161,8 +197,15 @@ async def _dream_pairs(
             centroid=vector,
             parent_id=parent_id,
         )
-        subj.link(cfg.db_dsn, a["id"], h["id"], role="evidence_for", linked_by="dream")
-        subj.link(cfg.db_dsn, b["id"], h["id"], role="evidence_for", linked_by="dream")
+        for one, other in ((a, b), (b, a)):
+            subj.link(
+                cfg.db_dsn,
+                one["id"],
+                h["id"],
+                role="evidence_for",
+                linked_by="dream",
+                why=f"Hunch drawn from this and “{other['text'][:90]}”",
+            )
         vault_notes.render_subject(cfg, store, subj.get_subject(cfg.db_dsn, h["id"]) or h)
         provocations.add(
             cfg,
@@ -173,6 +216,8 @@ async def _dream_pairs(
         )
         kept += 1
         made.append(h)
+        if parent_id is not None:
+            siblings.append({**h, "centroid": vector})
     return made
 
 

@@ -3,6 +3,7 @@ import { sampleGraph, node } from "./fixtures";
 import {
   boardCounts,
   edgeBetween,
+  egoGraph,
   filterGraph,
   interrogationQueue,
   mergeGraph,
@@ -63,5 +64,18 @@ describe("brainmap graph", () => {
     expect(edgeBetween(g, "subject:t1", "item:1")).toBeDefined();
     const r = removeNode(g, "item:1");
     expect(r.edges.some((e) => e.from === "item:1")).toBe(false);
+  });
+
+  it("cuts the board down to the web around one card", () => {
+    const g = sampleGraph();
+    const center = g.nodes[0].id;
+    const web = egoGraph(g, center, 1, 100);
+    const ids = new Set(web.nodes.map((n) => n.id));
+    expect(web.nodes[0].id).toBe(center);
+    expect(web.meta?.web).toBe(center);
+    expect(ids).toEqual(neighbourhood(g, center, 1));
+    for (const e of web.edges) expect(ids.has(e.from) && ids.has(e.to)).toBe(true);
+    expect(egoGraph(g, center, 2, 2).nodes).toHaveLength(2);
+    expect(egoGraph(g, "nope")).toBe(g);
   });
 });

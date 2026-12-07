@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Iterable, Optional
 
 from sqlalchemy import delete, select
@@ -32,6 +32,8 @@ from pawn_agent.core.coworker import db as itemdb
 from pawn_agent.core.emergence import labels
 from pawn_agent.core.emergence import subjects as subj
 from pawn_agent.utils.db import EmLink, EmObservation, _get_session
+from pawn_server.core import board_ledger as ledger
+from pawn_server.core import board_stack
 from pawn_server.core import brainmap as bm
 from pawn_server.core.brainmap import BrainmapError
 
@@ -44,6 +46,9 @@ SURFACE = "board_chat"
 MAX_NODES = 400
 SNAPSHOT_CHARS = 8000
 LENS_DISTANCE = 0.45
+LENS_REFRESH = timedelta(minutes=10)
+VIEWS = ("case", "matrix", "web")
+AUTONOMY = ("full", "propose", "off")
 
 
 def _now() -> datetime:
@@ -89,14 +94,31 @@ def _clean_ids(ids: Iterable[Any]) -> list[str]:
 # ── rows ─────────────────────────────────────────────────────────────────────
 
 
-def board_out(row: Any) -> dict[str, Any]:
+def board_out(
+    row: Any, db: Any = None, *, entries: Optional[list[dict[str, Any]]] = None
+) -> dict[str, Any]:
+    """A board as the API shows it. Membership comes from the ledger:
+    ``pins`` = placed, ``tray`` = dropped and not sorted, ``hidden`` = discarded."""
+    if entries is None:
+        # *db* is the caller's session, so the ledger reads in the same transaction.
+        entries = [] if row.kind == "items" else ledger.entries("", row.name, db=db)
+    members = ledger.membership(entries)
     return {
         "name": row.name,
         "title": row.title or row.name,
         "kind": row.kind or "manual",
         "spec": row.spec or {},
-        "pins": list(row.pins or []),
-        "hidden": list(row.hidden or []),
+        "pins": members["pins"],
+        "tray": members["tray"],
+        "hidden": members["hidden"],
+        "merged": members["merged"],
+        "tray_count": len(members["tray"]),
+        "state": row.state or ("open" if row.kind == "question" else "draft"),
+        "autonomy": row.autonomy,
+        "sources": row.sources or None,
+        "budget": row.budget or None,
+        "verdict": row.verdict or None,
+        "view": row.view,
         "notes": list(row.notes or []),
         "folder_id": row.folder_id,
         "tags": list(row.tags or []),
@@ -105,6 +127,7 @@ def board_out(row: Any) -> dict[str, Any]:
         "chat_id": row.chat_id,
         "subject_id": row.subject_id,
         "seen_at": _iso(row.seen_at),
+        "refreshed_at": _iso(row.refreshed_at),
         "created_at": _iso(row.created_at),
         "updated_at": _iso(row.updated_at),
     }
@@ -142,7 +165,7 @@ def exists(dsn: str, name: str) -> bool:
 
 def get_board(dsn: str, name: str) -> dict[str, Any]:
     with _session(dsn) as db:
-        return board_out(_row(db, name))
+        return board_out(_row(db, name), db)
 
 
 def list_boards(dsn: str, *, archived: bool = False) -> list[dict[str, Any]]:
@@ -150,13 +173,17 @@ def list_boards(dsn: str, *, archived: bool = False) -> list[dict[str, Any]]:
     with _session(dsn) as db:
         _items_row(db)
         rows = db.scalars(select(m.PortalBoard).where(m.PortalBoard.archived == archived)).all()
-        out = [board_out(r) for r in rows]
+        by_board = ledger.entries_for(dsn, [r.name for r in rows], db=db)
+        out = [board_out(r, db, entries=by_board.get(r.name, [])) for r in rows]
     out.sort(key=lambda b: (b["kind"] != "items", -(_ts(b["updated_at"] or b["created_at"]))))
     return out
 
 
 def filed_item_ids(dsn: str) -> dict[str, list[dict[str, str]]]:
-    """Item id → the live user boards that pin it (those items leave the Items board)."""
+    """Item id → the live user boards it was sent to (on the wall or in the tray).
+
+    Those items leave the Items board.
+    """
     m = _models()
     out: dict[str, list[dict[str, str]]] = {}
     with _session(dsn) as db:
@@ -165,10 +192,12 @@ def filed_item_ids(dsn: str) -> dict[str, list[dict[str, str]]]:
                 m.PortalBoard.kind != "items", m.PortalBoard.archived.is_(False)
             )
         ).all()
-        for r in rows:
-            for pin in r.pins or []:
-                if pin.startswith("item:") and pin not in (r.hidden or []):
-                    out.setdefault(pin[5:], []).append({"name": r.name, "title": r.title or r.name})
+        titles = {r.name: r.title or r.name for r in rows}
+        by_board = ledger.entries_for(dsn, list(titles), db=db)
+        for name, rows_ in by_board.items():
+            for e in rows_:
+                if e["ref"].startswith("item:") and e["state"] in ("placed", "tray"):
+                    out.setdefault(e["ref"][5:], []).append({"name": name, "title": titles[name]})
     return out
 
 
@@ -217,10 +246,13 @@ def create_board(
             name=name,
             title=name_title,
             kind=kind,
-            spec=_clean_spec(spec or {}),
-            pins=_clean_ids(nodes or []),
+            # New boards show what is on them, not one hop of everything it
+            # feeds (docs/plans/BOARDS_V2.md, phase 0); older boards keep expanding.
+            spec=_clean_spec({"expand": False, **(spec or {})}),
+            pins=[],
             hidden=[],
             notes=[],
+            state="open" if kind == "question" else "draft",
             folder_id=folder_id,
             tags=clean_tags(tags or []),
             chat_id=chat_id,
@@ -231,13 +263,16 @@ def create_board(
         )
         db.add(row)
         db.flush()
+        ledger.log(dsn, name, "create", why=f"{kind} board “{name_title}”", db=db)
+        # Cards the user chose for the new board (a lasso, search results) go on the wall.
+        ledger.set_state(dsn, name, _clean_ids(nodes or []), "placed", db=db)
         if subject_id:
             s = subj.get_subject(dsn, subject_id)
             if s is not None and not (s.get("fields") or {}).get("board"):
                 subj.update_subject(
                     dsn, subject_id, fields={**(s.get("fields") or {}), "board": name}
                 )
-        return board_out(row)
+        return board_out(row, db)
 
 
 def _question_subject(cfg: Any, question: str, subject_id: Optional[str], store: Any) -> str:
@@ -316,6 +351,7 @@ def patch_board(dsn: str, name: str, **fields: Any) -> dict[str, Any]:
 
     with _session(dsn) as db:
         row = _row(db, name)
+        old_spec = dict(row.spec or {})
         if fields.get("title") is not None:
             t = " ".join(str(fields["title"]).split())[:200]
             if t:
@@ -329,12 +365,221 @@ def patch_board(dsn: str, name: str, **fields: Any) -> dict[str, Any]:
         for flag in ("pinned", "archived"):
             if fields.get(flag) is not None:
                 setattr(row, flag, bool(fields[flag]))
+        if "autonomy" in fields:
+            value = fields["autonomy"] or None
+            if value not in (None, *AUTONOMY):
+                raise BrainmapError(f"autonomy must be one of {', '.join(AUTONOMY)}")
+            if value != row.autonomy:
+                ledger.log(
+                    dsn,
+                    name,
+                    "autonomy",
+                    before={"autonomy": row.autonomy},
+                    after={"autonomy": value},
+                    db=db,
+                )
+                row.autonomy = value
+        if "budget" in fields and fields["budget"] is not None:
+            from pawn_server.core.board_shift import LIMIT_KEYS  # noqa: PLC0415
+
+            budget = {
+                k: float(v)
+                for k, v in dict(fields["budget"]).items()
+                if k in LIMIT_KEYS and isinstance(v, (int, float)) and v >= 0
+            }
+            if budget != (row.budget or {}):
+                ledger.log(
+                    dsn,
+                    name,
+                    "budget",
+                    before={"budget": row.budget},
+                    after={"budget": budget or None},
+                    db=db,
+                )
+                row.budget = budget or None
+        if fields.get("view") is not None:
+            if fields["view"] not in VIEWS:
+                raise BrainmapError(f"view must be one of {', '.join(VIEWS)}")
+            row.view = fields["view"]
         if fields.get("spec") is not None and row.kind == "lens":
-            wires = (row.spec or {}).get("wires")
-            row.spec = {**_clean_spec(fields["spec"]), **({"wires": wires} if wires else {})}
+            old = row.spec or {}
+            wires = old.get("wires")
+            spec = _clean_spec(fields["spec"])
+            if "expand" not in spec and "expand" in old:
+                spec["expand"] = old["expand"]
+            row.spec = {**spec, **({"wires": wires} if wires else {})}
+            if {k: v for k, v in row.spec.items() if k != "wires"} != {
+                k: v for k, v in old_spec.items() if k != "wires"
+            }:
+                row.refreshed_at = None  # a new lens query: refill the tray on next load
+                ledger.log(
+                    dsn,
+                    name,
+                    "lens_edit",
+                    before={"spec": old_spec},
+                    after={"spec": row.spec},
+                    db=db,
+                )
         row.updated_at = _now()
         db.flush()
-        return board_out(row)
+        return board_out(row, db)
+
+
+def set_question(
+    cfg: Any,
+    name: str,
+    question: str,
+    *,
+    store: Any = None,
+    actor: str = "user",
+    why: Optional[str] = None,
+    shift_id: Optional[str] = None,
+) -> dict[str, Any]:
+    """Give a draft its question (it becomes an open question board), or
+    rephrase the question of a board that has one."""
+    dsn = cfg.db_dsn
+    text = " ".join((question or "").split())[:300]
+    if not text:
+        raise BrainmapError("Type the question.")
+    board = get_board(dsn, name)
+    if board["kind"] == "items":
+        raise BrainmapError("The Items board has no question.")
+    if board["kind"] == "lens":
+        raise BrainmapError(
+            "A lens follows its query. Start a question board from its cards instead."
+        )
+    sid = board["subject_id"]
+    if sid:
+        before = (subj.get_subject(dsn, sid) or {}).get("title")
+        subj.update_subject(dsn, sid, title=text)
+        ledger.log(
+            dsn,
+            name,
+            "question_edit",
+            actor=actor,
+            shift_id=shift_id,
+            target_ref=f"subject:{sid}",
+            before={"question": before},
+            after={"question": text},
+        )
+        return get_board(dsn, name)
+    sid = _question_subject(cfg, text, None, store)
+    s = subj.get_subject(dsn, sid)
+    if s is not None:
+        subj.update_subject(dsn, sid, fields={**(s.get("fields") or {}), "board": name})
+    with _session(dsn) as db:
+        row = _row(db, name)
+        before = {"kind": row.kind, "state": row.state, "subject_id": row.subject_id}
+        row.kind = "question"
+        row.subject_id = sid
+        row.state = "open"
+        row.updated_at = _now()
+        db.flush()
+        ledger.log(
+            dsn,
+            name,
+            "question_set",
+            actor=actor,
+            target_ref="board",
+            before=before,
+            after={"kind": "question", "state": "open", "question": text, "subject_id": sid},
+            why=why or "the board has a question now",
+            shift_id=shift_id,
+            evidence_refs=[f"subject:{sid}"],
+            db=db,
+        )
+        return board_out(row, db)
+
+
+def add_claim(
+    cfg: Any,
+    name: str,
+    title: str,
+    *,
+    actor: str = "user",
+    status: str = "active",
+    why: Optional[str] = None,
+    shift_id: Optional[str] = None,
+) -> dict[str, Any]:
+    """A candidate answer to the board's question (a ``hypothesis`` child)."""
+    dsn = cfg.db_dsn
+    text = " ".join((title or "").split())[:200]
+    if not text:
+        raise BrainmapError("Write the claim.")
+    board = get_board(dsn, name)
+    if not board["subject_id"]:
+        raise BrainmapError("Set the board's question first: claims answer it.")
+    vector = (labels.embed_many(cfg, [text]) or [None])[0]
+    h = subj.create_subject(
+        dsn,
+        kind="hypothesis",
+        title=text,
+        origin=actor,
+        status=status,
+        state_md=text,
+        fields={"board": name, **({"why": why} if why else {})},
+        centroid=vector,
+        parent_id=board["subject_id"],
+    )
+    ledger.log(
+        dsn,
+        name,
+        "claim_add",
+        actor=actor,
+        target_ref=f"subject:{h['id']}",
+        after={"title": text, "status": status},
+        why=why,
+        shift_id=shift_id,
+    )
+    return {"claim": bm.subject_node(h, enabled=True), "board": get_board(dsn, name)}
+
+
+def set_state(
+    dsn: str,
+    name: str,
+    state: str,
+    *,
+    action: str,
+    actor: str = "user",
+    why: Optional[str] = None,
+    shift_id: Optional[str] = None,
+) -> dict[str, Any]:
+    """Move the board to *state* (``open``, ``stalled``, ``concluded``…), logged."""
+    with _session(dsn) as db:
+        row = _row(db, name)
+        before = row.state or "draft"
+        if before != state:
+            row.state = state
+            row.updated_at = _now()
+            ledger.log(
+                dsn,
+                name,
+                action,
+                actor=actor,
+                target_ref="board",
+                before={"state": before},
+                after={"state": state},
+                why=why,
+                shift_id=shift_id,
+                db=db,
+            )
+        db.flush()
+        return board_out(row, db)
+
+
+def reopen(dsn: str, name: str, *, actor: str = "user", why: Optional[str] = None) -> dict:
+    """A concluded or stalled board goes back to work."""
+    board = get_board(dsn, name)
+    target = "open" if board["subject_id"] else "draft"
+    if board["state"] not in ("concluded", "stalled", "dropped"):
+        return board
+    return set_state(dsn, name, target, action="reopen", actor=actor, why=why or "reopened")
+
+
+def autonomy_of(cfg: Any, board: dict[str, Any]) -> str:
+    """The board's autonomy, or the global ``boards.autonomy`` default."""
+    default = getattr(getattr(cfg, "boards", None), "autonomy", "full") or "full"
+    return board.get("autonomy") or default
 
 
 def delete_board(dsn: str, name: str) -> dict[str, Any]:
@@ -353,6 +598,7 @@ def delete_board(dsn: str, name: str) -> dict[str, Any]:
                 # The conversation stays as an ordinary chat.
                 chat.origin = {**chat.origin, "promoted": True}
         subject_id = row.subject_id
+        ledger.delete_board(dsn, name, db=db)
         db.delete(row)
         db.execute(
             delete(m.PortalEntryStyle).where(
@@ -367,18 +613,96 @@ def delete_board(dsn: str, name: str) -> dict[str, Any]:
     return {"deleted": name}
 
 
-def add_pins(dsn: str, name: str, node_ids: list[str]) -> dict[str, Any]:
+def add_pins(
+    dsn: str, name: str, node_ids: list[str], *, actor: str = "user", why: Optional[str] = None
+) -> dict[str, Any]:
+    """Put cards straight on the wall (the user placing them, an accepted proposal)."""
+    return _move(dsn, name, node_ids, "placed", actor=actor, why=why)
+
+
+def add_to_tray(
+    dsn: str,
+    name: str,
+    node_ids: list[str],
+    *,
+    actor: str = "user",
+    added_by: Optional[str] = None,
+    why: Optional[str] = None,
+) -> dict[str, Any]:
+    """The one entry for every drop: cards wait in the tray until they are sorted.
+
+    A card already on the wall stays there; a discarded card dropped again by
+    the user comes back to the tray.
+    """
+    return _move(
+        dsn,
+        name,
+        node_ids,
+        "tray",
+        actor=actor,
+        added_by=added_by,
+        why=why,
+        keep_placed=True,
+        keep_discarded=actor != "user",
+    )
+
+
+def sort_tray(
+    dsn: str, name: str, node_ids: list[str], to: str, *, why: Optional[str] = None
+) -> dict[str, Any]:
+    """The user sorting: ``place`` on the wall, ``discard`` with a reason, or back to ``tray``."""
+    state = {"place": "placed", "discard": "discarded", "tray": "tray"}.get(to)
+    if state is None:
+        raise BrainmapError("to must be place, discard or tray")
+    action = "restore" if state == "tray" else None
+    return _move(dsn, name, node_ids, state, action=action, why=why)
+
+
+def _move(
+    dsn: str,
+    name: str,
+    node_ids: list[str],
+    state: str,
+    *,
+    actor: str = "user",
+    action: Optional[str] = None,
+    added_by: Optional[str] = None,
+    why: Optional[str] = None,
+    keep_placed: bool = False,
+    keep_discarded: bool = False,
+) -> dict[str, Any]:
     ids = [i for i in _clean_ids(node_ids) if not i.startswith(("prop:", "note:"))]
     with _session(dsn) as db:
         row = _row(db, name)
         if row.kind == "items":
             raise BrainmapError("The Items board shows open Items; make a board to pin cards.")
-        pins = list(row.pins or [])
-        row.pins = pins + [i for i in ids if i not in pins]
-        row.hidden = [h for h in (row.hidden or []) if h not in ids]
-        row.updated_at = _now()
+        written = ledger.set_state(
+            dsn,
+            name,
+            ids,
+            state,
+            actor=actor,
+            action=action,
+            added_by=added_by,
+            why=why,
+            keep_placed=keep_placed,
+            keep_discarded=keep_discarded,
+            db=db,
+        )
+        if written:
+            row.updated_at = _now()
         db.flush()
-        return board_out(row)
+        out = board_out(row, db)
+        out["changed"] = [w["target_ref"] for w in written]
+    if written and actor == "user":
+        # Phase 5: the user overruling a shift's call is a lesson.
+        try:
+            from pawn_server.core import board_learn  # noqa: PLC0415
+
+            board_learn.on_user_move(dsn, name, out["changed"], state)
+        except Exception as exc:  # noqa: BLE001 — never fails the move
+            logger.info("no label for the move on %s: %s", name, exc)
+    return out
 
 
 def remove_nodes(dsn: str, name: str, node_ids: list[str]) -> dict[str, Any]:
@@ -393,15 +717,20 @@ def remove_nodes(dsn: str, name: str, node_ids: list[str]) -> dict[str, Any]:
         row = _row(db, name)
         if row.kind == "items":
             raise BrainmapError("The Items board shows open Items; triage them instead.")
-        notes = {f"note:{n['id']}" for n in row.notes or []}
+        notes = {f"note:{n['id']}": n for n in row.notes or []}
         row.notes = [n for n in row.notes or [] if f"note:{n['id']}" not in ids]
+        for nid in ids:
+            if nid in notes:
+                ledger.log(
+                    dsn, name, "note_remove", target_ref=nid, before={"note": notes[nid]}, db=db
+                )
         rest = [i for i in ids if not i.startswith("prop:") and i not in notes]
-        row.pins = [p for p in row.pins or [] if p not in rest]
-        hidden = list(row.hidden or [])
-        row.hidden = hidden + [i for i in rest if i not in hidden]
+        ledger.set_state(
+            dsn, name, rest, "discarded", action="remove", why="taken off by you", db=db
+        )
         row.updated_at = _now()
         db.flush()
-        return board_out(row)
+        return board_out(row, db)
 
 
 def mark_seen(dsn: str, name: str) -> dict[str, Any]:
@@ -409,7 +738,7 @@ def mark_seen(dsn: str, name: str) -> dict[str, Any]:
         row = _row(db, name)
         row.seen_at = _now()
         db.flush()
-        return board_out(row)
+        return board_out(row, db)
 
 
 def ensure_chat(dsn: str, name: str) -> dict[str, Any]:
@@ -455,6 +784,7 @@ def add_note(
     body: str = "",
     sources: Optional[list[str]] = None,
     note_id: Optional[str] = None,
+    actor: str = "user",
 ) -> dict[str, Any]:
     note = {
         "id": note_id or uuid.uuid4().hex[:12],
@@ -469,8 +799,37 @@ def add_note(
             raise BrainmapError("Make a board to keep note cards.")
         row.notes = list(row.notes or []) + [note]
         row.updated_at = _now()
+        ledger.log(
+            dsn,
+            name,
+            "note_add",
+            actor=actor,
+            target_ref=f"note:{note['id']}",
+            after={"note": note},
+            why=note["title"],
+            db=db,
+        )
         db.flush()
     return note
+
+
+def drop_note(dsn: str, name: str, note_id: str) -> None:
+    """Take a note card off (undo of ``note_add``; not logged again)."""
+    with _session(dsn) as db:
+        row = _row(db, name)
+        row.notes = [n for n in row.notes or [] if n.get("id") != note_id]
+        row.updated_at = _now()
+
+
+def restore_note(dsn: str, name: str, note: dict[str, Any]) -> None:
+    """Put a removed note card back (undo of ``note_remove``)."""
+    if not note.get("id"):
+        return
+    with _session(dsn) as db:
+        row = _row(db, name)
+        if not any(n.get("id") == note["id"] for n in row.notes or []):
+            row.notes = list(row.notes or []) + [note]
+            row.updated_at = _now()
 
 
 def tie_note(dsn: str, name: str, frm: str, to: str) -> dict[str, Any]:
@@ -649,6 +1008,9 @@ def decide_proposal(
         if kind == "string":
             _reject_string_label(cfg, p)
         _set_proposal_status(dsn, name, pid, "rejected")
+        ledger.log(
+            dsn, name, "proposal_reject", target_ref=f"prop:{pid}", before={"kind": kind, **p}
+        )
         return {"receipt": receipt, "proposal": {**prop, "status": "rejected"}}
     board = get_board(dsn, name)
     if kind == "string":
@@ -697,6 +1059,14 @@ def decide_proposal(
         add_pins(dsn, name, [str(p.get("node") or "")])
         receipt = "Pinned."
     _set_proposal_status(dsn, name, pid, "accepted")
+    ledger.log(
+        dsn,
+        name,
+        "proposal_accept",
+        target_ref=f"prop:{pid}",
+        after={"kind": kind, **p},
+        why=receipt,
+    )
     return {"receipt": receipt, "proposal": {**prop, "status": "accepted"}}
 
 
@@ -811,6 +1181,10 @@ class _Assembly:
             self.nodes[node_id] = note_node(notes[ref])
         elif kind == "wire":
             self.add_wires([ref])
+        elif kind in ("read", "lib") and not self.full():
+            node = _web_card(self.dsn, node_id)
+            if node is not None:
+                self.nodes[node_id] = node
 
     def add_wires(self, entry_ids: Iterable[str], pulses: Optional[dict[str, Any]] = None) -> None:
         from pawn_server.core import pulse_feed  # noqa: PLC0415
@@ -905,8 +1279,15 @@ def tie_wire(dsn: str, name: str, frm: str, to: str, role: str = "mentions") -> 
             {"from": wire, "to": other, "role": role, "at": _now().isoformat()}
         ]
         row.spec = spec
-        pins = list(row.pins or [])
-        row.pins = pins + [i for i in (wire, other) if i not in pins and not i.startswith("note:")]
+        ledger.set_state(
+            dsn,
+            name,
+            [i for i in (wire, other) if not i.startswith("note:")],
+            "placed",
+            keep_discarded=True,
+            why="tied to a wire card",
+            db=db,
+        )
         row.updated_at = _now()
         db.flush()
     eid = f"wirelink:{wire[5:]}:{other}"
@@ -1049,6 +1430,66 @@ def _seed_lens(a: _Assembly, spec: dict[str, Any]) -> None:
             a.add_item(item)
 
 
+def lens_matches(cfg: Any, spec: dict[str, Any]) -> list[str]:
+    """The cards a lens query finds now: items, subjects and loose observations."""
+    a = _Assembly(cfg, set(), include_muted=bool(spec.get("include_muted")))
+    _seed_lens(a, spec)
+    refs = [nid for nid, n in a.nodes.items() if n["kind"] not in ("person", "session")]
+    return refs + [f"subject:{sid}" for sid in a.subject_ids]
+
+
+def refresh_lens(
+    cfg: Any, name: str, *, board: Optional[dict[str, Any]] = None, force: bool = False
+) -> list[str]:
+    """Drop a lens's new matches into the tray (at most every ``LENS_REFRESH``).
+
+    Matches already on the wall or discarded stay where they are. A lens made
+    before the ledger (``spec.legacy_place``, set by migration 0049) puts its
+    first matches straight on the wall, so it looks as it did. Returns the refs
+    that moved.
+    """
+    dsn = cfg.db_dsn
+    board = board or get_board(dsn, name)
+    if board["kind"] != "lens":
+        return []
+    last = _parse_time(board.get("refreshed_at"))
+    if not force and last is not None and _now() - last < LENS_REFRESH:
+        return []
+    spec = dict(board["spec"] or {})
+    matches = lens_matches(cfg, spec)
+    q = (spec.get("q") or "").strip()
+    why = f"matched the lens “{q[:80]}”" if q else "matched the lens"
+    if spec.pop("legacy_place", None):
+        written = ledger.set_state(
+            dsn,
+            name,
+            matches,
+            "placed",
+            actor="pawn",
+            added_by="lens",
+            why=why,
+            keep_discarded=True,
+        )
+    else:
+        written = ledger.set_state(
+            dsn,
+            name,
+            matches,
+            "tray",
+            actor="pawn",
+            added_by="lens",
+            why=why,
+            keep_placed=True,
+            keep_discarded=True,
+        )
+    with _session(dsn) as db:
+        row = _row(db, name)
+        row.refreshed_at = _now()
+        if (row.spec or {}).get("legacy_place"):
+            row.spec = spec
+    return [w["target_ref"] for w in written]
+
+
 def _seed_question(a: _Assembly, subject_id: str) -> None:
     s = subj.get_subject(a.dsn, subject_id)
     if s is None:
@@ -1077,16 +1518,17 @@ def build(
     board = get_board(dsn, name)
     if board["kind"] == "items":
         return bm.build_board(cfg, "items", focus=focus, limit=limit)
+    if board["kind"] == "lens" and refresh_lens(cfg, name, board=board):
+        board = get_board(dsn, name)
     enabled = bm.emergence_enabled(cfg)
-    hidden = set(board["hidden"])
+    # Off the wall: what was discarded, and what waits in the tray.
+    hidden = set(board["hidden"]) | set(board["tray"]) | set(board.get("merged") or [])
     notes = {n["id"]: n for n in board["notes"]}
     spec = board["spec"] or {}
     if include_muted is None:
         include_muted = bool(spec.get("include_muted"))
     a = _Assembly(cfg, hidden, include_muted=include_muted)
-    if board["kind"] == "lens":
-        _seed_lens(a, spec)
-    elif board["kind"] == "question" and board["subject_id"]:
+    if board["kind"] == "question" and board["subject_id"]:
         _seed_question(a, board["subject_id"])
     _seed_pulses(a, name)
     for nid in board["pins"]:
@@ -1141,6 +1583,7 @@ def build(
                 bm._by(lk["linked_by"]),
                 cuttable=True,
                 score=lk["score"],
+                why=lk.get("why"),
             )
         present = set(a.nodes)
         raw = bm._suggestions(
@@ -1167,9 +1610,16 @@ def build(
             a.edges[eid] = bm._edge(
                 eid, w["from"], w["to"], w.get("role") or "mentions", "user", cuttable=True
             )
+    _add_ratings(a, name)
     proposals = list_proposals(dsn, name)
     _add_proposals(a, proposals, suggestions, notes)
     _mark_new(a, board, links)
+    bm.annotate_why(a.nodes, a.edges.values())
+    _add_merged(a, name, notes)
+    _add_also_on(a, name)
+    aliases = _stack(a, keep=[*board["pins"], focus])
+    if aliases:
+        suggestions[:] = board_stack.remap(suggestions, aliases)
     nodes = list(a.nodes.values())
     truncated = len(nodes) > limit * 2 or len(a.nodes) >= MAX_NODES
     return {
@@ -1178,6 +1628,13 @@ def build(
             "name": name,
             "title": board["title"],
             "kind": board["kind"],
+            "state": board["state"],
+            "tray_count": board["tray_count"],
+            "view": board["view"],
+            "verdict": board["verdict"],
+            "autonomy": board["autonomy"],
+            # What Pawn (or a lens) did since the user last looked, by action.
+            "since": ledger.since(dsn, name, board["seen_at"]),
             "chat_id": board["chat_id"],
             "subject_id": board["subject_id"],
             "seen_at": board["seen_at"],
@@ -1187,9 +1644,220 @@ def build(
         "edges": list(a.edges.values()),
         "suggestions": suggestions,
         "proposals": proposals,
+        "aliases": aliases,
         "emergence_enabled": enabled,
         "truncated": truncated,
     }
+
+
+def wall(cfg: Any) -> dict[str, Any]:
+    """The case wall (phase 5): one tile per live board, and the strings
+    between boards that share cards on their walls."""
+    from pawn_server.core import board_shift  # noqa: PLC0415
+
+    dsn = cfg.db_dsn
+    rows = [b for b in list_boards(dsn) if b["kind"] != "items"]
+    names = [b["name"] for b in rows]
+    m = _models()
+    E, S = m.PortalBoardEntry, m.PortalBoardShift
+    refs: dict[str, set[str]] = {n: set() for n in names}
+    last: dict[str, dict[str, Any]] = {}
+    with _session(dsn) as db:
+        for ref, board in db.execute(
+            select(E.ref, E.board).where(
+                E.board.in_(names) if names else E.board.is_(None),
+                E.state.in_(("placed", "merged")),
+            )
+        ).all():
+            if not ref.startswith(("note:", "prop:")):
+                refs[board].add(ref)
+        for r in db.scalars(
+            select(S)
+            .where(S.board.in_(names) if names else S.board.is_(None))
+            .order_by(S.started_at.desc())
+        ).all():
+            last.setdefault(r.board, board_shift.shift_out(r))
+    questions = {}
+    for b in rows:
+        if b.get("subject_id"):
+            s = subj.get_subject(dsn, b["subject_id"])
+            if s is not None:
+                questions[b["name"]] = s.get("title")
+    tiles = []
+    for b in rows:
+        v = b.get("verdict") or {}
+        sh = last.get(b["name"])
+        tiles.append(
+            {
+                "name": b["name"],
+                "title": b["title"],
+                "kind": b["kind"],
+                "state": b["state"],
+                "autonomy": autonomy_of(cfg, b),
+                "question": questions.get(b["name"]),
+                "leading": v.get("leading_title"),
+                "confidence": v.get("confidence"),
+                "summary": v.get("summary"),
+                "ask": v.get("ask") if b["state"] == "stalled" else None,
+                "cards": len(refs.get(b["name"]) or ()),
+                "tray_count": b["tray_count"],
+                "last_shift": (
+                    {
+                        "status": sh["status"],
+                        "trigger": sh["trigger"],
+                        "at": sh["ended_at"] or sh["started_at"],
+                    }
+                    if sh
+                    else None
+                ),
+                "updated_at": b.get("updated_at"),
+                "pinned": b.get("pinned"),
+            }
+        )
+    links = []
+    for i, a in enumerate(names):
+        for b in names[i + 1 :]:
+            common = refs[a] & refs[b]
+            if common:
+                links.append({"a": a, "b": b, "count": len(common), "refs": sorted(common)[:8]})
+    links.sort(key=lambda x: -x["count"])
+    return {"boards": tiles, "links": links}
+
+
+RATING_ROLE = {"for": "evidence_for", "against": "evidence_against", "resolves": "resolves"}
+
+
+def _add_ratings(a: _Assembly, name: str) -> None:
+    """Shift (or user) ratings as strings from a card to a claim, unless a
+    string between the two is already there."""
+    for r in ledger.ratings(a.dsn, name):
+        role = RATING_ROLE.get(r["rating"])
+        frm, to = r["ref"], r["claim_ref"]
+        if not role or frm not in a.nodes or to not in a.nodes:
+            continue
+        if any({e["from"], e["to"]} == {frm, to} for e in a.edges.values()):
+            continue
+        eid = f"rate:{r['id']}"
+        a.edges[eid] = bm._edge(
+            eid,
+            frm,
+            to,
+            role,
+            "pawn" if r["by"] != "user" else "user",
+            cuttable=False,
+            why=r.get("why"),
+        )
+
+
+def _add_merged(a: _Assembly, name: str, notes: dict[str, dict[str, Any]]) -> None:
+    """Cards a shift merged into another are drawn stacked behind it."""
+    for e in ledger.entries(a.dsn, name, states=["merged"]):
+        host = a.nodes.get(e.get("fact_ref") or "")
+        if host is None:
+            continue
+        try:
+            n = _resolve_ghost(a, e["ref"], notes)
+        except Exception:
+            n = None
+        if n is None:
+            continue
+        meta = host.setdefault("meta", {})
+        stack = list(meta.get("stack") or [])
+        stack.append(
+            {
+                "id": n["id"],
+                "title": n.get("title") or "",
+                "quote": n.get("quote"),
+                "speaker": (n.get("meta") or {}).get("speaker"),
+                "source_ref": (n.get("meta") or {}).get("source_ref"),
+                "start_sec": (n.get("meta") or {}).get("start_sec"),
+                "why": e.get("why"),
+            }
+        )
+        meta["stack"] = stack
+
+
+def shared_refs(dsn: str, refs: Iterable[str], *, exclude: str = "") -> dict[str, list[str]]:
+    """``{ref: [board names]}``: other live boards that have the card on the wall."""
+    want = [r for r in dict.fromkeys(refs) if r and not r.startswith(("note:", "prop:"))]
+    if not want:
+        return {}
+    m = _models()
+    E, B = m.PortalBoardEntry, m.PortalBoard
+    with _session(dsn) as db:
+        rows = db.execute(
+            select(E.ref, E.board)
+            .join(B, B.name == E.board)
+            .where(
+                E.ref.in_(want),
+                E.board != exclude,
+                E.state.in_(("placed", "merged")),
+                B.archived.is_(False),
+            )
+        ).all()
+    out: dict[str, list[str]] = {}
+    for ref, board in rows:
+        out.setdefault(ref, []).append(board)
+    return out
+
+
+def _add_also_on(a: _Assembly, name: str) -> None:
+    """Phase 5: a card that sits on other boards too says so (``meta.also_on``)."""
+    shared = shared_refs(a.dsn, a.nodes, exclude=name)
+    if not shared:
+        return
+    titles = {b["name"]: b["title"] for b in list_boards(a.dsn)}
+    for ref, names in shared.items():
+        node = a.nodes.get(ref)
+        if node is None:
+            continue
+        node.setdefault("meta", {})["also_on"] = [
+            {"name": n, "title": titles[n]} for n in names if n in titles
+        ][:6]
+
+
+def _stack(a: _Assembly, *, keep: Iterable[str]) -> dict[str, str]:
+    """Fold restated scrap cards into stacks (:mod:`board_stack`)."""
+    scraps = {
+        n["meta"]["observation_id"]: nid
+        for nid, n in a.nodes.items()
+        if n.get("kind") == "scrap" and (n.get("meta") or {}).get("observation_id")
+    }
+    if len(scraps) < 2:
+        return {}
+    with _get_session(a.dsn) as db:
+        rows = db.execute(
+            select(EmObservation.id, EmObservation.embedding).where(
+                EmObservation.id.in_(list(scraps))
+            )
+        ).all()
+    vectors = {scraps[oid]: vec for oid, vec in rows if vec is not None}
+    return board_stack.stack_scraps(a.nodes, a.edges, vectors, keep=[k for k in keep if k])
+
+
+def tray_cards(
+    cfg: Any, name: str, *, state: str = "tray", limit: int = 200
+) -> list[dict[str, Any]]:
+    """The cards waiting in the tray (or the ``discarded`` pile), newest first.
+
+    Each is the ledger entry plus the card as the board would draw it; a card
+    whose source is gone (a deleted item) comes back with ``node: null``.
+    """
+    if state not in ("tray", "discarded"):
+        raise BrainmapError("state must be tray or discarded")
+    board = get_board(cfg.db_dsn, name)
+    notes = {n["id"]: n for n in board["notes"]}
+    rows = ledger.entries(cfg.db_dsn, name, states=[state])
+    rows.sort(key=lambda e: e.get("decided_at") or e.get("created_at") or "", reverse=True)
+    a = _Assembly(cfg, set(), include_muted=True)
+    out = []
+    for e in rows[: max(1, min(limit, 500))]:
+        try:
+            node = _resolve_ghost(a, e["ref"], notes)
+        except Exception:  # a broken source must not hide the rest of the tray
+            node = None
+        out.append({**e, "node": node})
+    return out
 
 
 def _resolve_ghost(
@@ -1217,7 +1885,21 @@ def _resolve_ghost(
         if entry is None:
             return None
         return wire_node(entry, _pulse_names(a.dsn, [entry["pulse_id"]]).get(entry["pulse_id"]))
+    if kind in ("read", "lib"):
+        return _web_card(a.dsn, node_id)
     return None
+
+
+def _web_card(dsn: str, node_id: str) -> Optional[dict[str, Any]]:
+    """A web page a shift read (``read:``) or a saved article (``lib:``)."""
+    from pawn_server.core import board_web  # noqa: PLC0415
+
+    kind, _, ref = node_id.partition(":")
+    if kind == "read":
+        r = board_web.reads_by_id(dsn, [ref]).get(ref)
+        return board_web.read_node(r) if r else None
+    item = board_web.library_rows(dsn, [ref]).get(ref)
+    return board_web.lib_node(item) if item else None
 
 
 def _add_proposals(
@@ -1334,6 +2016,10 @@ def _card_line(n: dict[str, Any]) -> str:
     ]
     if shaky:
         facts.append("shaky assumptions: " + "; ".join(shaky))
+    if meta.get("stack"):
+        facts.append(f"restated {len(meta['stack'])} more time(s)")
+    if meta.get("also_on"):
+        facts.append("also on board(s): " + "; ".join(b["title"][:60] for b in meta["also_on"]))
     if meta.get("new"):
         facts.append("NEW since last look")
     if n.get("proposed"):
@@ -1344,7 +2030,47 @@ def _card_line(n: dict[str, Any]) -> str:
     body = (n.get("quote") or n.get("body") or "").strip().replace("\n", " ")
     if body:
         line += f"\n    > {body[:260]}"
+    if meta.get("why"):
+        line += f"\n    why here: {str(meta['why'])[:200]}"
     return line
+
+
+EVIDENCE_SIDE = {
+    "evidence_for": "for",
+    "evidence_against": "against",
+    "contradicts": "against",
+    "resolves": "resolves",
+}
+
+
+def case_claims(graph: dict[str, Any]) -> list[dict[str, Any]]:
+    """The board's claims with their evidence counts, ranked the ACH way: by
+    how much evidence goes against them, then by support. The portal does
+    the full Case layout (``portal/src/lib/brainmap/case.ts``)."""
+    meta = graph.get("meta") or {}
+    qid = f"subject:{meta['subject_id']}" if meta.get("subject_id") else None
+    nodes = {n["id"]: n for n in graph.get("nodes") or []}
+    children = {
+        e["from"] for e in graph.get("edges") or [] if e["role"] == "parent" and e["to"] == qid
+    }
+    claims = {
+        nid: {
+            "id": nid,
+            "title": n.get("title") or "",
+            "proposed": bool(n.get("proposed")),
+            "for": 0,
+            "against": 0,
+        }
+        for nid, n in nodes.items()
+        if n["kind"] == "hypothesis"
+        and (qid is None or nid in children)
+        and n.get("status") not in ("dismissed", "expired")
+    }
+    for e in graph.get("edges") or []:
+        side = EVIDENCE_SIDE.get(e["role"])
+        if e["to"] in claims and side in ("for", "against"):
+            claims[e["to"]][side] += 1
+    return sorted(claims.values(), key=lambda c: (c["against"], -c["for"], c["title"]))
 
 
 def snapshot(
@@ -1376,6 +2102,20 @@ def snapshot(
         q = nodes.get(f"subject:{meta['subject_id']}")
         if q:
             head.append(f"The board's question: “{q['title']}” ({q.get('status')}).")
+    if meta.get("state") == "draft":
+        head.append("It is a draft: it has no question yet.")
+    claims = case_claims(graph)
+    if claims:
+        head.append("Claims (candidate answers to the question), least contradicted first:")
+        head += [
+            f"- [{c['id']}] “{c['title'][:140]}”: {c['for']} for, {c['against']} against"
+            + (" (proposed)" if c["proposed"] else "")
+            for c in claims
+        ]
+    if meta.get("tray_count"):
+        head.append(
+            f"{meta['tray_count']} more card(s) wait in the tray, not sorted onto the wall yet."
+        )
     out = list(head)
     if selected:
         out.append("\nSELECTED by the user (the question is about these):")
@@ -1455,15 +2195,16 @@ def card_detail(cfg: Any, name: str, node_id: str) -> str:
     return "\n".join(lines)
 
 
-def post_night_note(
+def post_board_message(
     dsn: str,
     name: str,
-    text: str,
+    content: str,
     *,
-    observation_ids: Optional[list[str]] = None,
-    subject_ids: Optional[list[str]] = None,
+    context: Optional[dict[str, Any]] = None,
+    log_action: Optional[str] = None,
+    log_why: Optional[str] = None,
 ) -> Optional[str]:
-    """Append the night shift's "While you slept" note to the board chat."""
+    """Append an assistant message from Pawn (night note, shift report) to the board chat."""
     from sqlalchemy import func  # noqa: PLC0415
 
     m = _models()
@@ -1478,18 +2219,48 @@ def post_night_note(
             chat_id=chat["id"],
             seq=(last + 1) if last is not None else 0,
             role="assistant",
-            content=f"**While you slept.** {text.strip()}",
-            context={
-                "night": True,
-                "observation_ids": list(observation_ids or []),
-                "subject_ids": list(subject_ids or []),
-            },
+            content=content,
+            context=dict(context or {}),
             created_at=now,
         )
         db.add(msg)
+        if log_action:
+            why = log_why or content
+            ledger.log(
+                dsn,
+                name,
+                log_action,
+                actor="pawn",
+                why=why.strip()[:500],
+                db=db,
+                shift_id=(context or {}).get("shift_id"),
+            )
         row = db.get(m.PortalChat, chat["id"])
         if row is not None:
             row.last_message_at = now
             row.updated_at = now
         db.flush()
         return msg.id
+
+
+def post_night_note(
+    dsn: str,
+    name: str,
+    text: str,
+    *,
+    observation_ids: Optional[list[str]] = None,
+    subject_ids: Optional[list[str]] = None,
+) -> Optional[str]:
+    """Append the night shift's "While you slept" note to the board chat."""
+    return post_board_message(
+        dsn,
+        name,
+        f"**While you slept.** {text.strip()}",
+        context={
+            "night": True,
+            "observation_ids": list(observation_ids or []),
+            "subject_ids": list(subject_ids or []),
+        },
+        log_action="night_note",
+        log_why=text,
+    )

@@ -35,7 +35,9 @@ CAPTURE = (
 def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     dsn = f"sqlite:///{tmp_path / 'portal.db'}"
     engine = sa.create_engine(dsn)
-    Base.metadata.create_all(engine, tables=[AgentRun.__table__, VaultTask.__table__, *PORTAL_TABLES])
+    Base.metadata.create_all(
+        engine, tables=[AgentRun.__table__, VaultTask.__table__, *PORTAL_TABLES]
+    )
     engine.dispose()
     cfg = SimpleNamespace(
         api=ApiSection(token="tok", stream_keepalive_seconds=0.05, portal_dir=""),
@@ -51,15 +53,20 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     store = VaultStore(bucket="b", agent_root="Pawn", client=FakeS3Client())
     store.write("Ideas/2026-11-20 Solar dryer.md", IDEA, skip_guards=True)
     store.write(
-        "Ideas/2026-11-19 Old.md", IDEA.replace("inbox", "later").replace("Solar dryer", "Old"), skip_guards=True
+        "Ideas/2026-11-19 Old.md",
+        IDEA.replace("inbox", "later").replace("Solar dryer", "Old"),
+        skip_guards=True,
     )
     store.write("Pawn/Captures/Inbox/2026-11-20 A book-s1.md", CAPTURE, skip_guards=True)
     store.write(
-        "Pawn/Captures/Inbox/2026-11-18 Filed-s2.md", CAPTURE.replace("status: inbox", "status: filed"), skip_guards=True
+        "Pawn/Captures/Inbox/2026-11-18 Filed-s2.md",
+        CAPTURE.replace("status: inbox", "status: filed"),
+        skip_guards=True,
     )
     monkeypatch.setattr("pawn_core.vault_config.vault_store_from_config", lambda _c: store)
     monkeypatch.setattr(
-        "pawn_agent.core.coworker.db.count_items", lambda *_a, **_k: 3
+        "pawn_agent.core.coworker.db.count_open_by_lane",
+        lambda *_a, **_k: {"inbox": 2, "approvals": 1, "ledger": 4},
     )
     prompts: list[dict[str, Any]] = []
 
@@ -84,6 +91,7 @@ def test_counts_and_lists(env: SimpleNamespace) -> None:
         assert client.get("/v1/portal/inbox/counts").status_code == 401
         assert client.get("/v1/portal/inbox/counts", headers=AUTH).json() == {
             "items": 3,
+            "lanes": {"inbox": 2, "approvals": 1, "watch": 0, "ledger": 4, "feed": 0, "fold": 0},
             "ideas": 1,
             "captures": 1,
         }
@@ -93,17 +101,26 @@ def test_counts_and_lists(env: SimpleNamespace) -> None:
         every = client.get("/v1/portal/inbox/ideas?status=all", headers=AUTH).json()["ideas"]
         assert len(every) == 2
         caps = client.get("/v1/portal/inbox/captures", headers=AUTH).json()["captures"]
-        assert [(c["title"], c["hint"], c["snippet_kind"]) for c in caps] == [("A book", "books", "text")]
-        assert len(client.get("/v1/portal/inbox/captures?scope=all", headers=AUTH).json()["captures"]) == 2
+        assert [(c["title"], c["hint"], c["snippet_kind"]) for c in caps] == [
+            ("A book", "books", "text")
+        ]
+        assert (
+            len(client.get("/v1/portal/inbox/captures?scope=all", headers=AUTH).json()["captures"])
+            == 2
+        )
 
 
 def test_idea_actions(env: SimpleNamespace) -> None:
     path = "Ideas/2026-11-20 Solar dryer.md"
     with TestClient(api_server.create_app(env.cfg)) as client:
-        bad = client.post("/v1/portal/inbox/ideas/action", headers=AUTH, json={"path": path, "action": "nope"})
+        bad = client.post(
+            "/v1/portal/inbox/ideas/action", headers=AUTH, json={"path": path, "action": "nope"}
+        )
         assert bad.status_code == 422
         outside = client.post(
-            "/v1/portal/inbox/ideas/action", headers=AUTH, json={"path": "Pawn/x.md", "action": "keep"}
+            "/v1/portal/inbox/ideas/action",
+            headers=AUTH,
+            json={"path": "Pawn/x.md", "action": "keep"},
         )
         assert outside.status_code == 422
 
@@ -118,19 +135,27 @@ def test_idea_actions(env: SimpleNamespace) -> None:
         assert "Dry fruit" in goals and "[[Ideas/2026-11-20 Solar dryer]]" in goals
         assert parse_frontmatter(env.store.read(path))[0]["status"] == "goal"
 
-        task = client.post("/v1/portal/inbox/ideas/action", headers=AUTH, json={"path": path, "action": "task"})
+        task = client.post(
+            "/v1/portal/inbox/ideas/action", headers=AUTH, json={"path": path, "action": "task"}
+        )
         key = task.json()["written"]
         assert key == "Pawn/TaskNotes/Tasks/Solar dryer.md"
         assert "Source: [[Ideas/2026-11-20 Solar dryer]]" in env.store.read(key)
-        again = client.post("/v1/portal/inbox/ideas/action", headers=AUTH, json={"path": path, "action": "task"})
+        again = client.post(
+            "/v1/portal/inbox/ideas/action", headers=AUTH, json={"path": path, "action": "task"}
+        )
         assert again.json()["written"] == "Pawn/TaskNotes/Tasks/Solar dryer 2.md"
 
-        drop = client.post("/v1/portal/inbox/ideas/action", headers=AUTH, json={"path": path, "action": "drop"})
+        drop = client.post(
+            "/v1/portal/inbox/ideas/action", headers=AUTH, json={"path": path, "action": "drop"}
+        )
         assert drop.json()["status"] == "dropped"
         assert client.get("/v1/portal/inbox/ideas", headers=AUTH).json()["ideas"] == []
 
         missing = client.post(
-            "/v1/portal/inbox/ideas/action", headers=AUTH, json={"path": "Ideas/none.md", "action": "keep"}
+            "/v1/portal/inbox/ideas/action",
+            headers=AUTH,
+            json={"path": "Ideas/none.md", "action": "keep"},
         )
         assert missing.status_code == 404
 
@@ -140,9 +165,14 @@ def test_quick_capture(env: SimpleNamespace) -> None:
         resp = client.post("/v1/portal/inbox/ideas", headers=AUTH, json={"line": "Learn to juggle"})
         assert resp.status_code == 201, resp.text
         assert "Learn to juggle" in resp.json()["receipt"]
-        titles = [i["title"] for i in client.get("/v1/portal/inbox/ideas", headers=AUTH).json()["ideas"]]
+        titles = [
+            i["title"] for i in client.get("/v1/portal/inbox/ideas", headers=AUTH).json()["ideas"]
+        ]
         assert "Learn to juggle" in titles
-        assert client.post("/v1/portal/inbox/ideas", headers=AUTH, json={"line": " "}).status_code == 422
+        assert (
+            client.post("/v1/portal/inbox/ideas", headers=AUTH, json={"line": " "}).status_code
+            == 422
+        )
 
 
 def test_item_side_chat_is_grounded(env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -164,7 +194,9 @@ def test_item_side_chat_is_grounded(env: SimpleNamespace, monkeypatch: pytest.Mo
             headers=AUTH,
             json={"origin": {"kind": "item", "ref": "it1"}},
         ).json()
-        resp = client.post(f"/v1/portal/chats/{chat['id']}/messages", headers=AUTH, json={"message": "why?"})
+        resp = client.post(
+            f"/v1/portal/chats/{chat['id']}/messages", headers=AUTH, json={"message": "why?"}
+        )
         assert resp.status_code == 200, resp.text
     prompt = env.prompts[0]["prompt"]
     assert "Send the budget to Ada" in prompt

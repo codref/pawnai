@@ -198,3 +198,45 @@ export function webFor(graph: BrainGraph, ids: Iterable<string>): string[] {
   }
   return [...out];
 }
+
+/**
+ * The web around one card: cards within *hops* strings (ghosts count), at most
+ * *cap*, nearer and better-tied first. Mirrors `brainmap.ego` on the server
+ * (used by the mock API for "Show web").
+ */
+export function egoGraph(graph: BrainGraph, center: string, hops = 2, cap = 25): BrainGraph {
+  const nodes = new Map(graph.nodes.map((n) => [n.id, n]));
+  if (!nodes.has(center)) return graph;
+  const adj = new Map<string, Set<string>>();
+  for (const e of [...graph.edges, ...graph.suggestions]) {
+    if (!adj.has(e.from)) adj.set(e.from, new Set());
+    if (!adj.has(e.to)) adj.set(e.to, new Set());
+    adj.get(e.from)!.add(e.to);
+    adj.get(e.to)!.add(e.from);
+  }
+  const keep = [center];
+  const kept = new Set(keep);
+  let ring = [center];
+  for (let h = 0; h < hops && keep.length < cap && ring.length; h++) {
+    const next = new Map<string, number>();
+    for (const id of ring)
+      for (const other of adj.get(id) ?? [])
+        if (nodes.has(other) && !kept.has(other)) next.set(other, (next.get(other) ?? 0) + 1);
+    ring = [...next.keys()]
+      .sort((a, b) => next.get(b)! - next.get(a)! || (a < b ? -1 : a > b ? 1 : 0))
+      .slice(0, Math.max(0, cap - keep.length));
+    for (const id of ring) {
+      keep.push(id);
+      kept.add(id);
+    }
+  }
+  const inside = (e: { from: string; to: string }) => kept.has(e.from) && kept.has(e.to);
+  return {
+    ...graph,
+    nodes: keep.map((id) => nodes.get(id)!),
+    edges: graph.edges.filter(inside),
+    suggestions: graph.suggestions.filter(inside),
+    meta: { ...(graph.meta ?? { name: graph.board, title: graph.board, kind: "items" }), web: center },
+    truncated: false,
+  };
+}

@@ -74,6 +74,11 @@ export function useBrainmapStore(board: string) {
     const showDone = ref(saved.showDone);
     /** Items board: also show items already sent to a user board. */
     const showFiled = ref(loadJson<boolean>(`brainmap.${board}.showFiled`, false));
+    /**
+     * Items board: the card whose web is shown (2 hops, ~25 cards), or "" for
+     * every open item. "Show web" on an Inbox item sets it.
+     */
+    const web = ref("");
     /** Ids animating out (burn) or in (accept flash). */
     const burning = ref<Set<string>>(new Set());
     const flashing = ref<Set<string>>(new Set());
@@ -140,6 +145,7 @@ export function useBrainmapStore(board: string) {
           api().brainmap(board, {
             ...(focus ? { focus } : {}),
             ...(board === "items" && showFiled.value ? { show_filed: true } : {}),
+            ...(board === "items" && web.value ? { web: web.value } : {}),
           }),
           loaded.value ? Promise.resolve(null) : api().getBrainmapLayout(board).catch(() => null),
         ]);
@@ -358,7 +364,7 @@ export function useBrainmapStore(board: string) {
 
     async function pinCards(ids: string[]): Promise<boolean> {
       try {
-        await api().pinToBoard(board, ids);
+        await api().pinToBoard(board, ids, true);
         await load();
         return true;
       } catch (e) {
@@ -401,7 +407,15 @@ export function useBrainmapStore(board: string) {
     let unwatch: (() => void) | null = null;
     let reloadTimer: ReturnType<typeof setTimeout> | undefined;
 
+    /** Items board: show the web around *center*, or every open item when "". */
+    function setWeb(center: string): void {
+      if (board !== "items" || web.value === center) return;
+      web.value = center;
+      void load(center);
+    }
+
     function attach(focus = ""): void {
+      if (board === "items") web.value = focus;
       viewers += 1;
       if (viewers === 1) {
         void load(focus);
@@ -437,6 +451,8 @@ export function useBrainmapStore(board: string) {
       showDone,
       showFiled,
       setShowFiled,
+      web,
+      setWeb,
       burning,
       flashing,
       busy,

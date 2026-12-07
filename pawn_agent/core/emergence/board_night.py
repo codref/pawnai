@@ -1,6 +1,9 @@
 """The ``boards`` night job: work the questions the user is investigating on a board.
 
-For every open subject with ``fields.board`` (a question board, see
+With the portal installed the night job runs one shift per board
+(:mod:`pawn_server.core.board_shift`, docs/plans/BOARDS_V2.md phase 3), which
+uses the backfill below as its search. Without it (:func:`work_board_subjects`),
+for every open subject with ``fields.board`` (a question board, see
 :mod:`pawn_server.core.boards`):
 
 1. **Backfill** — the nearest recent observations not yet linked to it are
@@ -119,10 +122,17 @@ async def backfill(cfg: Any, s: dict[str, Any], *, budget: Any = None) -> list[d
         role = str(entry.get("role") or "")
         if role not in BOARD_ROLES:
             continue
+        why = str(entry.get("why") or "").strip()[:200]
         if subj.link(
-            dsn, o["id"], s["id"], role=role, linked_by="board", vector=o.get("embedding")
+            dsn,
+            o["id"],
+            s["id"],
+            role=role,
+            linked_by="board",
+            vector=o.get("embedding"),
+            why=why or None,
         ):
-            linked.append({**o, "role": role, "why": str(entry.get("why") or "")[:200]})
+            linked.append({**o, "role": role, "why": why})
     if linked:
         subj.add_event(
             dsn,
@@ -166,7 +176,18 @@ async def night_note(
 
 
 async def work_boards(cfg: Any, store: Any, *, budget: Any = None) -> dict[str, Any]:
-    """Run the board passes for every board subject; returns counts per subject."""
+    """The ``boards`` night job: one shift on every open or draft board
+    (:func:`pawn_server.core.board_shift.night`, its own ``boards.night_*``
+    budget). Without the portal it falls back to the subject passes below."""
+    try:
+        from pawn_server.core import board_shift  # noqa: PLC0415
+    except Exception:  # a bare pawn-agent install: no portal boards
+        return await work_board_subjects(cfg, store, budget=budget)
+    return await board_shift.night(cfg, store)
+
+
+async def work_board_subjects(cfg: Any, store: Any, *, budget: Any = None) -> dict[str, Any]:
+    """Before shifts: backfill, dream and a night note per board subject."""
     out: dict[str, Any] = {}
     for s in board_subjects(cfg.db_dsn):
         if budget is not None and budget.exhausted:
@@ -181,6 +202,7 @@ async def work_boards(cfg: Any, store: Any, *, budget: Any = None) -> dict[str, 
                 raise
             logger.warning("board dreaming failed for %s: %s", s["id"], exc)
         resolves = [o for o in linked if o["role"] == "resolves"]
+        _log_night(cfg, board, s, linked, hunches)
         if linked or hunches:
             note = await night_note(cfg, s, linked, hunches, budget=budget)
             _post_note(cfg, board, note["note"], linked, hunches)
@@ -201,6 +223,50 @@ async def work_boards(cfg: Any, store: Any, *, budget: Any = None) -> dict[str, 
                 )
         out[s["id"]] = {"linked": len(linked), "hunches": len(hunches), "board": board}
     return out
+
+
+def _log_night(
+    cfg: Any,
+    board: str,
+    s: dict[str, Any],
+    linked: list[dict[str, Any]],
+    hunches: list[dict[str, Any]],
+) -> None:
+    """Write what the night did to the board's activity log (links can be undone there)."""
+    try:
+        from pawn_server.core import board_ledger  # noqa: PLC0415
+    except Exception:  # the portal is not installed
+        return
+    dsn = cfg.db_dsn
+    try:
+        for o in linked:
+            board_ledger.log(
+                dsn,
+                board,
+                "link",
+                actor="pawn",
+                target_ref=f"obs:{o['id']}",
+                after={
+                    "link_id": subj.link_id(dsn, o["id"], s["id"]),
+                    "subject_id": s["id"],
+                    "role": o["role"],
+                    "text": str(o.get("text") or "")[:300],
+                },
+                why=o.get("why") or None,
+                evidence_refs=[f"subject:{s['id']}"],
+            )
+        for h in hunches:
+            board_ledger.log(
+                dsn,
+                board,
+                "hunch",
+                actor="pawn",
+                target_ref=f"subject:{h['id']}",
+                after={"title": str(h.get("title") or "")[:300]},
+                why=str((h.get("fields") or {}).get("critic") or "") or None,
+            )
+    except Exception as exc:  # the portal tables may be missing on a bare install
+        logger.info("night not logged on board %s: %s", board, exc)
 
 
 def _post_note(

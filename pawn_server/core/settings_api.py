@@ -17,7 +17,7 @@ import os
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Body, Depends, HTTPException
@@ -26,6 +26,8 @@ from pawn_server.core import settings_registry as reg
 
 logger = logging.getLogger(__name__)
 _REPO_ROOT = Path(__file__).resolve().parents[2]
+# Portal-started backups run as tasks; keep references so they are not GC'd.
+_BACKGROUND: set[asyncio.Task] = set()
 
 
 class SettingsError(Exception):
@@ -402,6 +404,50 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
         from pawn_server.core.diagnostics import config_payload  # noqa: PLC0415
 
         return await asyncio.to_thread(config_payload, cfg)
+
+    @router.get("/storage")
+    async def settings_storage(refresh: bool = False, cfg: Any = Depends(get_cfg)) -> dict:
+        from pawn_server.core.storage_health import storage_payload  # noqa: PLC0415
+
+        queues: list[dict[str, Any]] = []
+        queues_error: Optional[str] = None
+        try:
+            from pawn_server.core.queue_admin import queue_stats  # noqa: PLC0415
+
+            stats = await asyncio.wait_for(queue_stats(cfg), timeout=5)
+            queues = [asdict(s) for s in stats]
+        except Exception as exc:  # noqa: BLE001 - no S3 / no queues configured
+            msg = str(exc) or type(exc).__name__
+            queues_error = None if "not configured" in msg.lower() else msg
+        return await asyncio.to_thread(
+            storage_payload, cfg, refresh=refresh, queues=queues, queues_error=queues_error
+        )
+
+    @router.get("/backups")
+    async def settings_backups(cfg: Any = Depends(get_cfg)) -> dict:
+        from pawn_server.core.backup.run import summary  # noqa: PLC0415
+
+        return await asyncio.to_thread(summary, cfg)
+
+    @router.post("/backups", status_code=202)
+    async def settings_backup_start(cfg: Any = Depends(get_cfg)) -> dict:
+        from pawn_server.core.backup.run import BackupBusy, is_running, run_backup  # noqa: PLC0415
+
+        if await asyncio.to_thread(is_running, cfg):
+            raise HTTPException(status_code=409, detail="A backup is already running.")
+
+        async def _run() -> None:
+            try:
+                await asyncio.to_thread(run_backup, cfg, "portal")
+            except BackupBusy:
+                pass
+            except Exception as exc:  # noqa: BLE001 - recorded in backup_runs
+                logger.error("portal backup failed: %s", exc)
+
+        task = asyncio.create_task(_run())
+        _BACKGROUND.add(task)
+        task.add_done_callback(_BACKGROUND.discard)
+        return {"started": True}
 
     @router.delete("/{path:path}")
     async def settings_reset(path: str, cfg: Any = Depends(get_cfg)) -> dict:

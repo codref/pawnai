@@ -459,9 +459,14 @@ async def _propose_people_update(
         reason="Approve to write these facts into People/ notes.",
         interrupt=True,
     )
+    from pawn_agent.core.coworker.effects import keeps_note  # noqa: PLC0415
+
     try:
-        store.write(note_key, body)
-        itemdb.update_item(cfg.db_dsn, row["id"], status="notified", note_key=note_key)
+        if keeps_note(cfg, "notified"):
+            store.write(note_key, body)
+            itemdb.update_item(cfg.db_dsn, row["id"], status="notified", note_key=note_key)
+        else:
+            itemdb.update_item(cfg.db_dsn, row["id"], status="notified")
     except Exception as exc:
         logger.warning("people proposal note failed: %s", exc)
         itemdb.update_item(cfg.db_dsn, row["id"], status="notified")

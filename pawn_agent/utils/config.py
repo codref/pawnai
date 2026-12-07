@@ -103,7 +103,7 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 import yaml
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, PrivateAttr
@@ -681,12 +681,102 @@ class EdgeConfig(BaseModel):
     asr_idle_minutes: float = 10.0
 
 
+class BackupS3Config(BaseModel):
+    """``backup.s3:`` — optional off-box copy of each finished archive."""
+
+    bucket: str = ""
+    prefix: str = "pawn-backups/"
+    endpoint_url: Optional[str] = None
+    access_key: Optional[str] = None
+    secret_key: Optional[str] = None
+    region: Optional[str] = None
+    verify_ssl: bool = True
+    path_style: bool = True
+
+
+class BackupIncludeConfig(BaseModel):
+    """``backup.include:`` — which stores go into an archive."""
+
+    db: bool = True
+    vault: bool = True  # vault S3 bucket (notes, library, library media)
+    audio: bool = True  # top-level ``s3:`` bucket (session audio, screenshots)
+    state: bool = True  # ``agent.sallm.state_dir`` (chat memory, overrides, voices, wake)
+    matrix_store: bool = True  # Matrix E2EE keys (``matrix_bot.store_path``)
+    browser: bool = False  # ``{state_dir}/browser`` (Chromium + profile; re-creatable)
+    secrets: bool = False  # the loaded pawnai.yaml (contains tokens)
+
+
+class BackupConfig(BaseModel):
+    """``backup:`` — full archives of Pawn's data (docs/BACKUP.md)."""
+
+    # Cron loop inside ``pawn-server serve``. The CLI and the portal button work
+    # either way.
+    enabled: bool = False
+    cron: str = "30 3 * * *"
+    # Timezone for ``cron`` (empty falls back to ``agent_scheduler.default_timezone``).
+    timezone: str = "UTC"
+    # Where archives are written; empty → ``{state_dir}/backups``.
+    dir: str = ""
+    keep_last: int = 7
+    # Remote retention; 0 → same as ``keep_last``.
+    remote_keep_last: int = 0
+    s3: BackupS3Config = Field(default_factory=BackupS3Config)
+    # ``auto`` (pg_dump on PATH, then ``docker:pawn-diarize-postgres``), a path
+    # to pg_dump, ``docker:<container>``, or ``copy`` (pure-Python COPY export).
+    pg_dump: str = "auto"
+    include: BackupIncludeConfig = Field(default_factory=BackupIncludeConfig)
+    # Health warns when the last good backup is older than this.
+    max_age_hours: int = 36
+
+
+def _default_ttl_days() -> dict[str, int]:
+    return {
+        "open_question": 3,
+        "decision": 2,
+        "block": 5,
+        "commitment": 7,
+        "pulse": 2,
+        "default": 7,
+    }
+
+
+class CoworkerInboxConfig(BaseModel):
+    """``coworker.inbox:`` — expiry, resurfacing and the daily budget.
+
+    See docs/COWORKER.md#expiry-and-the-daily-budget.
+    """
+
+    # Days an untouched item stays open, per kind (``default`` for the rest).
+    # A commitment with an ISO ``due`` date lives until the day after it.
+    ttl_days: dict[str, int] = Field(default_factory=_default_ttl_days)
+    # Lanes whose items expire. Approvals and the ledger never do.
+    expire_lanes: list[str] = Field(default_factory=lambda: ["inbox", "watch", "fold", "feed"])
+    # Items admitted to the inbox lane per local day (0 = no cap). Over it, an
+    # item goes below the fold unless it outscores the weakest one admitted
+    # today, which then moves below the fold instead.
+    daily_budget: int = 10
+    # A topic mentioned this many times (resurfaced from expired or muted
+    # items) is admitted even over budget.
+    resurface_admit: int = 3
+    # Knowledge-index distance for "the same topic came back" (0 = identical).
+    resurface_max_distance: float = 0.3
+    # Board view: the Today column turns amber past this many cards (a
+    # nudge, not a block).
+    today_limit: int = 5
+    # Dropping a card on Watch snoozes it this many days (it comes back).
+    watch_days: int = 7
+
+
 class CoworkerConfig(BaseModel):
     """``coworker:`` — goal-driven inbox, briefings, and bounded autonomy."""
 
     enabled: bool = False
     goals_path: str = "Goals.md"
     items_dir: str = "Pawn/Items"
+    # Which items keep a vault note under items_dir: ``all`` (every item, the
+    # old behaviour), ``open`` (only open or planned items; a closed item's
+    # note is removed and comes back if it reopens) or ``none``.
+    item_notes: Literal["all", "open", "none"] = "all"
     threads_dir: str = "Pawn/Threads"
     daily_dir: str = "Pawn/Daily"
     today_path: str = "Pawn/Today.md"
@@ -718,6 +808,7 @@ class CoworkerConfig(BaseModel):
     extract_window_overlap: int = 1500
     people: CoworkerPeopleConfig = Field(default_factory=CoworkerPeopleConfig)
     autonomy: CoworkerAutonomyConfig = Field(default_factory=CoworkerAutonomyConfig)
+    inbox: CoworkerInboxConfig = Field(default_factory=CoworkerInboxConfig)
     notify: CoworkerNotifyConfig = Field(default_factory=CoworkerNotifyConfig)
 
 
@@ -815,6 +906,9 @@ class EmergenceConfig(BaseModel):
     board_max_candidates: int = 24  # observations judged per board per night
     board_dream_pairs: int = 6  # pairs dreamt among one board's evidence
     board_dream_max: int = 1  # hunches kept per board per night
+    board_max_open_claims: int = 5  # open hunches per board question; dreaming stops there
+    board_claim_dedupe_distance: float = 0.3  # a hunch this close to a board's claim is dropped
+    hunch_expire_days: int = 14  # proposed hunches with no new evidence expire (0 = never)
     # People notes: tone trend is opt-in.
     people_tone: bool = False
     # Observation types to extract (subset of the built-in list).
@@ -833,6 +927,73 @@ class EmergenceConfig(BaseModel):
 
 
 # ── AgentConfig ───────────────────────────────────────────────────────────────
+
+
+class BoardSourcesConfig(BaseModel):
+    """Which sites a shift may read. ``open``: anything but ``deny``;
+    ``allow_only``: only ``allow``. A host matches itself and its subdomains."""
+
+    mode: Literal["open", "allow_only"] = "open"
+    allow: list[str] = Field(default_factory=list)
+    deny: list[str] = Field(default_factory=list)
+
+
+class BoardShiftConfig(BaseModel):
+    """Limits for one shift (an intake shift after a drop gets a quarter)."""
+
+    max_llm_calls: int = 60
+    max_minutes: float = 20
+    # Web reading (phase 4); kept here so per-board overrides have one shape.
+    max_steps: int = 80
+    max_pages: int = 40
+    # Drops within this many seconds join one intake shift.
+    drop_debounce_s: float = 20
+    # Cards judged per model call when sorting the tray.
+    sort_batch: int = 12
+    # Recent observations a shift looks at when it searches for evidence.
+    investigate_candidates: int = 16
+    # Phase 4: read the web on the top gap (a research turn with the browser).
+    web: bool = True
+    # Model for that turn ("" = browse.research_model, then the background default).
+    web_model: str = ""
+    # Global site rules; each board adds its own (Sources).
+    domains: BoardSourcesConfig = Field(default_factory=BoardSourcesConfig)
+    # Saved Library articles a shift may bring in per run.
+    library_candidates: int = 6
+
+
+class BoardDraftConfig(BaseModel):
+    """Boards without a question: Pawn sorts them into themes and finds the question."""
+
+    promote_coverage: float = 0.6
+    # Placed cards needed before Pawn sets a question on a draft.
+    min_cards: int = 4
+    max_pages: int = 10
+
+
+class BoardsConfig(BaseModel):
+    """Boards v2: Pawn works boards in shifts (docs/plans/BOARDS_V2.md)."""
+
+    # full: Pawn acts without asking | propose: its changes wait as ghosts | off: no shifts
+    autonomy: Literal["full", "propose", "off"] = "full"
+    # The boards night job has its own budget, shared by the boards it works.
+    night_max_calls: int = 240
+    night_max_minutes: float = 90
+    cards_per_side: int = 5
+    max_open_claims: int = 5
+    retire_after_shifts: int = 3
+    settle_shifts: int = 2
+    stall_shifts: int = 3
+    label_after_days: int = 7
+    log_keep_days: int = 365
+    # Phase 5: what you undo and keep teaches Pawn. The board ranker needs this
+    # many labels (both kinds) before it filters candidates.
+    learn: bool = True
+    learn_min_labels: int = 20
+    # Candidates the ranker scores below this are left out of the tray.
+    learn_floor: float = 0.25
+    shift: BoardShiftConfig = Field(default_factory=BoardShiftConfig)
+    draft: BoardDraftConfig = Field(default_factory=BoardDraftConfig)
 
 
 class AgentConfig(PawnConfig):
@@ -868,6 +1029,7 @@ class AgentConfig(PawnConfig):
     vault_watcher: VaultWatcherConfig = Field(default_factory=VaultWatcherConfig)
     coworker: CoworkerConfig = Field(default_factory=CoworkerConfig)
     emergence: EmergenceConfig = Field(default_factory=EmergenceConfig)
+    boards: BoardsConfig = Field(default_factory=BoardsConfig)
     tasknotes: TaskNotesConfig = Field(default_factory=TaskNotesConfig)
     capture: CaptureConfig = Field(default_factory=CaptureConfig)
     library: LibraryConfig = Field(default_factory=LibraryConfig)
@@ -877,6 +1039,7 @@ class AgentConfig(PawnConfig):
     devices: DevicesConfig = Field(default_factory=DevicesConfig)
     browse: BrowseConfig = Field(default_factory=BrowseConfig)
     edge: EdgeConfig = Field(default_factory=EdgeConfig)
+    backup: BackupConfig = Field(default_factory=BackupConfig)
 
     # ── Flat property aliases (old flat-field names used throughout pawn_agent) ─
 

@@ -7,11 +7,13 @@ import { relativeTime, fullTime } from "@/lib/time";
 import { vTarget, type Target } from "@/lib/targets";
 import {
   dayFromNow,
+  expiryLabel,
   isMuted,
   isOpen,
   isProposal,
   kindLabel,
   kindTone,
+  mentionsOf,
   nextMonday,
   nextWorkingDay,
   sourceLabel,
@@ -112,6 +114,13 @@ function act(action: ItemAction, arg?: string): void {
       <div class="row items-center q-gutter-x-xs text-caption">
         <span class="pawn-status" :style="{ '--pawn-status': kindTone(item.kind) }">{{ kindLabel(item.kind) }}</span>
         <StatusBadge v-if="item.interrupt" kind="danger" label="interrupt" />
+        <StatusBadge
+          v-if="mentionsOf(item) > 1"
+          kind="warn"
+          :label="`mentioned again (${mentionsOf(item)}×)`"
+        />
+        <span v-if="item.lane === 'fold'" class="text-muted" title="Today's inbox budget was used">· below the fold</span>
+        <span v-if="expiryLabel(item)" class="text-muted" :title="item.expires_at ?? ''">· {{ expiryLabel(item) }}</span>
         <span v-if="item.status !== 'new'" class="text-muted">
           {{ item.status }}<template v-if="item.snooze_until"> until {{ item.snooze_until.slice(0, 10) }}</template>
         </span>
@@ -278,15 +287,39 @@ function act(action: ItemAction, arg?: string): void {
           @click="act('unmute')"
         />
         <q-btn
+          v-else-if="item.status === 'expired'"
+          flat
+          dense
+          no-caps
+          size="sm"
+          icon="restore"
+          label="Reopen"
+          :loading="busy"
+          @click="act('reopen')"
+        />
+        <q-btn
+          v-if="isOpen(item) && item.lane && !['inbox', 'approvals'].includes(item.lane)"
+          flat
+          dense
+          no-caps
+          size="sm"
+          icon="move_up"
+          label="To my inbox"
+          :loading="busy"
+          @click="act('promote')"
+        >
+          <q-tooltip>Move this into For you</q-tooltip>
+        </q-btn>
+        <q-btn
           flat
           dense
           round
           size="sm"
           icon="hub"
-          aria-label="Show on brainmap"
+          aria-label="Show web"
           @click="openBrainmap('items', `item:${item.id}`)"
         >
-          <q-tooltip>Show on the brainmap</q-tooltip>
+          <q-tooltip>Show web: what this item is tied to, two strings out</q-tooltip>
         </q-btn>
         <q-btn
           v-if="item.note_key"

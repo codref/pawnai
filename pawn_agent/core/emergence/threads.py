@@ -160,7 +160,27 @@ def sync_notes(cfg: Any, store: Any) -> dict[str, int]:
         if s.get("created_at") and s["created_at"] < expiry:
             subj.set_status(cfg.db_dsn, s["id"], "expired", reason="not accepted")
             counts["expired"] += 1
+    counts["expired"] += expire_stale_hunches(cfg)
     return counts
+
+
+def expire_stale_hunches(cfg: Any) -> int:
+    """Expire proposed hunches that got no new evidence in ``hunch_expire_days``.
+
+    A hunch nobody accepted and nothing supports is noise on the boards; it
+    expires (not a rejection, so no label is written).
+    """
+    days = int(_em(cfg, "hunch_expire_days", 14) or 0)
+    if days <= 0:
+        return 0
+    cutoff = subj.now() - timedelta(days=days)
+    n = 0
+    for s in subj.list_subjects(cfg.db_dsn, kinds=("hypothesis",), statuses=("proposed",)):
+        last = s.get("last_evidence_at") or s.get("created_at")
+        if last and last < cutoff:
+            subj.set_status(cfg.db_dsn, s["id"], "expired", reason="no new evidence")
+            n += 1
+    return n
 
 
 # ── clustering ───────────────────────────────────────────────────────────────

@@ -36,6 +36,11 @@ ACTION_VERDICTS: dict[str, str] = {
     # "Not important" rather than "wrong": kept for a later importance score,
     # never part of TRAINING_VERDICTS.
     "mute": "background",
+    # Impact view: someone else's item. Keeping an eye on it is an accept;
+    # "not my concern" is the same weak signal as mute.
+    "remind": "accept",
+    "track": "accept",
+    "not_mine": "background",
 }
 
 # ``missed`` (the user marked a passage Pawn should have extracted) counts as
@@ -158,6 +163,35 @@ def record_item_label(
         )
     except Exception as exc:
         logger.warning("could not record label for item %s: %s", item.get("id"), exc)
+
+
+def embed_item_labels(cfg: Any, item_ids: list[str]) -> int:
+    """Fill the missing embeddings of these items' labels in one pass.
+
+    Used by the triage outbox: actions record the label without a vector and
+    queue this, so the request never waits on the embedding model. Returns
+    how many labels got a vector.
+    """
+    ids = sorted({str(i) for i in item_ids if i})
+    if not ids or not labels_enabled(cfg):
+        return 0
+    with _get_session(cfg.db_dsn) as db:
+        rows = db.scalars(
+            select(EmLabel).where(
+                EmLabel.target_kind == "item",
+                EmLabel.target_id.in_(ids),
+                EmLabel.embedding.is_(None),
+            )
+        ).all()
+        if not rows:
+            return 0
+        vectors = embed_many(cfg, [label_text(r.type, r.text, r.quote or "") for r in rows])
+        filled = 0
+        for row, vector in zip(rows, vectors):
+            if vector is not None:
+                row.embedding = vector
+                filled += 1
+        return filled
 
 
 def drop_item_label(cfg: Any, item: dict[str, Any], verdicts: tuple[str, ...]) -> None:

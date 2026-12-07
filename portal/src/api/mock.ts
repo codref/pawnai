@@ -3,6 +3,7 @@
 
 import { applyByteRange, silentWav, wavBlob } from "@/lib/wav";
 import { MockBrainmap, mockObservationId } from "./mockBrainmap";
+import { egoGraph } from "@/lib/brainmap/graph";
 import { MockBoards } from "./mockBoards";
 import { MockDrops } from "./mockDrops";
 import { MockPulses } from "./mockPulses";
@@ -13,7 +14,13 @@ import {
   type Board,
   type BoardCreate,
   type BoardPatch,
+  type BoardShift,
+  type BoardRead,
+  type BoardSources,
+  type BoardWall,
+  type BoardLogEntry,
   type BoardProposal,
+  type TrayCard,
   type BrainEdge,
   type BrainGraph,
   type BrainGraphParams,
@@ -40,7 +47,9 @@ import {
   type Idea,
   type IdeaActionKind,
   type IdeaActionResult,
+  type InboxBoard,
   type InboxCounts,
+  type ItemLane,
   type InboxItem,
   type ItemAction,
   type ItemActionResult,
@@ -57,6 +66,8 @@ import {
   type SettingsStatus,
   type SchedulerDiagnostics,
   type ConfigDiagnostics,
+  type StorageHealth,
+  type BackupsPayload,
   type AnnotationListParams,
   type AnnotationPatch,
   type Chat,
@@ -2223,11 +2234,16 @@ export class MockApi implements PortalApi {
     return out.sort((a, b) => b.created.localeCompare(a.created));
   }
 
-  async inboxCounts(): Promise<InboxCounts> {
+  async inboxCounts(opts: { vault?: boolean } = {}): Promise<InboxCounts> {
+    const vault = opts.vault !== false;
+    const open = this.items.filter((i) => OPEN_ITEM.includes(i.status));
+    const lanes: Partial<Record<ItemLane, number>> = { inbox: 0, approvals: 0, watch: 0, ledger: 0, feed: 0 };
+    for (const i of open) lanes[i.lane ?? "inbox"] = (lanes[i.lane ?? "inbox"] ?? 0) + 1;
     return {
-      items: this.items.filter((i) => OPEN_ITEM.includes(i.status)).length,
-      ideas: this.openIdeas().length,
-      captures: this.atoms("inbox").length,
+      items: (lanes.inbox ?? 0) + (lanes.approvals ?? 0),
+      lanes,
+      ideas: vault ? this.openIdeas().length : -1,
+      captures: vault ? this.atoms("inbox").length : -1,
     };
   }
 
@@ -2238,6 +2254,7 @@ export class MockApi implements PortalApi {
     const rows = this.items
       .filter((i) => !statuses || statuses.includes(i.status))
       .filter((i) => !p.kind || i.kind === p.kind)
+      .filter((i) => !p.lane || p.lane.split(",").includes(i.lane ?? "inbox"))
       .filter((i) => !p.source_ref || i.source_ref === p.source_ref)
       .filter((i) => !q || i.text.toLowerCase().includes(q))
       .sort((a, b) => (b.created_at ?? "").localeCompare(a.created_at ?? ""));
@@ -2261,8 +2278,23 @@ export class MockApi implements PortalApi {
       approve: "filed",
       reject: "dismissed",
       delete: "dismissed",
+      promote: item.status,
+      reopen: item.status === "expired" ? "new" : item.status,
+      remind: "planned",
+      track: "filed",
+      not_mine: item.status,
     };
     item.status = next[action];
+    if (action === "promote") item.lane = "inbox";
+    if (action === "not_mine") {
+      item.lane = "ledger";
+      item.payload = { ...item.payload, not_mine: true };
+    }
+    if (action === "track") item.payload = { ...item.payload, tracked_subject: `subj-${item.id}` };
+    if (action === "remind") {
+      const day = item.due && /^\d{4}-\d{2}-\d{2}/.test(item.due) ? item.due.slice(0, 10) : dayStamp(1);
+      item.payload = { ...item.payload, check_day: arg || day, reminded: true };
+    }
     if (action === "later") item.snooze_until = arg || minutesAgo(-60 * 24);
     if (action === "check" || action === "todo") {
       item.status = "planned";
@@ -2293,6 +2325,82 @@ export class MockApi implements PortalApi {
     const receipts: string[] = [];
     for (const id of ids) receipts.push((await this.itemAction(id, action, arg)).receipt);
     return { count: receipts.length, receipts };
+  }
+
+  async inboxBoard(): Promise<InboxBoard> {
+    const today = dayStamp(0);
+    const open = (i: InboxItem) => i.status === "new" || i.status === "notified";
+    const lane = (i: InboxItem) => i.lane ?? "inbox";
+    const incomingRows = this.items.filter((i) => open(i) && lane(i) === "inbox");
+    const bySession = new Map<string, InboxItem[]>();
+    const incoming: InboxBoard["incoming"] = [];
+    for (const i of incomingRows) {
+      if (i.source_kind === "session" && i.source_ref) {
+        bySession.set(i.source_ref, [...(bySession.get(i.source_ref) ?? []), i]);
+      } else incoming.push({ key: `item:${i.id}`, item: { ...i }, created_at: i.created_at });
+    }
+    for (const [sid, rows] of bySession) {
+      const every = this.items.filter((i) => OPEN_ITEM.includes(i.status) && i.source_ref === sid);
+      const n = (l: string) => every.filter((i) => lane(i) === l).length;
+      incoming.push({
+        key: `session:${sid}`,
+        source_kind: "session",
+        source_ref: sid,
+        title: rows[0].source_title || `Session · ${sid}`,
+        summary: null,
+        created_at: rows.map((r) => r.created_at ?? "").sort().at(-1) || null,
+        items: rows.map((r) => ({ ...r })),
+        counts: {
+          for_you: n("inbox"),
+          ledger: n("ledger"),
+          impacts: n("watch"),
+          fold: n("fold"),
+          unknown_speakers: every.filter((i) => /^speaker[_ ]?\d+$/i.test(i.owner ?? "")).length,
+        },
+      });
+    }
+    incoming.sort((a, b) => String(b.created_at ?? "").localeCompare(String(a.created_at ?? "")));
+    const planned = this.items.filter((i) => i.status === "planned");
+    const dayOf = (i: InboxItem) => String(i.payload?.check_day ?? "");
+    const week = Array.from({ length: 7 }, (_, k) => dayStamp(k + 1)).map((day) => ({
+      day,
+      items: planned.filter((i) => dayOf(i) === day).map((i) => ({ ...i })),
+    }));
+    const groups = new Map<string, InboxBoard["watch"][number]>();
+    for (const i of this.items.filter((x) => open(x) && lane(x) === "watch")) {
+      const key = (i.owner ?? "").toLowerCase() || "~";
+      const g = groups.get(key) ?? { person: i.owner || null, items: [], threads: [], kinds: {} };
+      g.items.push({ ...i, reason: i.thread ? `on your thread “${i.thread}”` : "it names you" });
+      if (i.thread && !g.threads.includes(i.thread)) g.threads.push(i.thread);
+      g.kinds[i.kind] = (g.kinds[i.kind] ?? 0) + 1;
+      groups.set(key, g);
+    }
+    const lanes: Partial<Record<ItemLane, number>> = {};
+    for (const i of this.items.filter((x) => OPEN_ITEM.includes(x.status))) lanes[lane(i)] = (lanes[lane(i)] ?? 0) + 1;
+    return {
+      today,
+      limits: { today: 5 },
+      watch_days: 7,
+      approvals: this.items.filter((i) => open(i) && lane(i) === "approvals").map((i) => ({ ...i })),
+      incoming,
+      today_items: planned.filter((i) => dayOf(i) && dayOf(i) <= today).map((i) => ({ ...i, carried: dayOf(i) < today })),
+      week,
+      watch: [...groups.values()].sort((a, b) => b.items.length - a.items.length),
+      snoozed: this.items.filter((i) => i.status === "snoozed").map((i) => ({ ...i })),
+      done: this.items
+        .filter((i) => ["done", "filed", "task"].includes(i.status) && (i.updated_at ?? "").slice(0, 10) >= today)
+        .map((i) => ({ ...i })),
+      lanes,
+    };
+  }
+
+  async expireItems(before: string, lanes?: ItemLane[]): Promise<{ count: number; ids: string[] }> {
+    const want = lanes ?? ["inbox", "watch", "fold", "feed"];
+    const hit = this.items.filter(
+      (i) => OPEN_ITEM.includes(i.status) && want.includes(i.lane ?? "inbox") && (i.created_at ?? "") < before,
+    );
+    for (const i of hit) i.status = "expired";
+    return { count: hit.length, ids: hit.map((i) => i.id) };
   }
 
   async listMutedSources(): Promise<MutedSource[]> {
@@ -2532,6 +2640,121 @@ export class MockApi implements PortalApi {
       config_file: "/home/me/pawn/pawnai.yaml",
       override_file: "/home/me/.sallm/settings.override.yaml",
     };
+  }
+
+  private mockBackupRuns: BackupsPayload["runs"] = [
+    {
+      id: "b2", trigger: "cron", status: "ok", started_at: new Date(Date.now() - 20 * 3600_000).toISOString(),
+      finished_at: new Date(Date.now() - 19.8 * 3600_000).toISOString(), path: "/home/me/.sallm/backups/pawn-backup-20261206T033000Z.tar",
+      remote_uri: "s3://pawn-backups/pawn-backups/pawn-backup-20261206T033000Z.tar", size_bytes: 9_120_000_000,
+      sections: { db: { method: "docker", bytes: 61_000_000 }, vault: { objects: 1003, bytes: 19_900_000 }, audio: { objects: 3531, bytes: 8_900_000_000 }, state: { files: 812, bytes: 190_000_000 } },
+      warnings: [], error: null,
+    },
+    {
+      id: "b1", trigger: "portal", status: "failed", started_at: new Date(Date.now() - 44 * 3600_000).toISOString(),
+      finished_at: new Date(Date.now() - 44 * 3600_000 + 30_000).toISOString(), path: null, remote_uri: null, size_bytes: null,
+      sections: {}, warnings: [], error: "pg_dump exited 1: server version mismatch",
+    },
+  ];
+  private mockBackupUntil = 0;
+
+  async settingsStorage(_refresh = false): Promise<StorageHealth> {
+    await sleep(_refresh ? 900 : 150);
+    const ago = (h: number) => new Date(Date.now() - h * 3600_000).toISOString();
+    return {
+      computed_at: new Date().toISOString(), cached: !_refresh, elapsed_ms: 4200, overall: "warn",
+      health: [
+        { id: "db", level: "warn", title: "Database", message: "migration 0043 is behind head 0044: run alembic upgrade head" },
+        { id: "queue_diarize", level: "warn", title: "Queue diarize", message: "2 dead letters" },
+        { id: "s3_vault", level: "ok", title: "Vault bucket", message: "obsidian: 1003 objects, 19.0 MB, 689 ms" },
+        { id: "s3_audio", level: "ok", title: "Audio bucket", message: "recordings: 3531 objects, 8.7 GB, 1717 ms" },
+        { id: "disk_state_dir", level: "ok", title: "Disk (State dir)", message: "1.1 TB free of 1.8 TB (60%)" },
+        { id: "backup", level: "ok", title: "Backups", message: "last good backup 20 h ago", page: "backups" },
+      ],
+      database: {
+        reachable: true, server_version: "17.9", pgvector: "0.8.2", size_bytes: 317_265_587, connections: 5, max_connections: 100,
+        longest_query_s: 0.4, cache_hit_ratio: 0.87, table_count: 93, rows_estimate: 184_623,
+        tables: [
+          { name: "transcription_segments", total_bytes: 164_970_496, table_bytes: 98_000_000, index_bytes: 60_000_000, rows: 120_000, dead_rows: 300, live_rows: 120_000 },
+          { name: "knowledge_chunks", total_bytes: 80_347_136, table_bytes: 50_000_000, index_bytes: 30_000_000, rows: 30_000, dead_rows: 0, live_rows: 30_000 },
+          { name: "session_state", total_bytes: 12_148_736, table_bytes: 11_000_000, index_bytes: 100_000, rows: 240, dead_rows: 12, live_rows: 240 },
+        ],
+        migration: { reachable: true, revision: "0043", head: "0044" },
+      },
+      buckets: [
+        {
+          role: "vault", bucket: "obsidian", prefix: "", endpoint: "https://s3.example", reachable: true, latency_ms: 689, objects: 1003, bytes: 19_953_467,
+          truncated: false, versioning: "Off", asymmetric_keys: 0, newest_at: ago(0.2), oldest_at: ago(4000),
+          breakdown: [
+            { group: "Pawn/", objects: 962, bytes: 19_591_388 }, { group: "People/", objects: 15, bytes: 184_643 },
+            { group: ".obsidian/", objects: 8, bytes: 106_049 }, { group: "TaskNotes/", objects: 11, bytes: 69_087 },
+          ],
+          largest: [{ key: "Pawn/Library/audio/a1.mp3", bytes: 4_100_000 }],
+        },
+        {
+          role: "audio", bucket: "recordings", prefix: "", endpoint: "https://s3.example", reachable: true, latency_ms: 1717, objects: 3531, bytes: 9_365_332_890,
+          truncated: false, versioning: "Off", newest_at: ago(1), oldest_at: ago(5000),
+          breakdown: [
+            { group: "260917133848/", objects: 61, bytes: 133_408_074 }, { group: "260917160559/", objects: 57, bytes: 127_552_800 },
+            { group: "(other)", objects: 3413, bytes: 9_104_372_016 },
+          ],
+          largest: [{ key: "260917133848/chunk-0001.wav", bytes: 9_600_000 }],
+        },
+      ],
+      local: {
+        state_dir: "/home/me/.sallm", state_bytes: 964_274_278,
+        state: [
+          { name: "browser", path: "/home/me/.sallm/browser", files: 1042, bytes: 768_865_211 },
+          { name: "vectors", path: "/home/me/.sallm/vectors", files: 6864, bytes: 177_659_679 },
+          { name: "state.db", path: "/home/me/.sallm/state.db", files: 1, bytes: 12_857_344 },
+        ],
+        other: [
+          { name: "Backups", path: "/home/me/.sallm/backups", files: 6, bytes: 9_120_000_000 },
+          { name: "Model cache (Hugging Face)", path: "/home/me/.cache/huggingface/hub", files: 300, bytes: 14_000_000_000 },
+        ],
+        disks: [
+          { paths: [{ label: "State dir", path: "/home/me/.sallm" }, { label: "Backups", path: "/home/me/.sallm/backups" }], total_bytes: 1.8e12, used_bytes: 0.7e12, free_bytes: 1.1e12, free_ratio: 0.6 },
+        ],
+      },
+      queues: [
+        { name: "diarize", source: "diarize_queue", topic: "diarize", bucket: "pawn-queue", messages: 2, leases: 1, dead_letters: 2, paused: false },
+      ],
+    };
+  }
+
+  async settingsBackups(): Promise<BackupsPayload> {
+    await sleep(120);
+    const running = Date.now() < this.mockBackupUntil;
+    if (!running && this.mockBackupUntil && this.mockBackupRuns[0].status === "running") {
+      this.mockBackupRuns[0] = { ...this.mockBackupRuns[1], id: `b${Date.now()}`, trigger: "portal", started_at: this.mockBackupRuns[0].started_at, finished_at: new Date().toISOString() };
+    }
+    return {
+      config: {
+        enabled: true, cron: "30 3 * * *", timezone: "Europe/Rome", dir: "/home/me/.sallm/backups", keep_last: 7, remote_keep_last: 7,
+        remote: "s3://pawn-backups/pawn-backups", pg_dump: "auto",
+        include: { db: true, vault: true, audio: true, state: true, matrix_store: true, browser: false, secrets: false }, max_age_hours: 36,
+      },
+      running,
+      progress: running ? { running: true, phase: "audio", bytes: 3_200_000_000, objects: 1200 } : { running: false, phase: "done" },
+      next_fire: new Date(Date.now() + 7 * 3600_000).toISOString(),
+      runs: this.mockBackupRuns,
+      local: this.mockBackupRuns
+        .filter((r) => r.status === "ok" && r.path)
+        .map((r) => ({ name: r.path!.split("/").pop()!, path: r.path!, size_bytes: r.size_bytes ?? 0, modified_at: r.finished_at, created_at: r.started_at, trigger: r.trigger, sections: r.sections, warnings: 0 })),
+      remote: [],
+      remote_error: null,
+    };
+  }
+
+  async startBackup(): Promise<{ started: boolean }> {
+    await sleep(80);
+    if (Date.now() < this.mockBackupUntil) throw new HttpError(409, JSON.stringify({ detail: "A backup is already running." }));
+    this.mockBackupUntil = Date.now() + 8000;
+    this.mockBackupRuns.unshift({
+      id: "running", trigger: "portal", status: "running", started_at: new Date().toISOString(), finished_at: null, path: null,
+      remote_uri: null, size_bytes: null, sections: {}, warnings: [], error: null,
+    });
+    return { started: true };
   }
 
   // ── sessions / day / speakers ─────────────────────────────────────────────
@@ -3491,7 +3714,8 @@ export class MockApi implements PortalApi {
   async brainmap(board: string, params: BrainGraphParams = {}): Promise<BrainGraph> {
     await sleep(120);
     if (board !== "items") return this.boards.graph(board);
-    return fileItems(this.brain.graph(), this.boards.list(false), params);
+    const g = fileItems(this.brain.graph(), this.boards.list(false), params);
+    return params.web ? egoGraph(g, params.web) : g;
   }
 
   async brainmapSpill(_board: string, subjectId: string): Promise<{ nodes: BrainNode[]; edges: BrainEdge[] }> {
@@ -3552,9 +3776,30 @@ export class MockApi implements PortalApi {
     return this.boards.remove(name);
   }
 
-  async pinToBoard(name: string, nodeIds: string[]): Promise<Board> {
+  async pinToBoard(name: string, nodeIds: string[], place = false): Promise<Board> {
     await sleep(40);
-    return this.boards.pin(name, nodeIds);
+    return this.boards.pin(name, nodeIds, place);
+  }
+
+  async sortBoardTray(name: string, nodeIds: string[], to: "place" | "discard" | "tray", why?: string): Promise<Board> {
+    await sleep(40);
+    return this.boards.sort(name, nodeIds, to, why);
+  }
+
+  async boardTray(name: string, state: "tray" | "discarded" = "tray"): Promise<{ cards: TrayCard[] }> {
+    await sleep(60);
+    const nodes = new Map(this.brain.graph().nodes.map((n) => [n.id, n]));
+    return this.boards.tray(name, state, (id) => nodes.get(id) ?? null);
+  }
+
+  async boardLog(name: string, params: { limit?: number } = {}): Promise<{ entries: BoardLogEntry[] }> {
+    await sleep(40);
+    return this.boards.logList(name, params.limit);
+  }
+
+  async undoBoardLog(name: string, id: string): Promise<{ receipt: string; entry: BoardLogEntry }> {
+    await sleep(40);
+    return this.boards.undo(name, id);
   }
 
   async removeFromBoard(name: string, nodeIds: string[]): Promise<Board> {
@@ -3564,6 +3809,66 @@ export class MockApi implements PortalApi {
 
   async boardSeen(name: string): Promise<Board> {
     return this.boards.seen(name);
+  }
+
+  async setBoardQuestion(name: string, question: string): Promise<Board> {
+    await sleep(60);
+    return this.boards.setQuestion(name, question);
+  }
+
+  async addBoardClaim(name: string, title: string): Promise<{ claim: BrainNode; board: Board }> {
+    await sleep(60);
+    return this.boards.addClaim(name, title);
+  }
+
+  async startBoardShift(name: string): Promise<BoardShift> {
+    await sleep(400);
+    return this.boards.startShift(name);
+  }
+
+  async boardShifts(name: string, limit = 20): Promise<{ shifts: BoardShift[]; running: boolean }> {
+    await sleep(40);
+    return this.boards.shiftList(name, limit);
+  }
+
+  async stopBoardShift(_name: string): Promise<BoardShift> {
+    await sleep(40);
+    throw new HttpError(409, "Pawn is not working this board.");
+  }
+
+  async undoBoardShift(name: string, id: string): Promise<{ undone: number; kept: string[]; shift: BoardShift }> {
+    await sleep(60);
+    return this.boards.undoShift(name, id);
+  }
+
+  async reopenBoard(name: string): Promise<Board> {
+    await sleep(40);
+    return this.boards.reopen(name);
+  }
+
+  async boardReads(name: string, shiftId?: string): Promise<{ reads: BoardRead[]; hosts: string[] }> {
+    await sleep(40);
+    return this.boards.readList(name, shiftId);
+  }
+
+  async setBoardSources(name: string, sources: BoardSources): Promise<Board> {
+    await sleep(40);
+    return this.boards.setSources(name, sources);
+  }
+
+  async denyBoardSource(name: string, site: string): Promise<Board> {
+    await sleep(40);
+    return this.boards.denySource(name, site);
+  }
+
+  async allowOnlyBoardSources(name: string): Promise<Board> {
+    await sleep(40);
+    return this.boards.allowOnly(name);
+  }
+
+  async boardWall(): Promise<BoardWall> {
+    await sleep(60);
+    return this.boards.wall();
   }
 
   async boardChat(name: string): Promise<Chat> {

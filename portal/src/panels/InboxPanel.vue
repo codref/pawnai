@@ -4,7 +4,7 @@
 // atoms (File / Ignore). Every item card is a right-click target, so Ask about
 // this, annotations and Copy work on items like anywhere else.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { api, type CaptureAtom, type CaptureCollection, type Idea, type InboxItem, type ItemAction } from "@/api";
+import { api, type CaptureAtom, type CaptureCollection, type Idea, type InboxItem, type ItemAction, type ItemLane } from "@/api";
 import { useInboxStore, type InboxSection } from "@/stores/inbox";
 import { useTabsStore } from "@/stores/tabs";
 import { openBrainmap, openFile, openSession } from "@/router";
@@ -29,12 +29,38 @@ import StatusBadge from "@/components/StatusBadge.vue";
 import ItemCard from "@/components/ItemCard.vue";
 import { useBoardsStore } from "@/stores/boards";
 import SegmentedControl from "@/components/SegmentedControl.vue";
+import InboxBoard from "@/components/inbox/InboxBoard.vue";
+import { useInboxBoardStore, type InboxView } from "@/stores/inboxBoard";
 import type { SegmentOption } from "@/lib/segment";
 
 const props = defineProps<{ tabId: string }>();
 const inbox = useInboxStore();
 const boards = useBoardsStore();
 const tabs = useTabsStore();
+const boardView = useInboxBoardStore();
+const viewOptions: SegmentOption<InboxView>[] = [
+  { value: "board", label: "Board", icon: "view_kanban" },
+  { value: "list", label: "List", icon: "view_list" },
+];
+const onBoard = computed(() => inbox.section === "items" && boardView.view === "board");
+
+/** From the board's lane links: the list, open scope, that lane. */
+function openLane(lane: ItemLane): void {
+  boardView.setView("list");
+  inbox.setQuery({ scope: "open", lane, sourceRef: "" });
+}
+
+const BOARD_SHORTCUTS = [
+  ["j / k", "next / previous"],
+  ["1", "today"],
+  ["2", "this week (next working day)"],
+  ["3", "watch (comes back later)"],
+  ["4", "done"],
+  ["5", "keep"],
+  ["m", "not important"],
+  ["#", "delete"],
+  ["z", "undo"],
+];
 
 const SECTIONS: { id: InboxSection; label: string; icon: string }[] = [
   { id: "items", label: "Items", icon: "checklist" },
@@ -45,6 +71,7 @@ const SCOPES: { id: ItemsScope; label: string }[] = [
   { id: "open", label: "Open" },
   { id: "closed", label: "Closed" },
   { id: "muted", label: "Muted" },
+  { id: "expired", label: "Expired" },
   { id: "all", label: "All" },
 ];
 
@@ -52,6 +79,24 @@ const sectionOptions = computed<SegmentOption<InboxSection>[]>(() =>
   SECTIONS.map((s) => ({ value: s.id, label: s.label, icon: s.icon, count: sectionCount(s.id) })),
 );
 const scopeOptions: SegmentOption<ItemsScope>[] = SCOPES.map((s) => ({ value: s.id, label: s.label }));
+/** Admission lanes (Open scope only): what asks for a decision comes first. */
+const LANES: { id: ItemLane | "all"; label: string; icon: string; hint: string }[] = [
+  { id: "inbox", label: "For you", icon: "person", hint: "Yours to act on" },
+  { id: "approvals", label: "Approvals", icon: "task_alt", hint: "Proposals waiting for yes or no" },
+  { id: "watch", label: "Watch", icon: "visibility", hint: "Someone else's item that touches you" },
+  { id: "ledger", label: "Ledger", icon: "menu_book", hint: "On record, no decision needed" },
+  { id: "feed", label: "Feed", icon: "rss_feed", hint: "Pulse alerts" },
+  { id: "fold", label: "Below the fold", icon: "unfold_more", hint: "Would be yours, but today's budget was used" },
+  { id: "all", label: "All lanes", icon: "layers", hint: "Every lane" },
+];
+/** Lane pills worth showing: "Below the fold" only when something is there. */
+const shownLanes = computed(() => LANES.filter((l) => l.id !== "fold" || (laneCount("fold") ?? 0) > 0 || inbox.lane === "fold"));
+function laneCount(id: ItemLane | "all"): number | null {
+  const lanes = inbox.counts.lanes;
+  if (!lanes) return null;
+  if (id === "all") return Object.values(lanes).reduce((a, b) => a + (b ?? 0), 0);
+  return lanes[id] ?? 0;
+}
 
 const search = ref(inbox.q);
 const selected = ref<Set<string>>(new Set());
@@ -157,7 +202,7 @@ function stepPast(rows: InboxItem[], idx: number): void {
 }
 
 function onKey(e: KeyboardEvent): void {
-  if (inbox.section !== "items" || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (inbox.section !== "items" || onBoard.value || e.ctrlKey || e.metaKey || e.altKey) return;
   const el = e.target as HTMLElement | null;
   if (el?.closest("input, textarea, select, [contenteditable='true']")) return;
   const rows = visible.value;
@@ -299,6 +344,24 @@ async function deleteSelected(): Promise<void> {
   selected.value = new Set();
 }
 
+async function expireOlder(): Promise<void> {
+  const d = new Date();
+  d.setDate(d.getDate() - 3);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const fallback = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const day = await promptText("Expire older items", fallback, {
+    message:
+      "Open items created before this day (YYYY-MM-DD) become Expired. Nothing is deleted or labelled, and Undo brings them back.",
+    label: "Created before",
+  });
+  if (!day) return;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+    await confirmAction("Expire older items", `“${day}” is not a YYYY-MM-DD date.`, "OK");
+    return;
+  }
+  await inbox.expireBefore(day);
+}
+
 async function deleteAllOpen(): Promise<void> {
   const what = inbox.kind ? `open ${kindLabel(inbox.kind)} items` : "open items";
   if (!(await confirmAction("Delete all", `Delete all ${what}${inbox.q ? ` matching “${inbox.q}”` : ""}?`, "Delete all")))
@@ -318,6 +381,13 @@ function itemLocal(item: InboxItem): LocalAction[] {
   if (!isProposal(item)) {
     out.splice(3, 0, { label: "Later (tomorrow)", icon: "snooze", run: () => run(item, "later", isoDay(1)) });
   }
+  if (item.lane === "watch" && ["new", "notified", "snoozed"].includes(item.status)) {
+    out.unshift(
+      { label: "Remind me on its due date", icon: "alarm", run: () => run(item, "remind") },
+      { label: "Track as subject", icon: "track_changes", run: () => run(item, "track") },
+      { label: "Not my concern", icon: "do_not_disturb_on", run: () => run(item, "not_mine") },
+    );
+  }
   if (item.source_kind === "session" && item.source_ref) {
     const sessionId = item.source_ref;
     out.push({
@@ -329,7 +399,7 @@ function itemLocal(item: InboxItem): LocalAction[] {
     });
   }
   if (item.note_key) out.push({ label: "Open note", icon: "description", run: () => openFile(item.note_key!, { pin: true }) });
-  out.push({ label: "Show on brainmap", icon: "hub", run: () => openBrainmap("items", `item:${item.id}`) });
+  out.push({ label: "Show web", icon: "hub", run: () => openBrainmap("items", `item:${item.id}`) });
   out.push({ label: "Send to a board…", icon: "move_to_inbox", run: () => boards.openPicker({ ids: [`item:${item.id}`] }) });
   if (item.source_ref) {
     out.push({
@@ -434,10 +504,19 @@ const sectionCount = (s: InboxSection) =>
         aria-label="Inbox section"
         @update:model-value="inbox.setSection"
       />
+      <SegmentedControl
+        v-if="inbox.section === 'items'"
+        :model-value="boardView.view"
+        :options="viewOptions"
+        size="sm"
+        aria-label="Inbox view"
+        class="q-ml-sm"
+        @update:model-value="(v: InboxView) => boardView.setView(v)"
+      />
       <q-space />
       <q-btn v-if="inbox.section === 'items'" flat dense round icon="keyboard" aria-label="Keyboard shortcuts">
         <q-tooltip anchor="bottom right" self="top right">
-          <div v-for="[k, what] in SHORTCUTS" :key="k" class="row no-wrap q-gutter-x-sm">
+          <div v-for="[k, what] in onBoard ? BOARD_SHORTCUTS : SHORTCUTS" :key="k" class="row no-wrap q-gutter-x-sm">
             <kbd class="kbd">{{ k }}</kbd><span>{{ what }}</span>
           </div>
         </q-tooltip>
@@ -448,13 +527,16 @@ const sectionCount = (s: InboxSection) =>
         round
         icon="refresh"
         aria-label="Refresh"
-        :loading="inbox.loadingItems || inbox.loadingVault"
-        @click="inbox.section === 'items' ? inbox.loadItems() : inbox.loadVault()"
+        :loading="inbox.loadingItems || inbox.loadingVault || boardView.loading"
+        @click="onBoard ? boardView.load() : inbox.section === 'items' ? inbox.loadItems() : inbox.loadVault()"
       />
     </div>
 
+    <!-- ── Board (default Items view) ──────────────────────────────────── -->
+    <InboxBoard v-if="onBoard" class="col" :target-for="itemTarget" @open-lane="openLane" />
+
     <!-- ── Items ───────────────────────────────────────────────────────── -->
-    <template v-if="inbox.section === 'items'">
+    <template v-else-if="inbox.section === 'items'">
       <div class="q-px-md q-pt-sm q-pb-xs column q-gutter-y-xs border-b">
         <div class="row items-center no-wrap q-gutter-x-xs">
           <SegmentedControl
@@ -491,6 +573,21 @@ const sectionCount = (s: InboxSection) =>
             ]"
             @update:model-value="(v) => inbox.setQuery({ groupBy: v })"
           />
+        </div>
+        <div v-if="inbox.scope === 'open' && !inbox.sourceRef" class="row items-center q-gutter-xs" role="group" aria-label="Lane">
+          <button
+            v-for="l in shownLanes"
+            :key="l.id"
+            type="button"
+            class="pawn-pill lane-pill"
+            :class="{ active: inbox.lane === l.id }"
+            :aria-pressed="inbox.lane === l.id"
+            :title="l.hint"
+            @click="inbox.setQuery({ lane: l.id })"
+          >
+            <q-icon :name="l.icon" size="14px" class="q-mr-xs" />{{ l.label }}
+            <span v-if="laneCount(l.id) !== null" class="lane-count">{{ laneCount(l.id) }}</span>
+          </button>
         </div>
         <div class="row items-center q-gutter-xs">
           <button
@@ -600,6 +697,18 @@ const sectionCount = (s: InboxSection) =>
             />
           </template>
           <q-space />
+          <q-btn
+            v-if="inbox.scope === 'open' && inbox.itemsTotal"
+            flat
+            dense
+            no-caps
+            size="sm"
+            icon="hourglass_bottom"
+            label="Expire older…"
+            @click="expireOlder"
+          >
+            <q-tooltip>Expire open items created before a day (Undo brings them back)</q-tooltip>
+          </q-btn>
           <q-btn
             v-if="inbox.scope === 'open' && inbox.itemsTotal"
             flat
@@ -882,6 +991,11 @@ const sectionCount = (s: InboxSection) =>
 </template>
 
 <style scoped>
+.lane-count {
+  margin-left: 6px;
+  opacity: 0.7;
+  font-variant-numeric: tabular-nums;
+}
 .list {
   position: relative;
   max-width: 920px;

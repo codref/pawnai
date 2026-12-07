@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, make_transient
 
 from pawn_agent.utils.db import (
@@ -50,7 +50,9 @@ def item_dict(row: CoworkerItem) -> dict[str, Any]:
         "fingerprint": row.fingerprint,
         "recurrence": int(row.recurrence or 0),
         "status": row.status,
+        "lane": row.lane or "inbox",
         "snooze_until": row.snooze_until.isoformat() if row.snooze_until else None,
+        "expires_at": row.expires_at.isoformat() if row.expires_at else None,
         "note_key": row.note_key,
         "payload": row.payload or {},
         "created_at": row.created_at.isoformat() if row.created_at else None,
@@ -108,7 +110,20 @@ def delete_new_for_source(dsn: str, source_kind: str, source_ref: str) -> None:
 
 
 def insert_item(dsn: str, **fields: Any) -> dict[str, Any]:
+    """Insert an item. Without ``lane`` it is routed by kind and source
+    (``admission.route``); callers that know the user's names pass ``lane``."""
     now = _now()
+    lane = fields.get("lane")
+    if not lane:
+        from pawn_agent.core.coworker.admission import route  # noqa: PLC0415
+
+        lane = route(fields)
+    if "expires_at" in fields:
+        expires = fields.get("expires_at")
+    else:
+        from pawn_agent.core.coworker.admission import expiry_for  # noqa: PLC0415
+
+        expires = expiry_for(None, fields, lane, start=now)
     with _get_session(dsn) as db:
         row = CoworkerItem(
             id=fields.get("id") or str(uuid.uuid4()),
@@ -128,7 +143,9 @@ def insert_item(dsn: str, **fields: Any) -> dict[str, Any]:
             fingerprint=fields["fingerprint"],
             recurrence=int(fields.get("recurrence") or 0),
             status=fields.get("status") or "new",
+            lane=lane,
             snooze_until=fields.get("snooze_until"),
+            expires_at=expires,
             note_key=fields.get("note_key"),
             payload=fields.get("payload"),
             created_at=now,
@@ -162,6 +179,7 @@ def _items_filters(
     q: Optional[str] = None,
     source_kind: Optional[str] = None,
     source_ref: Optional[str] = None,
+    lanes: Optional[list[str]] = None,
 ):
     """Shared WHERE clauses for list/count."""
     from sqlalchemy import or_  # noqa: PLC0415
@@ -173,6 +191,8 @@ def _items_filters(
         clauses.append(CoworkerItem.status.in_(statuses))
     if kind:
         clauses.append(CoworkerItem.kind == kind)
+    if lanes:
+        clauses.append(CoworkerItem.lane.in_(lanes))
     sk = (source_kind or "").strip()
     if sk:
         clauses.append(CoworkerItem.source_kind == sk)
@@ -200,6 +220,7 @@ def list_items(
     q: Optional[str] = None,
     source_kind: Optional[str] = None,
     source_ref: Optional[str] = None,
+    lanes: Optional[list[str]] = None,
     limit: int = 100,
     offset: int = 0,
 ) -> list[dict[str, Any]]:
@@ -212,6 +233,7 @@ def list_items(
             q=q,
             source_kind=source_kind,
             source_ref=source_ref,
+            lanes=lanes,
         ):
             query = query.where(clause)
         start = max(0, offset)
@@ -228,6 +250,7 @@ def count_items(
     q: Optional[str] = None,
     source_kind: Optional[str] = None,
     source_ref: Optional[str] = None,
+    lanes: Optional[list[str]] = None,
 ) -> int:
     with Session(get_engine(dsn)) as db:
         query = select(func.count()).select_from(CoworkerItem)
@@ -238,9 +261,21 @@ def count_items(
             q=q,
             source_kind=source_kind,
             source_ref=source_ref,
+            lanes=lanes,
         ):
             query = query.where(clause)
         return int(db.scalar(query) or 0)
+
+
+def count_open_by_lane(dsn: str) -> dict[str, int]:
+    """Open items (``OPEN_STATUSES``) per lane, in one query."""
+    with Session(get_engine(dsn)) as db:
+        rows = db.execute(
+            select(CoworkerItem.lane, func.count())
+            .where(CoworkerItem.status.in_(OPEN_STATUSES))
+            .group_by(CoworkerItem.lane)
+        ).all()
+    return {str(lane or "inbox"): int(n) for lane, n in rows}
 
 
 def list_item_ids(
@@ -252,6 +287,7 @@ def list_item_ids(
     q: Optional[str] = None,
     source_kind: Optional[str] = None,
     source_ref: Optional[str] = None,
+    lanes: Optional[list[str]] = None,
     limit: int = 5000,
 ) -> list[str]:
     """Return item ids matching filters (for bulk delete)."""
@@ -264,6 +300,7 @@ def list_item_ids(
             q=q,
             source_kind=source_kind,
             source_ref=source_ref,
+            lanes=lanes,
         ):
             query = query.where(clause)
         rows = db.scalars(query.limit(max(1, limit))).all()
@@ -285,10 +322,74 @@ def update_item(dsn: str, item_id: str, **fields: Any) -> Optional[dict[str, Any
         return item_dict(row)
 
 
+def update_items(
+    dsn: str,
+    ids: list[str],
+    compute: Callable[[dict[str, Any]], Optional[dict[str, Any]]],
+) -> list[tuple[dict[str, Any], Optional[dict[str, Any]]]]:
+    """Update many items in one transaction.
+
+    *ids* may mix ids and short ids. ``compute(item)`` returns the fields to
+    set, or None to leave that item alone. Returns ``(before, after)`` per
+    item found (``after`` is None when nothing changed), in *ids* order.
+    """
+    wanted = [i for i in dict.fromkeys(ids) if i]
+    if not wanted:
+        return []
+    out: list[tuple[dict[str, Any], Optional[dict[str, Any]]]] = []
+    with _get_session(dsn) as db:
+        rows = db.scalars(
+            select(CoworkerItem).where(
+                or_(CoworkerItem.id.in_(wanted), CoworkerItem.short_id.in_(wanted))
+            )
+        ).all()
+        index: dict[str, CoworkerItem] = {}
+        for row in rows:
+            index[row.id] = row
+            index[row.short_id] = row
+        done: set[str] = set()
+        now = _now()
+        for key in wanted:
+            hit = index.get(key)
+            if hit is None or hit.id in done:
+                continue
+            done.add(hit.id)
+            before = item_dict(hit)
+            fields = compute(before)
+            if fields is None:
+                out.append((before, None))
+                continue
+            for name, value in fields.items():
+                if hasattr(hit, name):
+                    setattr(hit, name, value)
+            hit.updated_at = now
+            out.append((before, item_dict(hit)))
+        db.flush()
+    return out
+
+
 def add_suppression(dsn: str, fingerprint_value: str) -> None:
     with _get_session(dsn) as db:
         if db.get(CoworkerSuppression, fingerprint_value) is None:
             db.add(CoworkerSuppression(fingerprint=fingerprint_value, created_at=_now()))
+
+
+def add_suppressions(dsn: str, fingerprints: list[str]) -> None:
+    wanted = sorted({fp for fp in fingerprints if fp})
+    if not wanted:
+        return
+    with _get_session(dsn) as db:
+        have = set(
+            db.scalars(
+                select(CoworkerSuppression.fingerprint).where(
+                    CoworkerSuppression.fingerprint.in_(wanted)
+                )
+            ).all()
+        )
+        now = _now()
+        for fp in wanted:
+            if fp not in have:
+                db.add(CoworkerSuppression(fingerprint=fp, created_at=now))
 
 
 def unsnooze_due(dsn: str, now: Optional[datetime] = None) -> int:

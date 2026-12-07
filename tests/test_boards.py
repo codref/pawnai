@@ -50,7 +50,9 @@ def test_list_always_has_items_board(cfg: SimpleNamespace) -> None:
 def test_manual_board_pins_context_hidden_and_notes(
     cfg: SimpleNamespace, world: SimpleNamespace  # noqa: F811
 ) -> None:
-    b = boards.create_board(cfg, title="Acme 1:1", nodes=["item:it1"], tags=["Work"])
+    b = boards.create_board(
+        cfg, title="Acme 1:1", nodes=["item:it1"], tags=["Work"], spec={"expand": True}
+    )
     assert b["name"].startswith("b-") and b["tags"] == ["Work"]
     g = boards.build(cfg, b["name"])
     ids = _ids(g)
@@ -93,16 +95,59 @@ def test_lens_board_from_query_and_subjects(
         boards, "_evidence_obs", lambda dsn, ids, per_subject=25, statuses=("live",): ["o1"]
     )
     b = boards.create_board(cfg, title="Acme", kind="lens", spec={"q": "acme launch", "junk": 1})
-    assert b["spec"] == {"q": "acme launch"}
-    ids = _ids(boards.build(cfg, b["name"]))
-    # t1 is near the query; its child question and its evidence (item 1) come along.
-    assert {"subject:t1", "subject:q1", "item:it1"} <= ids
-    assert "item:it2" not in ids
+    assert b["spec"] == {"q": "acme launch", "expand": False}
+    assert b["state"] == "draft"
+    g = boards.build(cfg, b["name"])
+    # The lens matches wait in the tray: t1 is near the query, its child
+    # question and its evidence (item 1) come along. None is on the wall yet.
+    board = boards.get_board(cfg.db_dsn, b["name"])
+    assert {"subject:t1", "subject:q1", "item:it1"} <= set(board["tray"])
+    assert "item:it2" not in board["tray"]
+    assert not {"subject:t1", "item:it1"} & _ids(g)
+    assert g["meta"]["tray_count"] == board["tray_count"]
+    # Sorting puts them on the wall; a discarded match does not come back.
+    boards.sort_tray(cfg.db_dsn, b["name"], ["item:it1", "subject:t1"], "place")
+    boards.sort_tray(cfg.db_dsn, b["name"], ["subject:q1"], "discard", why="off topic")
+    boards.refresh_lens(cfg, b["name"], force=True)
+    board = boards.get_board(cfg.db_dsn, b["name"])
+    assert {"item:it1", "subject:t1"} <= set(board["pins"])
+    assert "subject:q1" in board["hidden"] and "subject:q1" not in board["tray"]
+    assert {"item:it1", "subject:t1"} <= _ids(boards.build(cfg, b["name"]))
+    # A lens query edit refills the tray on the next load.
     by_person = boards.create_board(cfg, title="Mira", kind="lens", spec={"people": ["mira"]})
-    assert "item:it1" in _ids(boards.build(cfg, by_person["name"]))
+    boards.build(cfg, by_person["name"])
+    assert "item:it1" in boards.get_board(cfg.db_dsn, by_person["name"])["tray"]
     patched = boards.patch_board(cfg.db_dsn, by_person["name"], spec={"people": ["nobody"]})
-    assert patched["spec"] == {"people": ["nobody"]}
-    assert "item:it1" not in _ids(boards.build(cfg, by_person["name"]))
+    assert patched["spec"] == {"people": ["nobody"], "expand": False}  # expand is kept
+    assert patched["refreshed_at"] is None
+
+
+def test_a_lens_from_before_the_tray_keeps_its_wall(
+    cfg: SimpleNamespace, world: SimpleNamespace  # noqa: F811
+) -> None:
+    b = boards.create_board(cfg, title="Mira", kind="lens", spec={"people": ["mira"]})
+    with boards._session(cfg.db_dsn) as db:
+        row = boards._row(db, b["name"])
+        row.spec = {**row.spec, "legacy_place": True}  # what migration 0049 sets
+    assert "item:it1" in _ids(boards.build(cfg, b["name"]))
+    board = boards.get_board(cfg.db_dsn, b["name"])
+    assert "item:it1" in board["pins"] and "legacy_place" not in board["spec"]
+
+
+def test_new_boards_do_not_expand_one_hop(
+    cfg: SimpleNamespace, world: SimpleNamespace  # noqa: F811
+) -> None:
+    b = boards.create_board(cfg, title="Acme", nodes=["item:it1"])
+    assert b["spec"] == {"expand": False}
+    ids = _ids(boards.build(cfg, b["name"]))
+    # The pinned item and its people and tape, but not the thread it feeds.
+    assert {"item:it1", "person:mira", "session:weekly"} <= ids
+    assert "subject:t1" not in ids
+    # Pinning the thread brings it, with the string to the item.
+    boards.add_pins(cfg.db_dsn, b["name"], ["subject:t1"])
+    g = boards.build(cfg, b["name"])
+    assert "subject:t1" in _ids(g)
+    assert any(e["from"] == "item:it1" and e["to"] == "subject:t1" for e in g["edges"])
 
 
 def test_proposals_show_as_ghosts_and_accept_through_gestures(
@@ -176,7 +221,7 @@ def test_burning_a_string_writes_a_reject_label(
 def test_new_since_last_look(
     cfg: SimpleNamespace, world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
-    b = boards.create_board(cfg, title="Acme", nodes=["item:it1"])
+    b = boards.create_board(cfg, title="Acme", nodes=["item:it1"], spec={"expand": True})
     seen = datetime.fromisoformat(b["seen_at"])
     for lk in world.links:
         lk["created_at"] = (

@@ -54,7 +54,9 @@ def _why(item: dict[str, Any], goals: dict[str, str]) -> str:
 def propose_tasks(cfg: Any, *, limit: int = MAX_PER_NIGHT) -> list[dict[str, Any]]:
     """Create up to *limit* ``task_proposal`` items. Returns them."""
     goals = _goal_slugs(cfg.db_dsn)
-    rows = itemdb.list_items(cfg.db_dsn, statuses=list(itemdb.OPEN_STATUSES), limit=500)
+    rows = itemdb.list_items(
+        cfg.db_dsn, statuses=list(itemdb.OPEN_STATUSES), lanes=["inbox"], limit=500
+    )
     made: list[dict[str, Any]] = []
     for item in sorted(rows, key=lambda r: -int(r.get("recurrence") or 0)):
         if len(made) >= limit:

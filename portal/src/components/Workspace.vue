@@ -26,6 +26,7 @@ const LibraryPanel = defineAsyncComponent(() => import("@/panels/LibraryPanel.vu
 const AssistantsPanel = defineAsyncComponent(() => import("@/panels/AssistantsPanel.vue"));
 const DropsPanel = defineAsyncComponent(() => import("@/panels/DropsPanel.vue"));
 const BrainmapPanel = defineAsyncComponent(() => import("@/panels/BrainmapPanel.vue"));
+const CaseWall = defineAsyncComponent(() => import("@/components/brainmap/CaseWall.vue"));
 const WebPanel = defineAsyncComponent(() => import("@/panels/WebPanel.vue"));
 
 const tabs = useTabsStore();
@@ -57,6 +58,7 @@ function shown(t: Tab): boolean {
         <LibraryPanel v-else-if="t.kind === 'library'" :tab-id="t.id" />
         <AssistantsPanel v-else-if="t.kind === 'assistants'" :tab-id="t.id" />
         <DropsPanel v-else-if="t.kind === 'drops'" :tab-id="t.id" />
+        <CaseWall v-else-if="t.kind === 'brainmap' && t.ref === 'wall'" :tab-id="t.id" :active="shown(t)" />
         <BrainmapPanel v-else-if="t.kind === 'brainmap'" :board="t.ref" :tab-id="t.id" :active="shown(t)" />
         <WebPanel v-else-if="t.kind === 'web'" :url="t.ref" :tab-id="t.id" />
         <FilePanel v-else :file-key="t.ref" :tab-id="t.id" :edit="t.edit" />

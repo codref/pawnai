@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
@@ -104,7 +104,20 @@ async def run_briefing(cfg: Any, *, store: Any = None) -> None:
         from pawn_server.core.library import brief_section  # noqa: PLC0415
 
         lines.extend(brief_section(cfg))
-        lines += [f"Unsnoozed: {woken}", "", "## Open loops"]
+        try:
+            from pawn_agent.core.coworker.admission import expired_since  # noqa: PLC0415
+
+            expired = expired_since(cfg, now - timedelta(days=1))
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("expired count skipped: %s", exc)
+            expired = 0
+        lines += [f"Unsnoozed: {woken}"]
+        if expired:
+            lines.append(
+                f"Expired in the last day: {expired} untouched item(s) "
+                "(Inbox → Expired brings any back)."
+            )
+        lines += ["", "## Open loops"]
         if not loops and not stale:
             lines.append("")
             lines.append("_Nothing stalled._")
@@ -234,8 +247,15 @@ async def run_weekly_review(cfg: Any, *, store: Any = None) -> str:
         ownerless=ownerless_decisions(items),
         themes=[theme for theme in themes if theme],
     )
+    from pawn_agent.core.coworker import impact  # noqa: PLC0415
+
+    body = body.rstrip("\n") + "\n" + "\n".join(impact.review_sections(cfg, items)) + "\n"
     key = f"{cfg.coworker.reviews_dir.strip('/')}/{week}.md"
     store.write(key, body)
+    try:
+        impact.sync_people_commitments(cfg, items, store=store)
+    except Exception as exc:  # noqa: BLE001 - People notes are a side effect
+        logger.warning("people commitments sync failed: %s", exc)
     await notify(cfg, kind="coworker_review", text=f"Pawn weekly review {week} is ready.", link=key)
     return key
 
@@ -288,6 +308,7 @@ async def start_coworker(cfg: Any) -> None:
         finally:
             worker_status.update("coworker", last=last)
 
+    next_hygiene = datetime.now(timezone.utc)
     try:
         while True:
             now = datetime.now(timezone.utc)
@@ -301,6 +322,20 @@ async def start_coworker(cfg: Any) -> None:
                 if next_night is not None and now >= next_night:
                     next_night = _next_fire(night_cron, now, zone)
                     await _fire("night", run_night_shift(cfg))
+                if now >= next_hygiene:
+                    next_hygiene = now + timedelta(minutes=10)
+                    from pawn_agent.core.coworker.admission import (  # noqa: PLC0415
+                        close_stale_proposals,
+                    )
+
+                    stale = await asyncio.to_thread(close_stale_proposals, cfg)
+                    if stale:
+                        logger.info("coworker: closed %s stale schedule proposal item(s)", stale)
+                    from pawn_agent.core.coworker.admission import expire_due  # noqa: PLC0415
+
+                    expired = await asyncio.to_thread(expire_due, cfg)
+                    if expired:
+                        logger.info("coworker: %s untouched item(s) expired", expired)
                 from pawn_server.core.vault_scanner import run_vault_scanner_tick  # noqa: PLC0415
 
                 stats = await run_vault_scanner_tick(cfg)

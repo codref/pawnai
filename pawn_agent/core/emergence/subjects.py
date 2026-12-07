@@ -207,6 +207,16 @@ def events_since(dsn: str, since: datetime) -> list[dict[str, Any]]:
         ]
 
 
+def link_id(dsn: str, observation_id: str, subject_id: str) -> Optional[str]:
+    """The id of the link between an observation and a subject, if there is one."""
+    with _get_session(dsn) as db:
+        return db.scalar(
+            select(EmLink.id).where(
+                EmLink.observation_id == observation_id, EmLink.subject_id == subject_id
+            )
+        )
+
+
 def link(
     dsn: str,
     observation_id: str,
@@ -216,8 +226,11 @@ def link(
     score: Optional[float] = None,
     linked_by: str = "embedding",
     vector: Optional[list[float]] = None,
+    why: Optional[str] = None,
 ) -> bool:
     """Attach an observation; updates last_evidence_at and the running centroid.
+
+    *why* is one line on why the observation bears on the subject (shown on boards).
 
     Returns False when the link already existed.
     """
@@ -239,6 +252,7 @@ def link(
                 score=score,
                 linked_by=linked_by,
                 created_at=stamp,
+                why=(why or "").strip()[:300] or None,
             )
         )
         row = db.get(EmSubject, subject_id)

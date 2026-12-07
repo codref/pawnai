@@ -219,8 +219,13 @@ def _list_inbox(cfg: AgentConfig) -> str:
 
     limit = 50
     try:
-        total = itemdb.count_items(cfg.db_dsn, statuses=list(itemdb.OPEN_STATUSES))
-        rows = itemdb.list_items(cfg.db_dsn, statuses=list(itemdb.OPEN_STATUSES), limit=limit)
+        from pawn_agent.core.coworker.admission import ACTION_LANES  # noqa: PLC0415
+
+        lanes = list(ACTION_LANES)
+        total = itemdb.count_items(cfg.db_dsn, statuses=list(itemdb.OPEN_STATUSES), lanes=lanes)
+        rows = itemdb.list_items(
+            cfg.db_dsn, statuses=list(itemdb.OPEN_STATUSES), lanes=lanes, limit=limit
+        )
     except Exception as exc:
         logger.warning("inbox list failed: %s", exc)
         return f"Error: could not read the inbox ({exc})"
