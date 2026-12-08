@@ -102,6 +102,8 @@ with a `message`.
 | `notification` | `package`, `app`, `title`, `text` |
 | `location` | `lat`, `lon`, `accuracy_m`, `place?` |
 | `status` | `battery_pct`, `charging`, `network`, `ringer` |
+| `trace` | one 15-minute window of sensor recording: `window_s`, `samples`, `motion` (seconds `still` / `walking` / `vehicle` / `unknown`), `distance_m`, `steps?`, `path` (≤ 24 `[lat, lon]` pairs), `accuracy_m?`, `pressure_hpa?`, `temp_c?`, `battery_temp_c?`. `ts` = window start; `dedup_key` = `trace:<window start>` |
+| `place` | a marked point: `kind` (`parking` / `place`), `label?`, `lat`, `lon`, `accuracy_m?`, `address?`, `auto` (true = detected parking), `mark_id`. `dedup_key` = `place:<mark id>` |
 
 ## Agent tools
 

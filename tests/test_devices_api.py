@@ -264,3 +264,45 @@ def test_coworker_eligible() -> None:
     assert not devices.coworker_eligible("call", {"direction": "incoming"}, kinds)
     assert not devices.coworker_eligible("notification", {"direction": "received"}, kinds)
     assert not devices.coworker_eligible("sms", {"direction": "received"}, ["call"])
+
+
+def test_trace_and_place_events(env: SimpleNamespace) -> None:
+    env.cfg.devices = DevicesConfig(retention_days=0, index_kinds=["place"])
+    with TestClient(api_server.create_app(env.cfg)) as client:
+        device_id, dev_auth = _register(client)
+        client.put(f"/v1/devices/{device_id}", json={"enabled_categories": ["trace", "place"]}, headers=dev_auth)
+        trace = {
+            "kind": "trace",
+            "ts": 1_764_000_000_000,
+            "dedup_key": "trace:1764000000000",
+            "payload": {
+                "window_s": 900,
+                "samples": 31,
+                "motion": {"walking": 720, "still": 180},
+                "distance_m": 1140,
+                "steps": 1400,
+                "path": [[45.4642, 9.19], [45.4701, 9.19]],
+            },
+        }
+        place = {
+            "kind": "place",
+            "ts": 1_764_000_100_000,
+            "dedup_key": "place:7",
+            "payload": {"kind": "parking", "lat": 45.4642, "lon": 9.19, "address": "Via Roma 12, Milano", "auto": False, "mark_id": 7},
+        }
+        res = client.post(f"/v1/devices/{device_id}/events", json={"events": [trace, place]}, headers=dev_auth)
+        assert res.json() == {"accepted": 2, "duplicates": 0, "rejected": 0}
+
+    assert env.indexed == [("phone_place", env.indexed[0][1], "Parked at Via Roma 12, Milano (45.4642,9.19)")]
+
+
+def test_trace_and_place_text() -> None:
+    text = devices.trace_summary(
+        {"motion": {"vehicle": 600, "walking": 120, "still": 20}, "distance_m": 6400, "path": [[45.0, 9.0]]}
+    )
+    assert text == "Movement: walking 2 min, in a vehicle 10 min; 6.4 km; near 45.0,9.0"
+    assert devices.trace_summary({}) == "Movement: no data"
+    assert devices.place_summary({"kind": "parking", "auto": True, "lat": 1, "lon": 2}) == "Parking detected at (1,2)"
+    assert devices.place_summary({"kind": "place", "label": "palestra", "lat": 1, "lon": 2, "address": "Via X"}) == (
+        "Marked place palestra at Via X (1,2)"
+    )

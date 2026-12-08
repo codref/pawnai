@@ -26,7 +26,9 @@ from pawn_agent.utils.db import Device, DeviceCommand, KnowledgeChunk, PhoneEven
 
 logger = logging.getLogger(__name__)
 
-EVENT_KINDS: tuple[str, ...] = ("call", "sms", "notification", "location", "status")
+EVENT_KINDS: tuple[str, ...] = (
+    "call", "sms", "notification", "location", "status", "trace", "place",
+)
 _MAX_TEXT = 4000
 _MAX_KEY = 200
 
@@ -322,7 +324,58 @@ def event_text(kind: str, payload: dict[str, Any], text: Optional[str]) -> str:
         app = payload.get("app") or payload.get("package") or ""
         parts = [p for p in (payload.get("title"), payload.get("text")) if p]
         return f"Notification {app}: {' — '.join(str(p) for p in parts)}".strip()[:_MAX_TEXT]
+    if kind == "trace":
+        return trace_summary(payload)
+    if kind == "place":
+        return place_summary(payload)
     return ""
+
+
+def _minutes(seconds: Any) -> int:
+    try:
+        return int(round(float(seconds) / 60.0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _num(value: Any) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def trace_summary(payload: dict[str, Any]) -> str:
+    """"Movement: walking 12 min, still 3 min; 1.1 km; 1400 steps; near 45.4642,9.1900"."""
+    motion = payload.get("motion") or {}
+    parts = []
+    if isinstance(motion, dict):
+        for state in ("walking", "vehicle", "still"):
+            minutes = _minutes(motion.get(state))
+            if minutes:
+                parts.append(f"{'in a vehicle' if state == 'vehicle' else state} {minutes} min")
+    bits = [", ".join(parts)] if parts else []
+    distance = _num(payload.get("distance_m"))
+    if distance:
+        bits.append(f"{distance / 1000:.1f} km" if distance >= 1000 else f"{int(distance)} m")
+    steps = _num(payload.get("steps"))
+    if steps:
+        bits.append(f"{int(steps)} steps")
+    path = payload.get("path") or []
+    if isinstance(path, list) and path and isinstance(path[-1], list) and len(path[-1]) >= 2:
+        bits.append(f"near {path[-1][0]},{path[-1][1]}")
+    return ("Movement: " + "; ".join(bits)).strip()[:_MAX_TEXT] if bits else "Movement: no data"
+
+
+def place_summary(payload: dict[str, Any]) -> str:
+    """"Parked at Via Roma 12, Milano (45.46420,9.19000)" / "Marked place gym at …"."""
+    where = payload.get("address") or ""
+    coords = f"({payload.get('lat')},{payload.get('lon')})"
+    at = f"{where} {coords}".strip()
+    if str(payload.get("kind") or "") == "parking":
+        lead = "Parking detected" if payload.get("auto") else "Parked"
+        return f"{lead} at {at}"[:_MAX_TEXT]
+    label = payload.get("label") or "a place"
+    return f"Marked place {label} at {at}"[:_MAX_TEXT]
 
 
 # Directions that can carry a follow-up for the user (see coworker_eligible).

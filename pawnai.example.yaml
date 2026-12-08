@@ -318,7 +318,9 @@ devices:
   # Phone bridge: pawn-assistant (Android) pushes opt-in context and runs
   # phone tools. See docs/PHONE_BRIDGE.md. Needs migration 0024.
   retention_days: 90
-  # Event kinds embedded into knowledge_chunks as phone_<kind>.
+  # Event kinds embedded into knowledge_chunks as phone_<kind>. Add `place`
+  # (parking spots and named places) or `trace` (15-minute movement summaries)
+  # to make sensor recording searchable.
   index_kinds: [sms, notification, call]
   # Feed new received SMS / missed calls into the coworker pipeline (Items,
   # Today.md) so follow-ups get extracted. Needs coworker.enabled. Off by

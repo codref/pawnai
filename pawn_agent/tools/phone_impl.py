@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from pawn_agent.utils.db import Device, PhoneEvent
 from pawn_core.database import get_engine
 
-_KINDS = ("call", "sms", "notification", "location", "status")
+_KINDS = ("call", "sms", "notification", "location", "status", "trace", "place")
 _SINCE_RE = re.compile(r"^\s*(\d+)\s*([mhdw])\s*$", re.IGNORECASE)
 _UNITS = {"m": "minutes", "h": "hours", "d": "days", "w": "weeks"}
 
@@ -83,6 +83,14 @@ def format_event(row: PhoneEvent, tz: ZoneInfo) -> str:
             if p.get(key):
                 bits.append(f"{key} {p[key]}")
         return f"{when} status {', '.join(bits) or row.text or ''}"
+    if row.kind == "trace":
+        from pawn_server.core.devices import trace_summary  # noqa: PLC0415
+
+        return f"{when} {trace_summary(p)}"
+    if row.kind == "place":
+        from pawn_server.core.devices import place_summary  # noqa: PLC0415
+
+        return f"{when} {place_summary(p)}"
     return f"{when} {row.kind} {row.text or ''}"
 
 
