@@ -245,3 +245,18 @@ def test_bare_tool_call_detects_commands_written_as_prose() -> None:
     assert not bare_tool_call("You had three sessions this week.", names)
     assert not bare_tool_call("```run\nsessions_list\n```", names)
     assert not bare_tool_call("session_analyze --session-id x", [])
+
+
+def test_map_block_in_spoken_part_goes_to_screen() -> None:
+    from pawn_agent.core.voice_profile import split_voice_reply
+
+    block = '```pawn-block\n{"type":"map","points":[{"lat":45,"lon":7}]}\n```'
+    # Only the block: speech says "on the screen", the block is shown.
+    speech, screen, _ = split_voice_reply(block, "it")
+    assert screen == block and speech == "Ti ho messo i dettagli sullo schermo."
+    # Text plus block, no [[SCREEN]]: text is spoken, block shown.
+    speech, screen, _ = split_voice_reply(f"La macchina è in Via Roma.\n\n{block}", "it")
+    assert speech == "La macchina è in Via Roma." and screen == block
+    # Block after [[SCREEN]] stays where it is, next to the other details.
+    speech, screen, _ = split_voice_reply(f"Eccola. [[SCREEN]] Via Roma 1\n{block}", "it")
+    assert speech == "Eccola." and screen == f"Via Roma 1\n{block}"

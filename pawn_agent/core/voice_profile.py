@@ -122,6 +122,8 @@ def parse_access(raw: str | None) -> Access:
 
 CONTROLS = ("end", "lock")
 _SCREEN_RE = re.compile(r"\[\[\s*SCREEN\s*\]\]", re.I)
+# Screen-only blocks (a map from phone_places, a table…): never spoken, always shown.
+_BLOCK_FENCE_RE = re.compile(r"```pawn-block[ \t]*\n.*?\n```", re.S)
 
 # Asked once when a voice turn ended on tool results with no answer to speak.
 VOICE_NUDGE = {
@@ -174,6 +176,11 @@ def split_voice_reply(
     """
     m = _SCREEN_RE.search(body or "")
     spoken, screen = (body[: m.start()], body[m.end():]) if m else (body or "", "")
+    # A pawn-block written in the spoken part would be dropped by fit_speech: move it.
+    blocks = _BLOCK_FENCE_RE.findall(spoken)
+    if blocks:
+        spoken = _BLOCK_FENCE_RE.sub("", spoken)
+        screen = "\n\n".join([screen.strip(), *blocks]).strip()
     spoken, c1 = extract_controls(spoken)
     screen, c2 = extract_controls(screen)
     controls = list(dict.fromkeys(c1 + c2))
