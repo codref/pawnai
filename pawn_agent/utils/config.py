@@ -531,6 +531,16 @@ class PortalConfig(BaseModel):
     link_preview: LinkPreviewConfig = Field(default_factory=LinkPreviewConfig)
 
 
+class SessionsConfig(BaseModel):
+    """``sessions:`` — diarization session management (rename, trash)."""
+
+    # Days a trashed session stays restorable before it is purged for good
+    # (DB rows, vault transcript note, S3 audio). 0 purges on the next pass.
+    trash_days: int = 30
+    # Seconds between purge passes in ``pawn-server serve`` (0 disables the loop).
+    purge_interval_seconds: int = 3600
+
+
 class PlannerConfig(BaseModel):
     """``planner:`` — day view event atoms (Outlook clip / manual)."""
 
@@ -1036,6 +1046,7 @@ class AgentConfig(PawnConfig):
     tts: TtsConfig = Field(default_factory=TtsConfig)
     planner: PlannerConfig = Field(default_factory=PlannerConfig)
     portal: PortalConfig = Field(default_factory=PortalConfig)
+    sessions: SessionsConfig = Field(default_factory=SessionsConfig)
     devices: DevicesConfig = Field(default_factory=DevicesConfig)
     browse: BrowseConfig = Field(default_factory=BrowseConfig)
     edge: EdgeConfig = Field(default_factory=EdgeConfig)

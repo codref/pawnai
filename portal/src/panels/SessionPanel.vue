@@ -23,6 +23,7 @@ import { filterTurns } from "@/lib/transcript";
 import { speakerColor } from "@/lib/speakers";
 import { vTarget, type Target } from "@/lib/targets";
 import { askAbout, type ActionContext } from "@/lib/actions";
+import { purgeLabel, purgeSessionDialog, renameSessionDialog, restoreSession, trashSessions } from "@/lib/sessionTrash";
 import { linkFor, openChat, openDay, openFile, router, sessionRoute } from "@/router";
 import { useFilesStore } from "@/stores/files";
 import { useInboxStore } from "@/stores/inbox";
@@ -184,6 +185,40 @@ async function toggleMute(): Promise<void> {
     ? await inbox.unmuteSource("session", d.session_id, label)
     : await inbox.muteSource("session", d.session_id, label);
   if (ok) await reload();
+}
+
+async function renameThis(): Promise<void> {
+  const d = detail.value;
+  if (!d) return;
+  if (await renameSessionDialog(d.session_id, d.title || d.session_id, d.auto_title)) {
+    sessions.touch(d.session_id);
+    await reload();
+  }
+}
+
+async function trashThis(): Promise<void> {
+  const d = detail.value;
+  if (!d) return;
+  await trashSessions([d.session_id], d.title || d.session_id, () => {
+    sessions.touch(d.session_id);
+    void reload();
+  });
+}
+
+async function restoreThis(): Promise<void> {
+  if (await restoreSession(props.id)) {
+    sessions.touch(props.id);
+    await reload();
+  }
+}
+
+async function purgeThis(): Promise<void> {
+  const d = detail.value;
+  if (!d) return;
+  if (await purgeSessionDialog(d.session_id, d.title || d.session_id)) {
+    sessions.touch(d.session_id);
+    tabs.close(props.tabId);
+  }
 }
 
 async function reload(): Promise<void> {
@@ -422,6 +457,12 @@ watch(
   { immediate: true },
 );
 watch(() => props.id, () => void reload());
+watch(
+  () => sessions.changed,
+  (change) => {
+    if (change.id === props.id || change.id === "*") void reload();
+  },
+);
 watch(() => detail.value?.processing, armPoll);
 watch([time, currentId, visibleTurns], async () => {
   await nextTick();
@@ -487,11 +528,14 @@ onBeforeUnmount(() => {
   <div v-else class="column no-wrap full-height" tabindex="0" :data-tab="tabId" @keydown="onKey">
     <div v-target="target" class="row items-center q-px-md q-py-sm border-b">
       <div class="col" style="min-width: 0">
-        <div class="text-subtitle1 ellipsis">{{ detail?.title || id }}</div>
+        <div class="text-subtitle1 ellipsis title-edit" title="Double-click to rename" @dblclick="renameThis">
+          {{ detail?.title || id }}
+        </div>
         <div class="text-caption text-muted row items-center q-gutter-x-sm">
           <span>{{ when(detail?.created_at) }}</span>
           <span>{{ formatTalk(detail?.duration_seconds ?? duration) }}</span>
-          <StatusBadge v-if="detail?.muted" kind="neutral" icon="volume_off" label="muted" />
+          <StatusBadge v-if="detail?.deleted_at" kind="warn" icon="delete" label="in trash" />
+          <StatusBadge v-else-if="detail?.muted" kind="neutral" icon="volume_off" label="muted" />
           <StatusBadge v-if="detail?.processing" kind="info" busy label="processing" />
           <StatusBadge v-else-if="detail?.needs_speakers" kind="warn" label="needs training" />
           <StatusBadge v-else-if="detail?.speakers_trained" kind="ok" label="trained" />
@@ -537,17 +581,37 @@ onBeforeUnmount(() => {
             <q-item v-close-popup clickable @click="copyLink">
               <q-item-section>Copy link</q-item-section>
             </q-item>
+            <q-item v-close-popup clickable :disable="!detail" @click="renameThis">
+              <q-item-section>Rename…</q-item-section>
+            </q-item>
             <q-separator />
-            <q-item v-close-popup clickable @click="toggleMute">
+            <q-item v-if="!detail?.deleted_at" v-close-popup clickable @click="toggleMute">
               <q-item-section>{{ detail?.muted ? "Unmute session" : "Mute session" }}</q-item-section>
               <q-tooltip v-if="!detail?.muted" anchor="center left" self="center right">
                 Not important: its items, observations and orphaned subjects leave the Inbox and boards
               </q-tooltip>
             </q-item>
+            <q-item v-if="detail?.deleted_at" v-close-popup clickable @click="restoreThis">
+              <q-item-section>Restore from trash</q-item-section>
+            </q-item>
+            <q-item v-else v-close-popup clickable :disable="!detail" @click="trashThis">
+              <q-item-section class="text-negative">Move to trash</q-item-section>
+            </q-item>
+            <q-item v-if="detail?.deleted_at" v-close-popup clickable @click="purgeThis">
+              <q-item-section class="text-negative">Delete forever…</q-item-section>
+            </q-item>
           </q-list>
         </q-menu>
       </q-btn>
     </div>
+
+    <q-banner v-if="detail?.deleted_at" dense class="pawn-banner danger">
+      This session is in the trash: hidden from lists and search, {{ purgeLabel(detail.purge_after) }}.
+      <template #action>
+        <q-btn flat no-caps icon="restore_from_trash" label="Restore" @click="restoreThis" />
+        <q-btn flat no-caps icon="delete_forever" label="Delete forever" @click="purgeThis" />
+      </template>
+    </q-banner>
 
     <q-banner v-if="banner > 0" dense class="pawn-banner warn">
       Reidentify {{ banner }} other session{{ banner === 1 ? "" : "s" }} with unknown speakers
@@ -718,6 +782,9 @@ onBeforeUnmount(() => {
 <style scoped>
 .border-b {
   border-bottom: 1px solid var(--pawn-border);
+}
+.title-edit {
+  cursor: text;
 }
 .strip {
   position: relative;

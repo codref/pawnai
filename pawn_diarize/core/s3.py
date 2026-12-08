@@ -363,6 +363,11 @@ class S3Client:
         head = self._client.head_object(Bucket=target_bucket, Key=object_key)
         return int(head.get("ContentLength") or 0)
 
+    def delete_object(self, object_key: str, bucket: Optional[str] = None) -> None:
+        """Delete one object (missing keys are not an error on S3)."""
+        target_bucket = bucket if bucket is not None else self._config.bucket
+        self._client.delete_object(Bucket=target_bucket, Key=object_key)
+
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Context manager: resolve s3:// paths to temporary local files

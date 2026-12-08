@@ -10,14 +10,23 @@ def list_session_candidates_impl(
     cfg: AgentConfig,
     name_filter: str = "",
     limit: int = 10,
+    *,
+    include_trashed: bool = False,
 ) -> list[SessionCandidate]:
-    """Return structured conversation session candidates from the database."""
+    """Return structured conversation session candidates from the database.
+
+    Sessions in the trash (``session_meta.deleted_at``) are left out unless
+    *include_trashed*. A user title (``session_meta.title``) wins over the
+    analysis title.
+    """
     from sqlalchemy import func, select
     from sqlalchemy.orm import Session
 
+    from pawn_agent.core.session_lifecycle import meta_for, trashed_ids
     from pawn_agent.utils.db import SessionAnalysis, TranscriptionSegment, get_engine
 
     name_filter_clean = name_filter.strip()
+    hidden = set() if include_trashed else trashed_ids(cfg.db_dsn)
 
     stmt = (
         select(
@@ -35,6 +44,8 @@ def list_session_candidates_impl(
 
     if name_filter_clean:
         stmt = stmt.where(TranscriptionSegment.session_id.ilike(f"%{name_filter_clean}%"))
+    if hidden:
+        stmt = stmt.where(TranscriptionSegment.session_id.not_in(sorted(hidden)))
 
     stmt = stmt.limit(limit)
 
@@ -51,6 +62,7 @@ def list_session_candidates_impl(
             for analysis in analysis_rows:
                 if analysis.session_id and analysis.session_id not in analyses_by_session:
                     analyses_by_session[str(analysis.session_id)] = analysis
+    metas = meta_for(cfg.db_dsn, session_ids)
 
     candidates: list[SessionCandidate] = []
     for row in rows:
@@ -63,7 +75,8 @@ def list_session_candidates_impl(
         candidates.append(
             SessionCandidate(
                 session_id=session_id,
-                title=analysis.title if analysis else None,
+                title=(metas.get(session_id) or {}).get("title")
+                or (analysis.title if analysis else None),
                 updated_at=updated_at,
                 created_at=getattr(row, "created_at", None),
                 summary=analysis.summary if analysis else None,

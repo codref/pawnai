@@ -46,7 +46,13 @@ CONVERSE = Skill(
         "```run\n"
         "session_delete --session-id <id> --confirm <id>\n"
         "```\n"
+        "This moves it to the trash (restorable); add --permanent only when "
+        "the user explicitly asks to delete it for good right now.\n"
         "Never call session_delete without that matching confirmation.\n"
+        "To rename a session (its display title):\n"
+        "```run\n"
+        "session_rename --session-id <id> --title \"New title\"\n"
+        "```\n"
         "Do NOT pass --save / do NOT call note_write unless the user "
         "explicitly asks to save or push to vault notes.\n"
         "If they ask for a (deep) analysis AND vault save, resolve a real "
@@ -81,7 +87,7 @@ SESSIONS = Skill(
     prompt=(
         "Active skill: sessions.\n"
         "Use sessions_list / session_transcript / session_analyze / "
-        "session_screenshots / session_relabel / session_delete / "
+        "session_screenshots / session_relabel / session_rename / session_delete / "
         "speakers_list / speakers_show / speaker_enroll / session_reidentify / "
         "people_show / people_ensure / people_append via ```run blocks.\n"
         "When the user asks who a speaker is, call people_show (vault bio) and "
@@ -112,7 +118,12 @@ SESSIONS = Skill(
         "session_delete --session-id <id> --confirm <id>\n"
         "```\n"
         "(--confirm must exactly equal --session-id). Never delete without "
-        "that confirmation.\n"
+        "that confirmation. It goes to the trash and can be restored; pass "
+        "--permanent only when the user asks to delete it for good now.\n"
+        "To rename a session (display title, the id stays):\n"
+        "```run\n"
+        "session_rename --session-id <id> --title \"New title\"\n"
+        "```\n"
         "Screenshots taken during a session are listed with:\n"
         "```run\n"
         "session_screenshots --session-id <id>\n"
@@ -129,6 +140,7 @@ SESSIONS = Skill(
         "session_analyze",
         "session_screenshots",
         "session_relabel",
+        "session_rename",
         "session_delete",
         "speakers_list",
         "speakers_show",

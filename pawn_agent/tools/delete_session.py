@@ -1,24 +1,17 @@
-"""Delete a diarization session (``session_delete`` CliTool)."""
+"""Delete a diarization session (``session_delete`` CliTool).
+
+By default the session goes to the trash (restorable for
+``sessions.trash_days``); ``permanent=True`` purges it at once. See
+``pawn_agent/core/session_lifecycle.py``.
+"""
 
 from __future__ import annotations
 
-from sqlalchemy import delete
-from sqlalchemy.orm import Session
-
+from pawn_agent.core import session_lifecycle as lc
 from pawn_agent.utils.config import AgentConfig
-from pawn_agent.utils.db import GraphTriple, SessionAnalysis, TranscriptionSegment, get_engine
-from pawn_core.database import SessionCapture
-from pawn_diarize.core.database import SessionState
 
 
-def delete_session_impl(cfg: AgentConfig, session_id: str, confirm: str) -> str:
-    """Permanently delete PostgreSQL diarization data for *session_id*.
-
-    Requires *confirm* to equal *session_id* exactly (in-chat confirmation gate).
-    Deletes segments, analyses, session_state, graph triples, and session
-    captures in one transaction. Does not touch sallm chat memory, agent_runs,
-    schedules, speaker_names, or embeddings.
-    """
+def _check_confirm(session_id: str, confirm: str) -> str:
     session_id_clean = session_id.strip()
     confirm_clean = confirm.strip()
     if not session_id_clean:
@@ -28,46 +21,37 @@ def delete_session_impl(cfg: AgentConfig, session_id: str, confirm: str) -> str:
             f"confirmation mismatch: --confirm must exactly equal --session-id "
             f"({session_id_clean!r}); got {confirm_clean!r}"
         )
+    return session_id_clean
 
-    with Session(get_engine(cfg.db_dsn)) as db:
-        seg_result = db.execute(
-            delete(TranscriptionSegment).where(TranscriptionSegment.session_id == session_id_clean)
-        )
-        analysis_result = db.execute(
-            delete(SessionAnalysis).where(SessionAnalysis.session_id == session_id_clean)
-        )
-        state_result = db.execute(
-            delete(SessionState).where(SessionState.session_id == session_id_clean)
-        )
-        triples_result = db.execute(
-            delete(GraphTriple).where(GraphTriple.session_id == session_id_clean)
-        )
-        capture_result = db.execute(
-            delete(SessionCapture).where(SessionCapture.session_id == session_id_clean)
-        )
-        db.commit()
 
-    try:
-        from pawn_core.knowledge_index import delete_source  # noqa: PLC0415
+def delete_session_impl(
+    cfg: AgentConfig, session_id: str, confirm: str, *, permanent: bool = False
+) -> str:
+    """Trash (default) or permanently purge *session_id*.
 
-        delete_source(cfg.db_dsn, session_id_clean)
-    except Exception:
-        pass
-
-    segments = int(getattr(seg_result, "rowcount", 0) or 0)
-    analyses = int(getattr(analysis_result, "rowcount", 0) or 0)
-    states = int(getattr(state_result, "rowcount", 0) or 0)
-    triples = int(getattr(triples_result, "rowcount", 0) or 0)
-    captures = int(getattr(capture_result, "rowcount", 0) or 0)
-
-    total = segments + analyses + states + triples + captures
-    if total == 0:
+    Requires *confirm* to equal *session_id* exactly (in-chat confirmation gate).
+    """
+    sid = _check_confirm(session_id, confirm)
+    if not permanent:
+        out = lc.trash_session(cfg, sid)
+        purge_day = str(out.get("purge_after") or "")[:10]
         return (
-            f"No matching rows for session '{session_id_clean}' " "(already gone or never stored)."
+            f"Moved session '{sid}' to the trash. It can be restored until {purge_day} "
+            "(portal Sessions → Trash, or `pawn-server sessions trash restore`), "
+            "then it is deleted for good."
         )
-    return (
-        f"Deleted session '{session_id_clean}': "
-        f"{segments} segment(s), {analyses} analysis row(s), "
-        f"{states} session_state row(s), {triples} graph triple(s), "
-        f"{captures} capture(s)."
-    )
+    report = lc.purge_session(cfg, sid)
+    deleted = {k: v for k, v in report["deleted"].items() if v}
+    if not deleted:
+        return f"No matching rows for session '{sid}' (already gone or never stored)."
+    parts = ", ".join(f"{v} {k.replace('_', ' ')}" for k, v in deleted.items())
+    tail = f" Warnings: {'; '.join(report['errors'])}" if report["errors"] else ""
+    return f"Permanently deleted session '{sid}': {parts}.{tail}"
+
+
+def rename_session_impl(cfg: AgentConfig, session_id: str, title: str) -> str:
+    """Set (or reset with an empty title) the display title of a session."""
+    out = lc.set_title(cfg.db_dsn, session_id, title or None)
+    if out.get("title"):
+        return f"Session '{out['session_id']}' is now titled {out['title']!r}."
+    return f"Session '{out['session_id']}' uses its automatic title again."

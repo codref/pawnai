@@ -81,7 +81,7 @@ Domain logic stays in `pawn_agent/tools/*_impl`. Production path uses **CliTools
 Migrated CliTools: `sessions_list`, `session_transcript`, `session_analyze`,
 `session_screenshots`, `session_delete`, `session_relabel`, `speakers_list`,
 `speakers_show`, `speakers_update`, `speaker_enroll`, `session_reidentify`,
-`people_show`, `people_ensure`, `people_append`, `note_read`, `note_search`,
+`people_show`, `people_ensure`, `people_append`, `session_rename`, `note_read`, `note_search`,
 `note_write`, `note_append`, `capture_update`, `event_prep_update`,
 `event_upsert`, `planner_day`, `check_update`, `task_commit`, `day_plan_update`, `task_update`,
 `schedule_propose`,
@@ -102,10 +102,19 @@ never dump tool errors into vault notes.
 (skill `vault_tasks`). Write guards: free write under `Pawn/`; outside that
 root only with `pawn: editable`; never `.obsidian/`.
 
-`session_delete` permanently wipes diarization DB rows (segments, analyses,
-`session_state`, graph triples, `session_captures`) for one session name. It always requires
-`--confirm` to exactly match `--session-id`; the agent must ask the user
-in chat before calling. It does not clear sallm chat memory or vault notes.
+`session_delete` moves one session to the trash (soft delete: `session_meta`,
+migration 0052, hidden from every list built on `list_session_candidates_impl`,
+items muted through a source mute); `--permanent` purges it now. After
+`sessions.trash_days` (default 30) the `session_trash` loop in `serve` purges it
+for good: DB rows, coworker items, emergence rows, knowledge chunks, the vault
+transcript note and S3 audio no other session uses
+(`pawn_agent/core/session_lifecycle.py`). It always requires `--confirm` to
+exactly match `--session-id`; the agent must ask the user in chat before calling.
+`session_rename` sets the display title (`session_meta.title`, wins over the
+analysis title; the id never changes). Portal: rename / trash / Trash view in the
+Sessions tab; API `PATCH|DELETE /v1/sessions/{id}`, `/restore`, `/purge?confirm=`,
+`GET|POST /v1/sessions/trash`, `POST /v1/sessions/trash/empty`; CLI
+`pawn-server sessions rename|trash …`. Tests: `tests/test_session_lifecycle.py`.
 
 `session_relabel` renames a speaker across one session (`--from SPEAKER_00
 --to Davide` or a wrong display name). Updates transcript labels,
@@ -160,6 +169,7 @@ Durable schedules are in `pawn_agent/core/scheduler.py` and DB models in `pawn_a
 - `pawn-server serve` starts API/queue/scheduler/Matrix/vault-watcher according to config and flags; `--scheduler-only` / `--matrix-only` / `--vault-watcher-only` run a single worker.
 - CLI management is under `pawn-server schedules`: `list`, `show`, `proposals`, `approve`, `reject`, `pause`, `resume`, `cancel`.
 - Portal maintenance is under `pawn-server portal`: `import` (`--dry-run`, `--prefix`, `--all`, `--folder`, `--tag`, `--limit`).
+- Sessions are under `pawn-server sessions`: `rename ID [TITLE]`, `trash list|add|restore|purge` (`pawn_server/cli/sessions_commands.py`).
 - Backups are under `pawn-server backup`: `run [--dry-run|--only|--include-secrets|--no-upload]`, `list`, `verify`, `restore --confirm`, `prune` (`pawn_server/cli/backup_commands.py`, docs/BACKUP.md).
 - Speech is under `pawn-server tts`: `check [--load]`, `say`, `voices list|show|add|try|remove` (`pawn_server/cli/tts_commands.py`, docs/TTS.md).
 - Queue admin is under `pawn-server queue`: `stats`, `pause`, `resume`, `empty`.

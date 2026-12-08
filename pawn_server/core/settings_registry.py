@@ -1109,6 +1109,24 @@ FIELDS: list[SettingField] = [
         apply="restart",
         min=0,
     ),
+    SettingField(
+        "sessions.trash_days",
+        "Session trash retention (days)",
+        "portal",
+        "int",
+        "Days a trashed session stays restorable before it is deleted for good "
+        "(transcript, analyses, items, vault note and audio). 0 purges on the next pass.",
+        min=0,
+    ),
+    SettingField(
+        "sessions.purge_interval_seconds",
+        "Session trash purge interval (s)",
+        "portal",
+        "int",
+        "Seconds between purge passes of the session trash. 0 disables the loop.",
+        apply="restart",
+        min=0,
+    ),
 ]
 
 BY_PATH: dict[str, SettingField] = {f.path: f for f in FIELDS}

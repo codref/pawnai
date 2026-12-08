@@ -144,6 +144,9 @@ import {
   type PlannerRange,
   type SessionAudioUrls,
   type SessionDetail,
+  type SessionPurgeResult,
+  type SessionTrashPage,
+  type SessionTrashState,
   type SessionEnrollBody,
   type SessionExtractResult,
   type SessionLabel,
@@ -1779,7 +1782,7 @@ export class MockApi implements PortalApi {
         modified: this.files.get(k)?.modified ?? this.blobModified.get(k) ?? null,
       }));
     const sessions = this.sessionRows
-      .filter((row) => !tags.length && (hit(row.title) || hit(row.summary ?? "") || hit(row.session_id)))
+      .filter((row) => !row.deleted_at && !tags.length && (hit(row.title) || hit(row.summary ?? "") || hit(row.session_id)))
       .map((row) => ({
         session_id: row.session_id,
         title: row.title,
@@ -3175,7 +3178,7 @@ export class MockApi implements PortalApi {
 
   async listSessions(params: ListSessionsParams = {}): Promise<SessionsPage> {
     await sleep(30);
-    let rows = this.sessionRows.map((s) => this.sessionView(s));
+    let rows = this.sessionRows.filter((s) => !s.deleted_at).map((s) => this.sessionView(s));
     const tags = new Map<string, number>();
     let needs = 0;
     const speakers = new Map<string, number>();
@@ -3372,6 +3375,96 @@ export class MockApi implements PortalApi {
     row.needs_speakers = trained ? false : row.unmapped_count! > 0 && !trained;
     if (trained) row.needs_speakers = false;
     return { session_id: id, speakers_trained: trained, needs_speakers: row.needs_speakers };
+  }
+
+  private trashState(row: SessionDetail): SessionTrashState {
+    return {
+      session_id: row.session_id,
+      title: row.title_user ? row.title : null,
+      deleted_at: row.deleted_at ?? null,
+      purge_after: row.purge_after ?? null,
+    };
+  }
+
+  async renameSession(id: string, title: string | null): Promise<SessionTrashState> {
+    await sleep(20);
+    const row = this.requireSession(id);
+    if (row.auto_title == null) row.auto_title = row.title;
+    const text = (title ?? "").replace(/\s+/g, " ").trim();
+    row.title = text || row.auto_title || row.session_id;
+    row.title_user = Boolean(text);
+    return this.trashState(row);
+  }
+
+  async trashSession(id: string): Promise<SessionTrashState> {
+    await sleep(20);
+    const row = this.requireSession(id);
+    if (!row.deleted_at) {
+      const now = new Date();
+      row.deleted_at = now.toISOString();
+      row.purge_after = new Date(now.getTime() + 30 * 86_400_000).toISOString();
+      row.muted = true;
+    }
+    return this.trashState(row);
+  }
+
+  async trashSessions(ids: string[]): Promise<{ trashed: string[]; errors: Record<string, string> }> {
+    const trashed: string[] = [];
+    const errors: Record<string, string> = {};
+    for (const id of ids) {
+      try {
+        await this.trashSession(id);
+        trashed.push(id);
+      } catch (e) {
+        errors[id] = String(e);
+      }
+    }
+    return { trashed, errors };
+  }
+
+  async restoreSession(id: string): Promise<SessionTrashState> {
+    await sleep(20);
+    const row = this.requireSession(id);
+    if (!row.deleted_at) throw new HttpError(404, `Session ${id} is not in the trash`);
+    row.deleted_at = null;
+    row.purge_after = null;
+    row.muted = false;
+    return this.trashState(row);
+  }
+
+  async listSessionTrash(): Promise<SessionTrashPage> {
+    await sleep(20);
+    const now = Date.now();
+    const data = this.sessionRows
+      .filter((row) => row.deleted_at)
+      .sort((a, b) => (b.deleted_at ?? "").localeCompare(a.deleted_at ?? ""))
+      .map((row) => ({
+        session_id: row.session_id,
+        title: row.title,
+        title_user: row.title_user,
+        deleted_at: row.deleted_at ?? null,
+        purge_after: row.purge_after ?? null,
+        days_left: row.purge_after ? Math.max(0, Math.ceil((Date.parse(row.purge_after) - now) / 86_400_000)) : null,
+        segments: row.segments ?? 0,
+        duration_seconds: row.duration_seconds ?? 0,
+        created_at: row.created_at ?? null,
+      }));
+    return { data, trash_days: 30 };
+  }
+
+  async purgeSession(id: string, confirm: string): Promise<SessionPurgeResult> {
+    await sleep(30);
+    if (confirm !== id) throw new HttpError(422, "confirm must equal the session id");
+    const row = this.requireSession(id);
+    this.sessionRows = this.sessionRows.filter((s) => s !== row);
+    this.transcripts.delete(id);
+    return { session_id: id, deleted: { segments: row.segments ?? 0 }, errors: [] };
+  }
+
+  async emptySessionTrash(): Promise<{ purged: string[]; failed: Record<string, string> }> {
+    const purged = this.sessionRows.filter((s) => s.deleted_at).map((s) => s.session_id);
+    for (const id of purged) await this.purgeSession(id, id);
+    return { purged, failed: {} };
   }
 
   async extractSession(id: string, body: { items?: boolean; people?: boolean } = {}): Promise<SessionExtractResult> {

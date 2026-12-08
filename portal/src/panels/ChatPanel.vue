@@ -30,6 +30,8 @@ import MarkdownView from "@/components/MarkdownView.vue";
 import AnnotationLayer from "@/components/AnnotationLayer.vue";
 import ChatComposer from "@/components/ChatComposer.vue";
 import PulseCard from "@/components/PulseCard.vue";
+import ChatScrollRail from "@/components/ChatScrollRail.vue";
+import { useChatReading } from "@/lib/chatScroll";
 import PulseDock from "@/components/PulseDock.vue";
 import { usePulsesStore } from "@/stores/pulses";
 
@@ -105,6 +107,8 @@ function loadPersistedImages(): void {
 }
 watch(messages, loadPersistedImages, { deep: false });
 let abort: AbortController | null = null;
+/** Reading position, unread tracking and the scroll rail's navigation. */
+const reading = useChatReading(props.id, scroller, messages);
 
 function toUi(m: ChatDetail["messages"][number]): UiMessage {
   return { key: m.id, id: m.id, seq: m.seq, role: m.role, content: m.content, context: m.context ?? {} };
@@ -204,7 +208,8 @@ async function load(): Promise<void> {
     chat.value = await api().getChat(props.id);
     messages.value = chat.value.messages.map(toUi);
     setTab({ title: chat.value.title || "New chat" });
-    await scrollToBottom();
+    // The scroller mounts once loading ends; its first resize restores the
+    // reading position (first unread, saved anchor, or the bottom).
   } catch (e) {
     loadError.value = e instanceof HttpError && e.status === 404 ? "This chat no longer exists." : errorText(e);
   } finally {
@@ -224,6 +229,7 @@ async function refreshMeta(): Promise<void> {
 }
 
 async function scrollToBottom(): Promise<void> {
+  reading.release();
   await nextTick();
   const el = scroller.value;
   if (el) el.scrollTop = el.scrollHeight;
@@ -319,6 +325,7 @@ async function send(attached: File[] = []): Promise<void> {
           if (m.role === "user") {
             u.id = m.id;
             u.seq = m.seq;
+            reading.markSeen(m.seq);
           } else {
             r.id = m.id;
             r.seq = m.seq;
@@ -514,6 +521,7 @@ watch(
     await nextTick();
     const el = scroller.value?.querySelector<HTMLElement>(`[data-mid="${req.messageId}"]`);
     if (!el) return;
+    reading.release();
     el.scrollIntoView({ block: "center", behavior: "smooth" });
     flashId.value = req.messageId;
     setTimeout(() => {
@@ -565,6 +573,15 @@ onMounted(async () => {
   }
 });
 
+/** Alt+↑/↓ step between messages, Alt+Home/End jump to the ends. */
+function onNavKey(e: KeyboardEvent): void {
+  if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  const go = { ArrowUp: reading.prev, ArrowDown: reading.next, Home: reading.top, End: reading.bottom }[e.key];
+  if (!go) return;
+  e.preventDefault();
+  go();
+}
+
 /** "Board from this chat": a board whose chat is this chat; it proposes the pins. */
 async function boardFromChat(): Promise<void> {
   const title = await promptText("Board from this chat", chat.value?.title || "", { label: "Board name" });
@@ -584,7 +601,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="column no-wrap full-height">
+  <div class="column no-wrap full-height" @keydown="onNavKey">
     <div v-if="loading" class="col flex flex-center"><q-spinner size="32px" /></div>
     <div v-else-if="loadError || !chat" class="col flex flex-center column text-muted">
       <q-icon name="error_outline" size="40px" />
@@ -659,7 +676,8 @@ onBeforeUnmount(() => {
         </q-btn>
       </div>
 
-      <div ref="scroller" class="col scroll q-px-md q-py-md">
+      <div class="col relative-position chat-body">
+        <div ref="scroller" class="absolute-full scroll q-px-md q-py-md chat-scroller" tabindex="-1">
         <div class="thread">
           <AnnotationLayer
             v-if="annotatedIds.length"
@@ -674,14 +692,17 @@ onBeforeUnmount(() => {
             <div class="q-mt-sm">Ask Pawn anything. Drag files from the right sidebar to add them as context.</div>
           </div>
 
+          <template v-for="m in messages" :key="m.key">
+          <div v-if="m.key === reading.newFrom.value && m !== messages[0]" class="new-divider q-mb-md">
+            <span>New</span>
+          </div>
           <div
-            v-for="m in messages"
             v-show="!folds.hidden.has(m.key)"
-            :key="m.key"
             v-target="messageTarget(m)"
             class="msg q-mb-md"
             :class="[`msg-${m.role}`, { flash: m.id && m.id === flashId }]"
             :data-mid="m.id ?? undefined"
+            :data-mkey="m.key"
           >
             <div v-if="m.role === 'user'" class="bubble-user">
               <div class="user-text" data-pawn-anchor-root>{{ m.content }}</div>
@@ -793,7 +814,10 @@ onBeforeUnmount(() => {
               </q-chip>
             </div>
           </div>
+          </template>
         </div>
+        </div>
+        <ChatScrollRail :reading="reading" />
       </div>
 
       <ChatComposer
@@ -872,6 +896,32 @@ details summary {
   max-height: 160px;
   object-fit: cover;
   border: 1px solid color-mix(in srgb, var(--pawn-neon, #5ce1ff) 40%, transparent);
+}
+.chat-body {
+  min-height: 0;
+}
+.chat-scroller {
+  /* Room for the scroll rail beside the native scrollbar. */
+  padding-right: 48px;
+  outline: none;
+}
+.new-divider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--pawn-unseen);
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+.new-divider::before,
+.new-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--pawn-unseen);
+  opacity: 0.6;
 }
 .msg {
   border-radius: 8px;

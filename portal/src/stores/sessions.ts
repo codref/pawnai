@@ -2,7 +2,7 @@
 // unfiltered facet, so a search or date range does not change the badge.
 import { defineStore } from "pinia";
 import { ref } from "vue";
-import { api, type SessionFacets, type SessionSummary } from "@/api";
+import { api, type SessionFacets, type SessionSummary, type TrashedSession } from "@/api";
 import { errorText } from "@/lib/errors";
 import { useFilesStore } from "./files";
 
@@ -40,6 +40,13 @@ export const useSessionsStore = defineStore("sessions", () => {
   const selected = ref<string[]>([]);
   /** Session tab that should focus the speakers rail on the next open. */
   const focusRail = ref("");
+  /** The list shows the trash instead of live sessions. */
+  const showTrash = ref(false);
+  const trashRows = ref<TrashedSession[]>([]);
+  const trashDays = ref(30);
+  const trashLoading = ref(false);
+  /** Bumped when a session is renamed, trashed, restored or purged ("*" = several). */
+  const changed = ref<{ id: string; at: number }>({ id: "", at: 0 });
   let stop: (() => void) | null = null;
   let seq = 0;
   let browsing = false;
@@ -93,7 +100,36 @@ export const useSessionsStore = defineStore("sessions", () => {
 
   function reload(): Promise<void> {
     selected.value = [];
+    if (showTrash.value) void loadTrash();
     return fetchPage(true);
+  }
+
+  async function loadTrash(): Promise<void> {
+    trashLoading.value = true;
+    try {
+      const page = await api().listSessionTrash();
+      trashRows.value = page.data;
+      trashDays.value = page.trash_days;
+    } catch (e) {
+      error.value = errorText(e);
+    } finally {
+      trashLoading.value = false;
+    }
+  }
+
+  function toggleTrash(on?: boolean): void {
+    showTrash.value = on ?? !showTrash.value;
+    selected.value = [];
+    if (showTrash.value) void loadTrash();
+  }
+
+  function touch(id: string): void {
+    changed.value = { id, at: Date.now() };
+  }
+
+  /** Patch one loaded row in place (rename) without a refetch. */
+  function patchRow(id: string, patch: Partial<SessionSummary>): void {
+    rows.value = rows.value.map((row) => (row.session_id === id ? { ...row, ...patch } : row));
   }
 
   function more(): Promise<void> {
@@ -150,6 +186,15 @@ export const useSessionsStore = defineStore("sessions", () => {
     done,
     selected,
     focusRail,
+    showTrash,
+    trashRows,
+    trashDays,
+    trashLoading,
+    loadTrash,
+    toggleTrash,
+    patchRow,
+    changed,
+    touch,
     refreshCount,
     reload,
     more,

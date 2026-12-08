@@ -24,6 +24,7 @@ from urllib.parse import quote
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session as OrmSession
 
+from pawn_agent.core.session_lifecycle import meta_for
 from pawn_agent.tools.list_sessions import list_session_candidates_impl
 from pawn_core.database import (
     SessionAnalysis,
@@ -395,6 +396,7 @@ def list_sessions_page(
     kinds = _session_kinds(cfg.db_dsn, session_ids)
     analyses = _load_analyses(cfg.db_dsn, session_ids)
     muted = _muted_sessions(cfg.db_dsn)
+    metas = meta_for(cfg.db_dsn, session_ids)
 
     enriched: list[dict[str, Any]] = []
     speaker_counts: dict[str, int] = {}
@@ -418,6 +420,7 @@ def list_sessions_page(
         row = {
             "session_id": cand.session_id,
             "title": title,
+            "title_user": bool((metas.get(cand.session_id) or {}).get("title")),
             "kind": kinds.get(cand.session_id, "manual"),
             "muted": cand.session_id in muted,
             "updated_at": (
@@ -607,7 +610,7 @@ def get_session(cfg: Any, session_id: str) -> dict[str, Any]:
     if not sid:
         raise SessionsApiError("session_id is required", status_code=422)
 
-    candidates = list_session_candidates_impl(cfg, name_filter=sid, limit=50)
+    candidates = list_session_candidates_impl(cfg, name_filter=sid, limit=50, include_trashed=True)
     cand = next((c for c in candidates if c.session_id == sid), None)
     if cand is None:
         # Still allow detail when segments exist but name filter missed.
@@ -685,6 +688,10 @@ def get_session(cfg: Any, session_id: str) -> dict[str, Any]:
         summary = analysis_row.summary
     if analysis_row is not None and title == sid and analysis_row.title:
         title = analysis_row.title
+    meta = meta_for(cfg.db_dsn, [sid]).get(sid) or {}
+    auto_title = (analysis_row.title if analysis_row is not None else None) or sid
+    if meta.get("title"):
+        title = str(meta["title"])
     open_counts = _open_item_counts(cfg.db_dsn, [sid])
     linked = _events_by_session(cfg, {sid}).get(sid)
     gallery_out: list[dict[str, Any]] = []
@@ -701,6 +708,10 @@ def get_session(cfg: Any, session_id: str) -> dict[str, Any]:
     return {
         "session_id": sid,
         "title": title,
+        "title_user": bool(meta.get("title")),
+        "auto_title": auto_title,
+        "deleted_at": meta.get("deleted_at"),
+        "purge_after": meta.get("purge_after"),
         "kind": _session_kinds(cfg.db_dsn, [sid]).get(sid, "manual"),
         "muted": sid in _muted_sessions(cfg.db_dsn),
         "updated_at": updated_at,

@@ -1258,6 +1258,8 @@ export interface SessionEventLink {
 export interface SessionSummary {
   session_id: string;
   title: string;
+  /** The title was set by the user (rename); else it comes from the analysis. */
+  title_user?: boolean;
   /** Muted: out of the Inbox, boards and night jobs until unmuted. */
   muted?: boolean;
   updated_at?: string | null;
@@ -1358,6 +1360,42 @@ export interface SessionDetail extends SessionSummary {
   analysis_path?: string | null;
   side_chats?: SessionSideChat[];
   processing?: boolean;
+  /** Title without the user's rename (analysis title or the id). */
+  auto_title?: string | null;
+  /** Set while the session is in the trash. */
+  deleted_at?: string | null;
+  purge_after?: string | null;
+}
+
+/** One session in the trash (``GET /v1/sessions/trash``). */
+export interface TrashedSession {
+  session_id: string;
+  title: string;
+  title_user?: boolean;
+  deleted_at: string | null;
+  purge_after: string | null;
+  days_left: number | null;
+  segments: number;
+  duration_seconds: number;
+  created_at?: string | null;
+}
+
+export interface SessionTrashPage {
+  data: TrashedSession[];
+  trash_days: number;
+}
+
+export interface SessionTrashState {
+  session_id: string;
+  title: string | null;
+  deleted_at: string | null;
+  purge_after: string | null;
+}
+
+export interface SessionPurgeResult {
+  session_id: string;
+  deleted: Record<string, number>;
+  errors: string[];
 }
 
 export interface TranscriptWord {
@@ -2619,6 +2657,15 @@ export interface PortalApi {
   setSessionTrained(id: string, trained?: boolean): Promise<Record<string, unknown>>;
   extractSession(id: string, body?: { items?: boolean; people?: boolean }): Promise<SessionExtractResult>;
   reidentifySessions(body?: BulkReidentifyBody): Promise<{ job_id: string }>;
+  /** Display title only; ``null`` / blank goes back to the automatic title. */
+  renameSession(id: string, title: string | null): Promise<SessionTrashState>;
+  trashSession(id: string): Promise<SessionTrashState>;
+  trashSessions(ids: string[]): Promise<{ trashed: string[]; errors: Record<string, string> }>;
+  restoreSession(id: string): Promise<SessionTrashState>;
+  listSessionTrash(): Promise<SessionTrashPage>;
+  /** Delete for good now; ``confirm`` must equal the id. */
+  purgeSession(id: string, confirm: string): Promise<SessionPurgeResult>;
+  emptySessionTrash(): Promise<{ purged: string[]; failed: Record<string, string> }>;
 
   plannerDay(date?: string): Promise<PlannerDay>;
   plannerRange(from: string, to: string): Promise<PlannerRange>;

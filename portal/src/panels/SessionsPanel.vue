@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // Browse recorded sessions: search, needs-speakers, date range, speaker
-// facets, and a multi-select for reidentify / mark trained.
+// facets, a multi-select for reidentify / mark trained / trash, and the
+// session trash (restore or delete forever).
 import { computed, onMounted, ref, watch } from "vue";
 import { Notify } from "quasar";
 import { api, type SessionSummary } from "@/api";
@@ -8,6 +9,14 @@ import { notifyError } from "@/lib/errors";
 import { formatTalk } from "@/lib/audio";
 import { vTarget, type Target } from "@/lib/targets";
 import { askAbout, type ActionContext } from "@/lib/actions";
+import {
+  emptyTrashDialog,
+  purgeLabel,
+  purgeSessionDialog,
+  renameSessionDialog,
+  restoreSession,
+  trashSessions,
+} from "@/lib/sessionTrash";
 import { openFile, openSession, openSpeakers } from "@/router";
 import { useJobsStore } from "@/stores/jobs";
 import { useSessionsStore, type SessionRange, type SessionSort } from "@/stores/sessions";
@@ -151,6 +160,12 @@ function onKey(ev: KeyboardEvent): void {
     openSession(row.session_id, { where: "split" });
   } else if (ev.key === "t" && row) {
     train(row.session_id);
+  } else if (ev.key === "r" && row) {
+    void rename(row);
+  } else if ((ev.key === "Delete" || ev.key === "#") && (sessions.selected.length || row)) {
+    ev.preventDefault();
+    if (sessions.selected.length) void bulkTrash();
+    else if (row) void trash(row);
   } else if (ev.key === "/") {
     ev.preventDefault();
     searchEl.value?.focus();
@@ -183,6 +198,8 @@ function rowTarget(row: SessionSummary): Target {
         },
       },
       { label: "Reidentify", icon: "record_voice_over", run: () => void reidentifyOne(row.session_id) },
+      { label: "Rename…", icon: "edit", run: () => void rename(row) },
+      { label: "Move to trash", icon: "delete", run: () => void trash(row) },
       {
         label: "Open note",
         icon: "description",
@@ -192,6 +209,57 @@ function rowTarget(row: SessionSummary): Target {
       },
     ],
   };
+}
+
+async function rename(row: SessionSummary): Promise<void> {
+  if (await renameSessionDialog(row.session_id, row.title || row.session_id)) {
+    sessions.touch(row.session_id);
+    await sessions.reload();
+  }
+}
+
+function afterTrash(): void {
+  sessions.touch("*");
+  void sessions.reload();
+  void sessions.refreshCount();
+  if (sessions.showTrash) void sessions.loadTrash();
+}
+
+async function trash(row: SessionSummary): Promise<void> {
+  await trashSessions([row.session_id], row.title || row.session_id, afterTrash);
+}
+
+async function bulkTrash(): Promise<void> {
+  if (!sessions.selected.length || busy.value) return;
+  busy.value = true;
+  try {
+    await trashSessions([...sessions.selected], "", afterTrash);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function restore(id: string): Promise<void> {
+  if (await restoreSession(id)) afterTrash();
+}
+
+async function purge(id: string, title: string): Promise<void> {
+  if (await purgeSessionDialog(id, title)) {
+    sessions.touch(id);
+    void sessions.loadTrash();
+  }
+}
+
+async function emptyTrash(): Promise<void> {
+  if (await emptyTrashDialog(sessions.trashRows.length)) void sessions.loadTrash();
+}
+
+function ago(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const days = Math.floor((Date.now() - Date.parse(iso)) / 86_400_000);
+  if (Number.isNaN(days)) return "";
+  if (days <= 0) return "deleted today";
+  return `deleted ${days} day${days === 1 ? "" : "s"} ago`;
 }
 
 async function reidentifyOne(id: string): Promise<void> {
@@ -331,6 +399,18 @@ onMounted(() => {
           </q-item>
         </q-list>
       </q-btn-dropdown>
+      <q-btn
+        flat
+        dense
+        round
+        :icon="sessions.showTrash ? 'delete' : 'delete_outline'"
+        :color="sessions.showTrash ? 'primary' : undefined"
+        aria-label="Trash"
+        :aria-pressed="sessions.showTrash"
+        @click="sessions.toggleTrash()"
+      >
+        <q-tooltip>{{ sessions.showTrash ? "Back to sessions" : "Trash" }}</q-tooltip>
+      </q-btn>
       <q-btn flat dense round icon="refresh" aria-label="Refresh" :loading="sessions.loading" @click="sessions.reload()" />
       <q-btn flat dense round icon="help_outline" aria-label="Keyboard shortcuts">
         <q-menu anchor="bottom right" self="top right">
@@ -339,12 +419,60 @@ onMounted(() => {
             <q-item><q-item-section>Enter open</q-item-section></q-item>
             <q-item><q-item-section>o open to the side</q-item-section></q-item>
             <q-item><q-item-section>t train</q-item-section></q-item>
+            <q-item><q-item-section>r rename</q-item-section></q-item>
+            <q-item><q-item-section>Delete move to trash</q-item-section></q-item>
             <q-item><q-item-section>/ search</q-item-section></q-item>
           </q-list>
         </q-menu>
       </q-btn>
     </div>
 
+    <template v-if="sessions.showTrash">
+      <div class="row items-center q-px-sm q-py-xs q-gutter-xs border-b">
+        <q-icon name="delete" class="text-muted" />
+        <span class="text-caption text-muted col">
+          Trashed sessions are hidden everywhere and deleted for good after {{ sessions.trashDays }} days.
+        </span>
+        <q-btn
+          dense
+          flat
+          no-caps
+          color="negative"
+          icon="delete_forever"
+          label="Empty trash"
+          :disable="!sessions.trashRows.length"
+          @click="emptyTrash"
+        />
+      </div>
+      <div class="col pawn-scroll">
+        <div v-if="!sessions.trashRows.length && !sessions.trashLoading" class="q-pa-lg text-center text-muted">The trash is empty</div>
+        <div v-for="row in sessions.trashRows" :key="row.session_id" class="sess-row trash-row">
+          <div class="col" style="min-width: 0">
+            <div class="row items-center no-wrap q-gutter-x-xs">
+              <span class="title ellipsis">{{ row.title || row.session_id }}</span>
+              <span class="text-caption text-muted clock">{{ formatTalk(row.duration_seconds ?? 0) }}</span>
+            </div>
+            <div class="text-caption text-muted">
+              {{ ago(row.deleted_at) }} · {{ purgeLabel(row.purge_after) }}
+            </div>
+          </div>
+          <q-btn flat dense no-caps size="sm" icon="restore_from_trash" label="Restore" @click="restore(row.session_id)" />
+          <q-btn
+            flat
+            dense
+            no-caps
+            size="sm"
+            color="negative"
+            icon="delete_forever"
+            label="Delete forever"
+            @click="purge(row.session_id, row.title || row.session_id)"
+          />
+        </div>
+        <div v-if="sessions.trashLoading" class="q-pa-sm text-center text-caption text-muted">Loading…</div>
+      </div>
+    </template>
+
+    <template v-else>
     <div class="row items-center q-px-sm q-py-xs q-gutter-xs facets">
       <span class="sub-label">Speakers</span>
       <button
@@ -393,6 +521,7 @@ onMounted(() => {
       <span class="text-caption">{{ sessions.selected.length }} selected</span>
       <q-btn dense no-caps flat icon="record_voice_over" label="Reidentify" :loading="busy" @click="bulkReidentify" />
       <q-btn dense no-caps flat icon="check" label="Mark trained" :loading="busy" @click="bulkTrained" />
+      <q-btn dense no-caps flat icon="delete" label="Move to trash" :loading="busy" @click="bulkTrash" />
       <q-btn dense flat no-caps label="Clear" @click="sessions.clearSelected()" />
     </div>
 
@@ -437,11 +566,18 @@ onMounted(() => {
             <q-btn flat dense no-caps size="sm" label="Open" @click.stop="openSession(row.session_id)" />
             <q-btn flat dense no-caps size="sm" label="Chat" @click.stop="chat(row, $event)" />
             <q-btn flat dense no-caps size="sm" label="Train" @click.stop="train(row.session_id)" />
+            <q-btn flat dense round size="sm" icon="edit" aria-label="Rename" @click.stop="rename(row)">
+              <q-tooltip>Rename</q-tooltip>
+            </q-btn>
+            <q-btn flat dense round size="sm" icon="delete_outline" aria-label="Move to trash" @click.stop="trash(row)">
+              <q-tooltip>Move to trash</q-tooltip>
+            </q-btn>
           </div>
         </div>
       </section>
       <div v-if="sessions.loading" class="q-pa-sm text-center text-caption text-muted">Loading…</div>
     </div>
+    </template>
 
     <SessionActionDialogs
       v-if="job"
@@ -515,6 +651,9 @@ onMounted(() => {
 }
 .hover-actions {
   opacity: 0;
+}
+.trash-row {
+  cursor: default;
 }
 .sess-row:hover .hover-actions,
 .sess-row.cursor .hover-actions {

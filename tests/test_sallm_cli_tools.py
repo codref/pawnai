@@ -33,6 +33,7 @@ def test_build_pawn_clitools_names() -> None:
         "session_analyze",
         "session_screenshots",
         "session_delete",
+        "session_rename",
         "session_relabel",
         "speakers_list",
         "speakers_show",
@@ -341,39 +342,29 @@ def test_delete_session_impl_rejects_empty_id() -> None:
         delete_session_impl(cfg, session_id="  ", confirm="  ")
 
 
-def test_delete_session_impl_deletes_and_returns_receipt() -> None:
+def test_delete_session_impl_trashes_by_default() -> None:
     cfg = MagicMock(db_dsn="postgresql+psycopg://x/y")
-    mock_db = MagicMock()
-    results = [
-        MagicMock(rowcount=3),
-        MagicMock(rowcount=1),
-        MagicMock(rowcount=1),
-        MagicMock(rowcount=2),
-        MagicMock(rowcount=4),
-    ]
-    mock_db.execute.side_effect = results
-    mock_session_cm = MagicMock()
-    mock_session_cm.__enter__.return_value = mock_db
-    mock_session_cm.__exit__.return_value = False
-
     with (
-        patch("pawn_agent.tools.delete_session.get_engine") as mock_engine_fn,
         patch(
-            "pawn_agent.tools.delete_session.Session",
-            return_value=mock_session_cm,
-        ),
+            "pawn_agent.tools.delete_session.lc.trash_session",
+            return_value={"purge_after": "2027-01-07T10:00:00+00:00"},
+        ) as trash,
+        patch("pawn_agent.tools.delete_session.lc.purge_session") as purge,
     ):
-        engine = MagicMock()
-        mock_engine_fn.return_value = engine
         receipt = delete_session_impl(cfg, session_id="meeting-1", confirm="meeting-1")
+    trash.assert_called_once_with(cfg, "meeting-1")
+    purge.assert_not_called()
+    assert "trash" in receipt and "2027-01-07" in receipt
 
-    assert "meeting-1" in receipt
-    assert "3 segment(s)" in receipt
-    assert "1 analysis row(s)" in receipt
-    assert "1 session_state row(s)" in receipt
-    assert "2 graph triple(s)" in receipt
-    assert "4 capture(s)" in receipt
-    mock_db.commit.assert_called_once()
-    assert mock_db.execute.call_count == 5
-    mock_engine_fn.assert_called_once_with(cfg.db_dsn)
-    engine.dispose.assert_not_called()
+
+def test_delete_session_impl_permanent_purges() -> None:
+    cfg = MagicMock(db_dsn="postgresql+psycopg://x/y")
+    with patch(
+        "pawn_agent.tools.delete_session.lc.purge_session",
+        return_value={"deleted": {"segments": 3, "analyses": 1, "items": 0}, "errors": []},
+    ) as purge:
+        receipt = delete_session_impl(
+            cfg, session_id="meeting-1", confirm="meeting-1", permanent=True
+        )
+    purge.assert_called_once_with(cfg, "meeting-1")
+    assert "Permanently deleted" in receipt and "3 segments" in receipt

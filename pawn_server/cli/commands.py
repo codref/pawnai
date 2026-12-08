@@ -74,6 +74,10 @@ from pawn_server.cli.backup_commands import backup_app  # noqa: E402
 
 app.add_typer(backup_app, name="backup")
 
+from pawn_server.cli.sessions_commands import sessions_app  # noqa: E402
+
+app.add_typer(sessions_app, name="sessions")
+
 
 def _pulse_cfg(config: Optional[str]) -> Any:
     from pawn_agent.utils.config import load_config  # noqa: PLC0415
@@ -1605,7 +1609,11 @@ def serve(
         from pawn_agent.core.coworker.effects import run_effects_loop  # noqa: PLC0415
 
         effects_task = asyncio.create_task(run_effects_loop(cfg))
-        background = [index_task, drops_task, media_task, effects_task]
+        # Session trash: purge sessions past sessions.trash_days.
+        from pawn_agent.core.session_lifecycle import run_session_trash_loop  # noqa: PLC0415
+
+        trash_task = asyncio.create_task(run_session_trash_loop(cfg))
+        background = [index_task, drops_task, media_task, effects_task, trash_task]
         # Backups: full archives on backup.cron (docs/BACKUP.md).
         if with_backup:
             from pawn_server.core.backup.loop import run_backup_loop  # noqa: PLC0415

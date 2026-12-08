@@ -29,7 +29,10 @@ DELETE /v1/jobs/{id}, POST /v1/jobs/delete, GET /v1/jobs/events
     Delete removes finished jobs (and ask task notes). ``flush_terminal`` clears done/blocked.
     ``/v1/vault/tasks*`` remain as deprecated aliases.
 
-GET /v1/sessions, GET /v1/sessions/{id},
+GET /v1/sessions, GET /v1/sessions/{id}, PATCH /v1/sessions/{id} (title),
+DELETE /v1/sessions/{id} (to trash), POST /v1/sessions/{id}/restore,
+GET /v1/sessions/trash, POST /v1/sessions/trash (bulk), POST /v1/sessions/trash/empty,
+DELETE /v1/sessions/{id}/purge?confirm={id} (delete forever),
 GET|PATCH|DELETE /v1/speakers, POST /v1/speakers, POST /v1/speakers/{id}/merge,
 POST /v1/sessions/{id}/enroll|reidentify|relabel|reprocess|extract|ignore|speakers-trained,
 GET /v1/meta
@@ -629,6 +632,30 @@ class SessionExtractRequest(BaseModel):
 
     items: bool = True
     people: bool = False
+
+
+class SessionPatchRequest(BaseModel):
+    """PATCH /v1/sessions/{session_id} — set or clear (null/blank) the user title."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    title: Optional[str] = None
+
+
+class SessionTrashRequest(BaseModel):
+    """POST /v1/sessions/trash — move several sessions to the trash."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    session_ids: List[str]
+
+
+class SessionEmptyTrashRequest(BaseModel):
+    """POST /v1/sessions/trash/empty — ``confirm`` must be ``empty``."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    confirm: str = ""
 
 
 class BulkReidentifyRequest(BaseModel):
@@ -1552,6 +1579,91 @@ async def sessions_list(
         "data": page["data"],
         "facets": page.get("facets") or {},
     }
+
+
+def _lifecycle_error(exc: Exception) -> HTTPException:
+    return HTTPException(status_code=getattr(exc, "status_code", 422), detail=str(exc))
+
+
+@app.get("/v1/sessions/trash", dependencies=[Depends(_require_token)])
+async def sessions_trash_list(cfg: Any = Depends(_get_cfg)) -> dict:
+    """Sessions in the trash with their purge dates."""
+    from pawn_agent.core import session_lifecycle as lc  # noqa: PLC0415
+
+    rows = await asyncio.to_thread(lc.list_trash, cfg)
+    return {"object": "list", "data": rows, "trash_days": lc.trash_days(cfg)}
+
+
+@app.post("/v1/sessions/trash", dependencies=[Depends(_require_token)])
+async def sessions_trash_bulk(body: SessionTrashRequest, cfg: Any = Depends(_get_cfg)) -> dict:
+    """Move several sessions to the trash."""
+    from pawn_agent.core import session_lifecycle as lc  # noqa: PLC0415
+
+    return await asyncio.to_thread(lc.trash_sessions, cfg, body.session_ids)
+
+
+@app.post("/v1/sessions/trash/empty", dependencies=[Depends(_require_token)])
+async def sessions_trash_empty(
+    body: SessionEmptyTrashRequest, cfg: Any = Depends(_get_cfg)
+) -> dict:
+    """Delete every trashed session for good."""
+    from pawn_agent.core import session_lifecycle as lc  # noqa: PLC0415
+
+    if body.confirm != "empty":
+        raise HTTPException(status_code=422, detail='confirm must be "empty"')
+    return await asyncio.to_thread(lc.empty_trash, cfg)
+
+
+@app.patch("/v1/sessions/{session_id}", dependencies=[Depends(_require_token)])
+async def sessions_patch(
+    session_id: str, body: SessionPatchRequest, cfg: Any = Depends(_get_cfg)
+) -> dict:
+    """Rename a session (display title only; the id never changes)."""
+    from pawn_agent.core import session_lifecycle as lc  # noqa: PLC0415
+
+    try:
+        return await asyncio.to_thread(lc.set_title, cfg.db_dsn, session_id, body.title)
+    except lc.SessionLifecycleError as exc:
+        raise _lifecycle_error(exc) from exc
+
+
+@app.delete("/v1/sessions/{session_id}", dependencies=[Depends(_require_token)])
+async def sessions_trash(session_id: str, cfg: Any = Depends(_get_cfg)) -> dict:
+    """Move a session to the trash (restorable for ``sessions.trash_days``)."""
+    from pawn_agent.core import session_lifecycle as lc  # noqa: PLC0415
+
+    try:
+        return await asyncio.to_thread(lc.trash_session, cfg, session_id)
+    except lc.SessionLifecycleError as exc:
+        raise _lifecycle_error(exc) from exc
+
+
+@app.post("/v1/sessions/{session_id}/restore", dependencies=[Depends(_require_token)])
+async def sessions_restore(session_id: str, cfg: Any = Depends(_get_cfg)) -> dict:
+    """Take a session out of the trash."""
+    from pawn_agent.core import session_lifecycle as lc  # noqa: PLC0415
+
+    try:
+        return await asyncio.to_thread(lc.restore_session, cfg, session_id)
+    except lc.SessionLifecycleError as exc:
+        raise _lifecycle_error(exc) from exc
+
+
+@app.delete("/v1/sessions/{session_id}/purge", dependencies=[Depends(_require_token)])
+async def sessions_purge(
+    session_id: str,
+    confirm: str = Query(default=""),
+    cfg: Any = Depends(_get_cfg),
+) -> dict:
+    """Delete a session for good now. ``confirm`` must equal the session id."""
+    from pawn_agent.core import session_lifecycle as lc  # noqa: PLC0415
+
+    if confirm.strip() != session_id.strip():
+        raise HTTPException(status_code=422, detail="confirm must equal the session id")
+    try:
+        return await asyncio.to_thread(lc.purge_session, cfg, session_id)
+    except lc.SessionLifecycleError as exc:
+        raise _lifecycle_error(exc) from exc
 
 
 @app.get("/v1/sessions/{session_id}", dependencies=[Depends(_require_token)])

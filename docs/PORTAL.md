@@ -45,6 +45,8 @@ The portal keeps its own transcript mirror, `portal_messages`. It gives every me
 - **Auto-naming.** After the first answer, and again every `portal.auto_name_every` messages, the background model (`agent.default`) titles and tags the chat. It stops once you edit the title or tags (`title_auto` / `tags_auto`). Turn it off with `portal.auto_name: false`.
 - **Forks.** "Fork from here" creates a new chat seeded with the transcript up to that message (`pawn_agent/core/sallm_fork.py`). Only user and assistant turns are copied. Skill frames reset and Lance memory chunks are not copied.
 - **Side chats.** "Ask about this" on any text opens a new chat whose `origin` records what it was spawned from (`{kind, ref, quote, anchor}`). Its first prompt is grounded in that quote, file or item.
+- **Reading position.** Each chat remembers, per browser (`localStorage` `pawn.portal.chat.read`, last 300 chats), the message at the top of the viewport, the offset into it, and the highest `seq` seen. Opening the chat, or showing its tab again, lands on the first unread message (with a *New* divider) when something arrived since, else back where you left off, else at the bottom. The restore is re-applied while Markdown and images settle, until you scroll. Logic in `portal/src/lib/chatScroll.ts`.
+- **Scroll rail.** `ChatScrollRail.vue` sits beside the thread: top, previous/next message (Alt+↑/↓; inside a long answer "previous" first goes back to its start), bottom (Alt+Home/End; the badge counts unread messages), and a minimap with a tick per prompt, a bar per answer (unread ones highlighted) and the viewport. Hovering the minimap names the prompt under the pointer, a click jumps to that turn, a drag scrubs. A *N new messages* pill jumps to the first unread one.
 - **Clips.** A few messages, or a selection across them, saved as a `portal_clips` row. A clip can be saved to the scratchpad as a Markdown note.
 
 ## Link preview
@@ -155,6 +157,14 @@ An item whose `source_kind` is `session` has **Open session**. That opens the se
 ## Sessions
 
 The Sessions tab lists recordings (`GET /v1/sessions`): search, date range, speaker facets, and a needs-speakers filter. A muted session shows a **muted** badge (`muted` on the row); the session tab's menu has **Mute session** / **Unmute session**. The header badge is the unfiltered needs-speakers count. Opening a row shows the session tab: a range-capable player (signed audio URLs), the merged transcript, the analysis, open items, and the speakers rail (enroll, relabel, ignore, reidentify, reprocess). Right-click a speaker facet to open that person in the gallery.
+
+### Rename and trash
+
+**Rename** (row hover ✎, right-click, `r`, the session tab's menu, or double-click the tab title) sets a display title in `session_meta.title` (`PATCH /v1/sessions/{id}` `{title}`). It wins over the analysis title everywhere: list, search, tab, planner, the agent's `sessions_list`. A blank title goes back to the automatic one. The session id never changes.
+
+**Move to trash** (row hover, right-click, `Delete`, the selection bar, or the tab menu; `DELETE /v1/sessions/{id}`, bulk `POST /v1/sessions/trash`) is a soft delete. The session leaves every list and search, and its items, observations and orphaned subjects leave the Inbox and boards through a source mute (only if you had not muted it already). A notification offers **Undo**. The trash icon in the toolbar shows the trash (`GET /v1/sessions/trash`) with **Restore** (`POST /v1/sessions/{id}/restore`, which undoes only what trashing changed), **Delete forever** (type the session id; `DELETE /v1/sessions/{id}/purge?confirm={id}`) and **Empty trash** (`POST /v1/sessions/trash/empty` `{confirm: "empty"}`). An open session tab of a trashed session shows a banner with the purge date.
+
+After `sessions.trash_days` (default 30, in Settings → Portal) the `session_trash` loop in `pawn-server serve` (every `sessions.purge_interval_seconds`, default 3600; shown in Diagnostics → Scheduler activity) deletes the session for good: segments, analyses, `session_state`, captures, graph triples, speaker map, `vault_notes`, coworker items with their notes, emergence sources/windows/observations/links, knowledge chunks, the vault transcript note, screenshot files and the session's S3 audio objects that no other session references. Voiceprints enrolled from it, People notes, side chats and subjects (which stay muted) are kept. A trashed session that gets new segments (the recorder kept writing to that id) is restored instead of purged. Logic: `pawn_agent/core/session_lifecycle.py`; migration 0052. CLI: `pawn-server sessions rename ID "Title"`, `pawn-server sessions trash list|add|restore|purge ID --confirm ID|purge --expired`. The agent's `session_delete` trashes (`--permanent` purges now) and `session_rename` renames.
 
 Audio: `/v1/sessions/{id}/audio/{index}` streams each recording file with HTTP Range (FLAC, WAV, Ogg/Opus, WebM, MP3, M4A; files without an extension are sniffed). Chunked recordings play as one timeline: each file's global offset comes from `session_state.file_offsets`, filled at transcribe time, or on first use by reading the FLAC STREAMINFO / WAV header from S3. When a header can't be read, the offset is estimated from segment times and the player shows `≈ timing`. Backfill old sessions with `pawn-server portal repair-file-offsets --all` (add `--force` to re-probe). Signed audio links expire after 6 h. An expired link gets `403`, not `401`, so it never counts toward the auth-fail auto-ban, and the player re-signs it and resumes where it was.
 
@@ -343,6 +353,9 @@ portal:
     enabled: true
     timeout_s: 8
     allow_private: false           # true: also preview LAN addresses
+sessions:
+  trash_days: 30                   # restorable window; 0 purges on the next pass
+  purge_interval_seconds: 3600     # 0 disables the purge loop
 ```
 
 ## Assistants

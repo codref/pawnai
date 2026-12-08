@@ -118,6 +118,9 @@ import {
   type SessionAudioUrls,
   type SessionDetail,
   type SessionEnrollBody,
+  type SessionPurgeResult,
+  type SessionTrashPage,
+  type SessionTrashState,
   type SessionExtractResult,
   type SessionReprocessBody,
   type SessionTranscript,
@@ -826,6 +829,37 @@ export class HttpApi implements PortalApi {
 
   reidentifySessions(body: BulkReidentifyBody = {}): Promise<{ job_id: string }> {
     return this.json("POST", "/v1/sessions/reidentify", body);
+  }
+
+  renameSession(id: string, title: string | null): Promise<SessionTrashState> {
+    return this.json("PATCH", `/v1/sessions/${encodeURIComponent(id)}`, { title });
+  }
+
+  trashSession(id: string): Promise<SessionTrashState> {
+    return this.json("DELETE", `/v1/sessions/${encodeURIComponent(id)}`);
+  }
+
+  trashSessions(ids: string[]): Promise<{ trashed: string[]; errors: Record<string, string> }> {
+    return this.json("POST", "/v1/sessions/trash", { session_ids: ids });
+  }
+
+  restoreSession(id: string): Promise<SessionTrashState> {
+    return this.json("POST", `/v1/sessions/${encodeURIComponent(id)}/restore`);
+  }
+
+  listSessionTrash(): Promise<SessionTrashPage> {
+    return this.json("GET", "/v1/sessions/trash");
+  }
+
+  purgeSession(id: string, confirm: string): Promise<SessionPurgeResult> {
+    return this.json(
+      "DELETE",
+      `/v1/sessions/${encodeURIComponent(id)}/purge${qs({ confirm })}`,
+    );
+  }
+
+  emptySessionTrash(): Promise<{ purged: string[]; failed: Record<string, string> }> {
+    return this.json("POST", "/v1/sessions/trash/empty", { confirm: "empty" });
   }
 
   plannerDay(date = ""): Promise<PlannerDay> {

@@ -25,6 +25,8 @@ speaker_enrollments
     Manually approved voiceprints for each speaker (never auto-written).
 session_speaker_map
     Per-session mapping from local SPEAKER_XX labels to gallery people.
+session_meta
+    User-owned session metadata: display title and trash state.
 """
 
 from __future__ import annotations
@@ -161,6 +163,32 @@ class SessionCapture(Base):
     audio_offset_s: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     chunk_audio_start: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class SessionMeta(Base):
+    """User-owned metadata for one diarization session.
+
+    ``title`` overrides the analysis title (``None`` = use the automatic one).
+    ``deleted_at`` set means the session is in the trash: hidden from lists
+    and search until it is restored or purged after ``purge_after``.
+    ``trash_state`` records what trashing changed (``muted_by_trash``) so a
+    restore undoes only that.
+    """
+
+    __tablename__ = "session_meta"
+
+    session_id: Mapped[str] = mapped_column(String, primary_key=True)
+    title: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    deleted_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
+    purge_after: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    trash_state: Mapped[Optional[Any]] = mapped_column(JSONB, nullable=True)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        default=lambda: datetime.now(timezone.utc),
+    )
 
 
 class Speaker(Base):

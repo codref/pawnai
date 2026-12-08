@@ -115,12 +115,23 @@ def build_pawn_clitools() -> dict[str, CliTool]:
             name="session_delete",
             argv=_cli_argv("session_delete.py"),
             summary=(
-                "Permanently delete one diarization session from PostgreSQL "
-                "(segments, analyses, session_state, graph triples, captures). "
+                "Move one diarization session to the trash: hidden from lists "
+                "and search, restorable for sessions.trash_days, then deleted "
+                "for good. --permanent deletes it now (transcript, analyses, "
+                "items, vault transcript note, audio). "
                 "Required: --session-id ID --confirm ID where both values "
                 "match exactly. ALWAYS ask the user to confirm the exact "
                 "session name in chat before calling. Never invent ids. "
-                "Does not clear sallm chat memory or vault notes."
+                "Does not clear sallm chat memory."
+            ),
+        ),
+        "session_rename": CliTool(
+            name="session_rename",
+            argv=_cli_argv("session_rename.py"),
+            summary=(
+                "Set the display title of one diarization session (the id "
+                "never changes). Required: --session-id ID --title TEXT; "
+                "--title '' restores the automatic analysis title."
             ),
         ),
         "session_relabel": CliTool(
