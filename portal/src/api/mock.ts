@@ -34,6 +34,7 @@ import {
   type EmergenceSubjectDetail,
   type AssistantCommand,
   type AssistantCommandResult,
+  type PlacesView,
   type AssistantKind,
   type AssistantRegistration,
   type AssistantSummary,
@@ -702,7 +703,7 @@ export class MockApi implements PortalApi {
         name: "Pixel 9",
         kind: "phone",
         platform: "android",
-        enabled_categories: ["call", "sms", "status"],
+        enabled_categories: ["call", "sms", "status", "trace", "place"],
         capabilities: ["location_now", "status_now", "notify", "sms_send", "speak", "timer_set", "access_approve"],
         unifiedpush: true,
         created_at: ago(60 * 24 * 20),
@@ -3774,6 +3775,45 @@ export class MockApi implements PortalApi {
 
   async assistantCommands(id: string, limit = 50): Promise<AssistantCommand[]> {
     return this.requireAssistant(id).commands.slice(0, limit).map((c) => ({ ...c }));
+  }
+
+  async devicePlaces(id: string, opts: { from?: string | null; to?: string | null; trace?: boolean } = {}): Promise<PlacesView> {
+    this.requireAssistant(id);
+    await sleep(200);
+    const end = opts.to ? Date.parse(opts.to) : Date.now();
+    const start = opts.from ? Date.parse(opts.from) : end - 86_400_000;
+    // A walk around the block in Turin, sampled every minute over two hours before `end`.
+    const path: [number, number, number][] = [];
+    if (opts.trace !== false && opts.from) {
+      for (let i = 0; i <= 120; i++) {
+        const a = (i / 120) * 2 * Math.PI;
+        const ts = end - (120 - i) * 60_000;
+        if (ts >= start) path.push([45.0703 + 0.006 * Math.sin(a), 7.6869 + 0.009 * (1 - Math.cos(a)), ts]);
+      }
+    }
+    const heat = path.filter((_, i) => i % 10 === 0).map(([lat, lon]) => ({ lat, lon, minutes: 10 }));
+    return {
+      device: id,
+      from: opts.from ?? null,
+      to: opts.to ?? null,
+      tiles: { url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png", attribution: "© OpenStreetMap contributors" },
+      marks: [
+        {
+          lat: 45.07549,
+          lon: 7.67823,
+          kind: "parking",
+          label: "Parking",
+          address: "Via San Domenico 15, Torino",
+          auto: false,
+          accuracy_m: 12,
+          ts: new Date(end - 3_600_000).toISOString(),
+        },
+      ],
+      path: path.length ? [path] : [],
+      heat,
+      heat_cell_m: 150,
+      totals: { windows: path.length ? 8 : 0, distance_m: path.length ? 3400 : 0, steps: path.length ? 4800 : 0, still_s: 1800, walking_s: path.length ? 5400 : 0, vehicle_s: 0 },
+    };
   }
 
   async publishWakeModel(file: File, opts: { version?: string; notes?: string } = {}): Promise<WakeModel> {

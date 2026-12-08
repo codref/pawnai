@@ -354,3 +354,18 @@ def test_speech_fields_voices_map_and_licence(workdir: Path) -> None:
     assert "Unknown key" in err.value.errors["library.voices"]
     with pytest.raises(settings_api.SettingsError):
         settings_api.apply_patch(cfg, {"tts.xtts.speaker": "Nobody"})
+
+
+def test_phone_fields(workdir: Path) -> None:
+    cfg = load_config()
+    payload = settings_api.settings_payload(cfg)
+    assert "phone" in [g["id"] for g in payload["groups"]]
+    kinds = _field(payload, "devices.index_kinds")
+    assert "place" in kinds["choices"] and kinds["value"] == ["sms", "notification", "call"]
+    assert _field(payload, "devices.map_tile_url")["value"].startswith("https://tile.openstreetmap.org/")
+    settings_api.apply_patch(cfg, {"devices.index_kinds": ["sms", "place"], "devices.retention_days": 30})
+    assert cfg.devices.index_kinds == ["sms", "place"]
+    assert cfg.devices.retention_days == 30
+    with pytest.raises(settings_api.SettingsError) as err:
+        settings_api.apply_patch(cfg, {"devices.index_kinds": ["sms", "bogus"], "devices.coworker_kinds": ["notification"]})
+    assert set(err.value.errors) == {"devices.index_kinds", "devices.coworker_kinds"}

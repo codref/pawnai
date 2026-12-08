@@ -1774,6 +1774,32 @@ export interface AssistantCommandResult extends AssistantCommand {
   text: string;
 }
 
+/** A parking spot or named place the phone marked (a `place` event). */
+export interface PlaceMark {
+  lat: number;
+  lon: number;
+  kind: "parking" | "place";
+  label: string;
+  address: string | null;
+  auto: boolean;
+  accuracy_m: number | null;
+  ts: string;
+}
+
+/** GET /v1/devices/{id}/places: map data from the phone's trace and place events. */
+export interface PlacesView {
+  device: string;
+  from: string | null;
+  to: string | null;
+  tiles: { url: string; attribution: string };
+  marks: PlaceMark[];
+  /** Continuous stretches of [lat, lon, ts_ms]. */
+  path: [number, number, number][][];
+  heat: { lat: number; lon: number; minutes: number }[];
+  heat_cell_m: number;
+  totals: { windows: number; distance_m: number; steps: number; still_s: number; walking_s: number; vehicle_s: number };
+}
+
 // ── brainmaps ─────────────────────────────────────────────────────────────
 
 /** Card kinds a brainmap board can pin up. */
@@ -2700,6 +2726,7 @@ export interface PortalApi {
   revokeAssistant(id: string): Promise<{ deleted: string; events_removed: number }>;
   runAssistantCommand(id: string, tool: string, args: Record<string, string>): Promise<AssistantCommandResult>;
   assistantCommands(id: string, limit?: number): Promise<AssistantCommand[]>;
+  devicePlaces(id: string, opts?: { from?: string | null; to?: string | null; trace?: boolean }): Promise<PlacesView>;
   publishWakeModel(file: File, opts?: { version?: string; notes?: string }): Promise<WakeModel>;
   activateWakeModel(version: string): Promise<WakeModel>;
 

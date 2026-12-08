@@ -48,6 +48,7 @@ pawn-agent ← phone_events / phone_devices / knowledge_search --kind phone_sms
 | POST | `/v1/devices/{id}/media/progress` | device token or shared | `{item_id, position_s, state, seconds?, title?}`: resume point and player state. |
 | GET | `/v1/devices/{id}/media/library` | device token or shared | Read-only browse root `{collections, shelves, resume}` (LIBRARY.md#browsing-from-devices). |
 | GET | `/v1/devices/{id}/media/items` | device token or shared | `?collection=\|shelf=listen\|music\|q=&limit=&offset=` → `{items, total}` of browse entries. |
+| GET | `/v1/devices/{id}/places` | device token or shared | `?from=ISO&to=ISO&trace=true` → map data from `trace` / `place` events (see [Places and maps](#places-and-maps)). No `from`: the latest marks only. |
 
 ## Live tools (command queue)
 
@@ -113,8 +114,47 @@ with a `message`.
   `phone_sms_send --to NUMBER --body TEXT` (live; `--device NAME` when several phones)
 - `knowledge_search --kind phone_sms|phone_notification|phone_call` for older content.
 
+- `phone_places --kind all|parking|place|trace --since 24h|7d|ISO --until … --label NAME --device NAME`:
+  parking spots, named places and movement, ending with a map block to paste.
+
 They are grouped in the `phone` skill. Voice turns with `access="chat"` get no
 tools at all, so phone data is only reachable after the phone-side unlock.
+
+## Places and maps
+
+With **Movement** (`trace`) and **Parking & places** (`place`) shared, the phone
+sends a summary per 15-minute window of sensor recording and every marked or
+detected parking spot. `pawn_server/core/places.py` turns them into map data:
+
+- `GET /v1/devices/{id}/places` → `{device, from, to, tiles: {url, attribution},
+  marks: [{lat, lon, kind, label, address, auto, accuracy_m, ts}],
+  path: [[[lat, lon, ts_ms], …], …]` (one list per continuous stretch; a gap of
+  more than 20 minutes starts a new one), `heat: [{lat, lon, minutes}]` (150 m
+  cells weighted by time spent), `heat_cell_m`, `totals: {windows, distance_m,
+  steps, still_s, walking_s, vehicle_s}}`.
+- `phone_places` answers "where did I park", "where was I this afternoon" and
+  ends with a **map block** the agent copies unchanged into its answer (after
+  `[[SCREEN]]` in a voice answer, since speech drops code fences):
+
+~~~
+```pawn-block
+{"type":"map","title":"Parking","device":"<id>","trace":{"from":"…Z","to":null},
+ "points":[{"lat":45.07549,"lon":7.67823,"label":"Parking","kind":"parking"}]}
+```
+~~~
+
+The block carries the points to pin and, with `trace`, a time range instead of
+coordinates: the portal (`components/places/PlacesMap.vue`, Leaflet) and the
+Android chat card (osmdroid) fetch the path from `/places` when drawing it, so
+an old chat follows retention. The phone fetches only for blocks naming
+itself, with its device token. The portal also shows a Places map on the
+phone's page in **Assistants** (last 24 h / 7 days / 30 days).
+
+Tiles: `devices.map_tile_url` (`{z}/{x}/{y}` template, default
+OpenStreetMap) and `devices.map_attribution`, editable in the portal under
+**Settings → Phone & places** together with retention, indexed kinds and
+coworker kinds. Use your own tile server or a provider key for heavy use (the
+OSM tile policy asks for light traffic).
 
 ## Coworker follow-ups (opt-in)
 

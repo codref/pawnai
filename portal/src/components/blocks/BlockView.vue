@@ -1,11 +1,13 @@
 <script setup lang="ts">
 // One `pawn-block` fence from an answer or a note: a live pulse feed, a
-// sortable/filterable table, a chart, or a row of numbers (lib/markdown.ts).
+// sortable/filterable table, a chart, a row of numbers, or a map of a phone's
+// places (lib/markdown.ts).
 import { computed } from "vue";
 import { guessColumns, toTime, type BlockColumn, type BlockColumnType } from "@/lib/blocks";
 import type { BlockSpec } from "@/lib/markdown";
 import DataTable from "./DataTable.vue";
 import MiniChart from "./MiniChart.vue";
+import PlacesMap from "@/components/places/PlacesMap.vue";
 import PulseBlock from "./PulseBlock.vue";
 import StatTile from "./StatTile.vue";
 
@@ -62,6 +64,14 @@ const chart = computed(() => {
       <DataTable :columns="table.columns" :rows="table.rows" :sort="table.sort" max-height="420px" dense />
     </template>
     <MiniChart v-else-if="chart" :points="chart.points" :kind="chart.kind" :label="chart.label" :width="520" :height="90" />
+    <PlacesMap
+      v-else-if="spec.type === 'map'"
+      :device="spec.device ?? ''"
+      :from="spec.trace?.from ?? null"
+      :to="spec.trace?.to ?? null"
+      :points="spec.points ?? []"
+      :title="spec.title ?? ''"
+    />
     <div v-else-if="spec.type === 'stat'" class="row q-gutter-xs">
       <StatTile v-for="(it, i) in spec.items" :key="i" :label="it.label" :value="it.value" :hint="it.hint ?? ''" />
     </div>

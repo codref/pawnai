@@ -28,6 +28,7 @@ import {
 import { openChat } from "@/router";
 import { useTabsStore } from "@/stores/tabs";
 import StatusBadge from "@/components/StatusBadge.vue";
+import PlacesMap from "@/components/places/PlacesMap.vue";
 
 const props = defineProps<{ tabId: string }>();
 const tabs = useTabsStore();
@@ -38,6 +39,20 @@ const selected = ref("");
 const cursor = ref(0);
 const loading = ref(false);
 let timer: ReturnType<typeof setInterval> | null = null;
+
+// Places map on a phone's page (trace / place events), over the last day/week/month.
+const PLACE_SPANS = [
+  { label: "24 h", hours: 24 },
+  { label: "7 days", hours: 24 * 7 },
+  { label: "30 days", hours: 24 * 30 },
+];
+const placeSpan = ref(24);
+const placesFrom = ref("");
+function refreshPlacesFrom(): void {
+  placesFrom.value = new Date(Date.now() - placeSpan.value * 3_600_000).toISOString();
+}
+refreshPlacesFrom();
+watch(placeSpan, refreshPlacesFrom);
 
 const rows = computed(() => data.value?.assistants ?? []);
 const fresh = computed(() => data.value?.presence_fresh_s ?? 600);
@@ -357,6 +372,26 @@ onBeforeUnmount(() => {
             <q-chip v-for="c in current.enabled_categories" :key="c" dense square>{{ CATEGORY_LABEL[c] ?? c }}</q-chip>
             <span v-if="!current.enabled_categories.length" class="text-muted">Nothing. Toggles live on the phone.</span>
           </div>
+          <template v-if="current.enabled_categories.some((c) => c === 'trace' || c === 'place')">
+            <div class="row items-center q-gutter-sm q-mb-xs">
+              <div class="text-subtitle2">Places</div>
+              <q-btn-toggle
+                v-model="placeSpan"
+                dense
+                flat
+                no-caps
+                size="sm"
+                :options="PLACE_SPANS.map((s) => ({ label: s.label, value: s.hours }))"
+              />
+            </div>
+            <PlacesMap
+              class="q-mb-md"
+              :device="current.device_id"
+              :from="current.enabled_categories.includes('trace') ? placesFrom : null"
+              :marks="true"
+              height="320px"
+            />
+          </template>
         </template>
 
         <div class="text-subtitle2 q-mb-xs">Voice conversation</div>

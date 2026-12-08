@@ -150,6 +150,10 @@ def _check(cfg: Any, f: reg.SettingField, value: Any) -> Any:
         if not isinstance(value, list):
             raise ValueError("Expected a list")
         value = [str(v).strip() for v in value if str(v).strip()]
+        if f.choices:
+            bad = [v for v in value if v not in f.choices]
+            if bad:
+                raise ValueError(f"Unknown value {bad[0]!r}: choose from {', '.join(f.choices)}")
         if f.extra.get("items") == "model":
             from pawn_agent.utils.model_catalog import is_catalog_id  # noqa: PLC0415
 

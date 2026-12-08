@@ -185,4 +185,108 @@ def phone_devices_impl(cfg: Any) -> str:
         return "\n".join(out)
 
 
-__all__ = ["format_event", "parse_since", "phone_devices_impl", "phone_events_impl"]
+_PLACE_KINDS = ("all", "parking", "place", "trace")
+
+
+def _minutes_text(seconds: int) -> str:
+    minutes = int(round(seconds / 60))
+    return f"{minutes // 60} h {minutes % 60:02d} min" if minutes >= 60 else f"{minutes} min"
+
+
+def phone_places_impl(
+    cfg: Any,
+    *,
+    kind: str = "all",
+    since: str = "",
+    until: str = "",
+    label: str = "",
+    device: str = "",
+) -> str:
+    """Parking spots, named places and movement from sensor recording, plus a map block."""
+    from pawn_server.core import places as places_mod  # noqa: PLC0415
+
+    kind = (kind or "all").strip().lower()
+    if kind not in _PLACE_KINDS:
+        return f"Error: --kind must be one of {', '.join(_PLACE_KINDS)}"
+    # "Where did I park" looks further back than "where have I been".
+    cutoff = parse_since(since or ("30d" if kind in ("parking", "place") else "24h"))
+    end = parse_since(until) if until.strip() else None
+    tz = _tz(cfg)
+    with Session(get_engine(cfg.db_dsn)) as db:
+        rows = list(db.scalars(select(Device)).all())
+        if not rows:
+            return "No phone is registered with pawn-server (phone bridge is off)."
+        if device:
+            rows = [d for d in rows if device in (d.id, d.name)]
+            if not rows:
+                return f"Error: unknown device {device!r}"
+        sharing = [d for d in rows if {"trace", "place"} & set(d.enabled_categories or [])]
+        if not sharing:
+            return (
+                "No phone shares movement or places. They are turned on in the pawn-assistant "
+                "app: Settings → Phone bridge → Movement / Parking & places (sensor recording on)."
+            )
+        phone = max(sharing, key=lambda d: d.last_seen or datetime.min)
+        shared = set(phone.enabled_categories or [])
+
+    view = places_mod.places_view(cfg, phone.id, cutoff, end, trace=kind in ("all", "trace"))
+    marks = view["marks"]
+    if kind == "parking":
+        marks = [m for m in marks if m["kind"] == "parking"][:1]
+    elif kind == "place":
+        marks = [m for m in marks if m["kind"] == "place"]
+        if label.strip():
+            needle = label.strip().lower()
+            marks = [m for m in marks if needle in str(m["label"]).lower()]
+
+    lines = [f'Phone "{phone.name}" ({tz.key}):']
+    if kind in ("all", "parking", "place"):
+        if "place" not in shared:
+            lines.append("Parking & places sharing is off on the phone.")
+        elif not marks:
+            what = {"parking": "parking spot", "place": "named place"}.get(kind, "mark")
+            lines.append(f"No {what} since {_local(cutoff, tz) if cutoff else 'ever'}.")
+        else:
+            for m in marks[:20]:
+                when = _local(datetime.fromisoformat(m["ts"].replace("Z", "+00:00")).replace(tzinfo=None), tz)
+                name = "parking" + (" (detected)" if m["auto"] else "") if m["kind"] == "parking" else f"place {m['label']}"
+                where = f"{m['address']} " if m.get("address") else ""
+                acc = f" ±{int(m['accuracy_m'])} m" if m.get("accuracy_m") else ""
+                lines.append(f"- {when} {name} at {where}({m['lat']:.5f},{m['lon']:.5f}){acc}")
+    t = view["totals"]
+    if kind in ("all", "trace"):
+        if "trace" not in shared:
+            lines.append("Movement sharing is off on the phone.")
+        elif not t["windows"]:
+            lines.append("No movement recorded in that range.")
+        else:
+            km = t["distance_m"] / 1000
+            lines.append(
+                f"Movement: {t['windows']} quarter-hours recorded, {km:.1f} km, {t['steps']} steps; "
+                f"walking {_minutes_text(t['walking_s'])}, in a vehicle {_minutes_text(t['vehicle_s'])}, "
+                f"still {_minutes_text(t['still_s'])}."
+            )
+            top = view["heat"][:3]
+            if top:
+                spots = "; ".join(f"{c['lat']:.4f},{c['lon']:.4f} ({int(c['minutes'])} min)" for c in top)
+                lines.append(f"Most time around: {spots}.")
+
+    has_trace = kind in ("all", "trace") and t["windows"] > 0
+    if marks or has_trace:
+        title = {"parking": "Parking", "place": "Places"}.get(kind, "Movement")
+        block = places_mod.map_block(
+            device_id=phone.id,
+            title=title,
+            since=cutoff if has_trace else None,
+            until=end if has_trace else None,
+            points=marks,
+        )
+        lines.append(
+            "To show it on a map, copy this block unchanged into your answer "
+            "(in a spoken answer, after [[SCREEN]]):"
+        )
+        lines.append(block)
+    return "\n".join(lines)
+
+
+__all__ = ["format_event", "parse_since", "phone_devices_impl", "phone_events_impl", "phone_places_impl"]

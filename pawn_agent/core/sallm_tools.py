@@ -393,6 +393,18 @@ def build_pawn_clitools() -> dict[str, CliTool]:
                 "If a kind is not shared, say so — never guess phone data."
             ),
         ),
+        "phone_places": CliTool(
+            name="phone_places",
+            argv=_cli_argv("phone_places.py"),
+            summary=(
+                "Where the user parked, places they marked, and where they went (the "
+                "phone's sensor recording, stored on the server). Flags: --kind "
+                "all|parking|place|trace --since 24h|7d|ISO --until 2h|ISO --label NAME "
+                "--device NAME. Use for 'where did I park', 'where is the gym I saved', "
+                "'where was I yesterday afternoon', 'how much did I walk'. The output ends "
+                "with a map block to paste into the answer."
+            ),
+        ),
         "phone_location_now": CliTool(
             name="phone_location_now",
             argv=[*_cli_argv("phone_command.py"), "location_now"],

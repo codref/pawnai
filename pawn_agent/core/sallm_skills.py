@@ -530,13 +530,19 @@ PHONE = Skill(
     name="phone",
     description=(
         "Questions about the user's phone: calls, missed calls, text "
-        "messages, app notifications, where the phone is, battery."
+        "messages, app notifications, where the phone is, battery, where the "
+        "user parked, places they saved, where they went."
     ),
     prompt=(
         "Active skill: phone.\n"
         "The user's phone pushes opt-in context to pawn-server. Read it with "
         "phone_events (filter with --kind / --since / --contact) and "
-        "phone_devices for what is shared. For 'what did X say about Y' over "
+        "phone_devices for what is shared. Parking spots, saved places and "
+        "movement (where the user went, how much they walked) come from "
+        "phone_places; its output ends with a ```pawn-block map fence. When "
+        "a place or a route answers the question, copy that block unchanged "
+        "into your answer so the chat shows a map; do not write coordinates "
+        "or map JSON yourself. For 'what did X say about Y' over "
         "older texts or notifications, knowledge_search --kind phone_sms "
         "(or phone_notification) also works.\n"
         "Only report what tools return. If a category is not shared, tell "
@@ -558,6 +564,7 @@ PHONE = Skill(
     tools=(
         "phone_events",
         "phone_devices",
+        "phone_places",
         "phone_location_now",
         "phone_status_now",
         "phone_sms_send",

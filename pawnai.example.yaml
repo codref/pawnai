@@ -327,6 +327,10 @@ devices:
   # default; opt in with e.g. [sms, call].
   coworker_kinds: []
   max_batch: 500
+  # Tiles for places maps (portal + app chats): any XYZ template. OSM's public
+  # server is fine for personal use; point this at your own tile server otherwise.
+  map_tile_url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+  map_attribution: "© OpenStreetMap contributors"
   # Live phone tool round trip (keep below sallm's 60 s tool timeout).
   command_timeout_s: 45
 

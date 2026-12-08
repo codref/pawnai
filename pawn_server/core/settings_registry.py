@@ -26,6 +26,7 @@ GROUPS: list[tuple[str, str]] = [
     ("scheduler", "Scheduler"),
     ("matrix", "Matrix bot"),
     ("assistants", "Assistants"),
+    ("phone", "Phone & places"),
     ("library", "Library"),
     ("speech", "Speech"),
     ("portal", "Portal"),
@@ -166,6 +167,49 @@ FIELDS: list[SettingField] = [
         "assistants",
         "bool",
         "Copy every voice turn into a portal chat in the Voice folder.",
+    ),
+    # ── phone & places ──
+    SettingField(
+        "devices.retention_days",
+        "Keep phone events (days)",
+        "phone",
+        "int",
+        "Calls, messages, notifications, positions, movement and places the phones sent are "
+        "deleted after this many days, with their search index. 0 keeps them forever.",
+        min=0,
+    ),
+    SettingField(
+        "devices.index_kinds",
+        "Searchable event kinds",
+        "phone",
+        "list",
+        "Kinds whose text goes into knowledge search (phone_<kind>). Add place to find "
+        "parking spots and named places by address, trace for movement summaries.",
+        choices=["call", "sms", "notification", "location", "status", "trace", "place"],
+    ),
+    SettingField(
+        "devices.coworker_kinds",
+        "Follow-ups from the phone",
+        "phone",
+        "list",
+        "Received SMS and missed calls of these kinds go to the coworker, which files "
+        "follow-ups in Items. Needs the coworker on.",
+        choices=["sms", "call"],
+    ),
+    SettingField(
+        "devices.map_tile_url",
+        "Map tiles",
+        "phone",
+        "str",
+        "XYZ tile URL for places maps in chats and on the phone's page, with {z}, {x}, {y}. "
+        "OpenStreetMap's public tiles are for light personal use.",
+    ),
+    SettingField(
+        "devices.map_attribution",
+        "Map attribution",
+        "phone",
+        "str",
+        "Credit shown in the corner of every map (the tile provider asks for it).",
     ),
     # ── agent ──
     SettingField(

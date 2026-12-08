@@ -800,6 +800,19 @@ onMounted(load);
                       @filter="filterZones"
                     />
                     <q-select
+                      v-else-if="f.type === 'list' && f.choices?.length"
+                      v-model="drafts[f.path]"
+                      dense
+                      outlined
+                      multiple
+                      use-chips
+                      options-dense
+                      :options="f.choices"
+                      :error="Boolean(errors[f.path])"
+                      :error-message="errors[f.path]"
+                      style="max-width: 520px"
+                    />
+                    <q-select
                       v-else-if="f.type === 'list'"
                       v-model="drafts[f.path]"
                       dense

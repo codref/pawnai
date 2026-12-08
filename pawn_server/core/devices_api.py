@@ -189,6 +189,24 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
             "rejected": result.rejected,
         }
 
+    @router.get("/{device_id}/places")
+    async def places(
+        device_id: str = Depends(require_device),
+        since: Optional[str] = Query(None, alias="from"),
+        until: Optional[str] = Query(None, alias="to"),
+        trace: bool = True,
+        cfg: Any = Depends(get_cfg),
+    ) -> dict:
+        """Map data from sensor recording: path, marks, heat, totals (docs/PHONE_BRIDGE.md)."""
+        from pawn_server.core import places as places_mod  # noqa: PLC0415
+
+        try:
+            start = devices.parse_ts(since) if since else None
+            end = devices.parse_ts(until) if until else None
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise HTTPException(status_code=422, detail="from / to must be epoch or ISO-8601") from exc
+        return await asyncio.to_thread(places_mod.places_view, cfg, device_id, start, end, trace=trace)
+
     @router.post("/{device_id}/presence")
     async def presence(
         body: PresenceRequest,

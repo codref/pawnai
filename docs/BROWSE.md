@@ -282,7 +282,8 @@ about the content. In an answer, a fenced `pawn-block` renders a live block:
 ```
 ~~~
 
-(also `table` with `rows`, `chart` with `points`, `stat` with `items`).
+(also `table` with `rows`, `chart` with `points`, `stat` with `items`, `map`
+with `points` / `trace`, see PHONE_BRIDGE.md#places-and-maps).
 
 **Subscriptions** (`browse_pulse_subscriptions`, `pawn_server/core/pulse_subs.py`)
 send a pulse's news to other chats or boards: on every alert or as a digest

@@ -28,6 +28,7 @@ import {
   type EmergenceSubjectDetail,
   type AssistantCommand,
   type AssistantCommandResult,
+  type PlacesView,
   type AssistantKind,
   type AssistantRegistration,
   type AssistantSummary,
@@ -991,6 +992,13 @@ export class HttpApi implements PortalApi {
       `/v1/portal/assistants/${encodeURIComponent(id)}/commands${qs({ limit })}`,
     );
     return body.commands ?? [];
+  }
+
+  devicePlaces(id: string, opts: { from?: string | null; to?: string | null; trace?: boolean } = {}): Promise<PlacesView> {
+    return this.json<PlacesView>(
+      "GET",
+      `/v1/devices/${encodeURIComponent(id)}/places${qs({ from: opts.from, to: opts.to, trace: opts.trace })}`,
+    );
   }
 
   publishWakeModel(file: File, opts: { version?: string; notes?: string } = {}): Promise<WakeModel> {

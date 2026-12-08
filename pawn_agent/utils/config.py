@@ -562,6 +562,10 @@ class DevicesConfig(BaseModel):
     coworker_kinds: list[str] = Field(default_factory=list)
     # Max events accepted per ingest request.
     max_batch: int = 500
+    # Map tiles for places maps (portal and app chats). Any XYZ template; the
+    # default is OpenStreetMap's public server (fine for personal use).
+    map_tile_url: str = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+    map_attribution: str = "© OpenStreetMap contributors"
     # Live phone tool round trip budget (must stay under sallm's 60 s tool timeout).
     command_timeout_s: float = 45.0
     # Assistants (docs/ASSISTANTS.md). A presence report younger than this

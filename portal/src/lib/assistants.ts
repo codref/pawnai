@@ -44,6 +44,8 @@ export const CATEGORY_LABEL: Record<string, string> = {
   notification: "Notifications",
   location: "Location",
   status: "Battery & network",
+  trace: "Movement",
+  place: "Parking & places",
 };
 
 export function toolLabel(tool: string): string {

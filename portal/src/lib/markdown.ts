@@ -101,7 +101,25 @@ export type BlockSpec =
   | { type: "pulse"; pulse: string; status?: string; mode?: "full" | "compact" }
   | { type: "table"; rows: Record<string, unknown>[]; columns?: (string | { field: string; label?: string; type?: string })[]; sort?: string; title?: string }
   | { type: "chart"; kind?: "line" | "bar"; label?: string; points: { t?: string | number; x?: string | number; v?: number; y?: number }[] }
-  | { type: "stat"; items: { label: string; value: string | number; hint?: string }[] };
+  | { type: "stat"; items: { label: string; value: string | number; hint?: string }[] }
+  | MapSpec;
+
+/** A map of a phone's places (pawn_server/core/places.py map_block): inline points
+ * and, with `trace`, the movement in that range fetched from /v1/devices/{device}/places. */
+export interface MapSpec {
+  type: "map";
+  title?: string;
+  device?: string;
+  trace?: { from: string; to?: string | null };
+  points?: MapPoint[];
+}
+
+export interface MapPoint {
+  lat: number;
+  lon: number;
+  label?: string;
+  kind?: string;
+}
 
 export type Segment = { kind: "md"; text: string } | { kind: "block"; spec: BlockSpec; raw: string };
 
@@ -120,7 +138,32 @@ export function parseBlock(raw: string): BlockSpec | null {
   if (s.type === "table" && Array.isArray(s.rows)) return s as BlockSpec;
   if (s.type === "chart" && Array.isArray(s.points)) return s as BlockSpec;
   if (s.type === "stat" && Array.isArray(s.items)) return s as BlockSpec;
+  if (s.type === "map") return parseMap(s);
   return null;
+}
+
+function parseMap(s: Record<string, unknown>): MapSpec | null {
+  const points = (Array.isArray(s.points) ? s.points : [])
+    .filter((p): p is Record<string, unknown> => !!p && typeof p === "object")
+    .map((p) => ({
+      lat: Number(p.lat),
+      lon: Number(p.lon),
+      label: typeof p.label === "string" ? p.label : undefined,
+      kind: typeof p.kind === "string" ? p.kind : undefined,
+    }))
+    .filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lon) && Math.abs(p.lat) <= 90 && Math.abs(p.lon) <= 180);
+  const device = typeof s.device === "string" && s.device ? s.device : undefined;
+  const t = s.trace as Record<string, unknown> | undefined;
+  const trace =
+    device && t && typeof t === "object" && typeof t.from === "string" && t.from
+      ? { from: t.from, to: typeof t.to === "string" && t.to ? t.to : null }
+      : undefined;
+  if (!points.length && !trace) return null;
+  const spec: MapSpec = { type: "map", points };
+  if (typeof s.title === "string" && s.title) spec.title = s.title;
+  if (device) spec.device = device;
+  if (trace) spec.trace = trace;
+  return spec;
 }
 
 /** Markdown and pawn-block fences, in order; a fence that does not parse stays Markdown. */
