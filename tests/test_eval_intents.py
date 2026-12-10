@@ -94,3 +94,53 @@ def test_shipped_set_matches_the_exported_catalog() -> None:
     ids = {i["id"] for i in catalog["intents"]}
     assert {c.intent for c in cases if c.intent} <= ids
     assert len(set((c.lang, c.text) for c in cases)) == len(cases)
+
+
+def test_decide_question_lists_every_intent_and_a_way_out() -> None:
+    body = ev.decide_body(
+        {
+            "intents": [
+                _intent("clock.time", description="Tell the time", examples=["che ore sono"])
+            ]
+        },
+        "che ore so",
+        None,
+    )
+    assert body["state"] == "che ore so" and "model" not in body
+    assert body["question"] == ev.QUESTION
+    assert body["options"] == {
+        "clock.time": 'Tell the time. E.g. "che ore sono"',
+        "unknown": ev.UNKNOWN_OPTION,
+    }
+
+
+def test_decide_picks_are_scored_on_the_intent_alone() -> None:
+    catalog = {**CATALOG, "intents": [{**i, "description": i["id"]} for i in CATALOG["intents"]]}
+    cases = [
+        ev.Case("it", "metti un timer", "timer.set"),  # no duration: still right
+        ev.Case("it", "che ore so", "clock.time"),
+        ev.Case("it", "boh", None),
+        ev.Case("it", "giù", None),
+    ]
+    picks = {
+        "metti un timer": ("timer.set", 0.95),
+        "che ore so": ("clock.time", 0.6),
+        "boh": ("clock.time", 0.4),
+    }
+
+    def call(body: dict[str, Any]) -> dict[str, Any]:
+        if body["state"] == "giù":
+            return {}
+        choice, p = picks[body["state"]]
+        return {"choice": choice, "probabilities": {choice: p}, "model": "ollama@kev"}
+
+    label, outcomes = ev.evaluate_decide(cases, catalog, call, None)
+    assert label == "ollama@kev"
+    assert [o.verdict for o in outcomes] == [ev.RIGHT, ev.RIGHT, ev.FALSE_ACTION, ev.ERROR]
+    text = ev.report(label, outcomes)
+    assert "intent only" in text
+    assert "threshold  p>=0.5: right 100%, wrong 0%, false action 0%" in text
+    assert "threshold  p>=0.7: right 50%, wrong 0%, false action 0%" in text
+
+    _, strict = ev.evaluate_decide(cases[:3], catalog, call, None, min_p=0.7)
+    assert [o.verdict for o in strict] == [ev.RIGHT, ev.REFUSED, ev.QUIET]

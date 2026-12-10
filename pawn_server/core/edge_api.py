@@ -11,6 +11,8 @@ memory, no tools: one request, one model call. See docs/EDGE_PROTOCOL.md.
   ``languages?`` (comma list), ``prompts?`` (JSON per language)
   → ``{text, ms, model, language, language_prob}``
 * ``GET /asr/models`` → ``{default, models: [{id, label, detects_language, server_engine}]}``
+* ``POST /decide``  ``{state, question, options: {id: description}, model?}``
+  → ``{choice, probabilities, model, ms}`` (an Ollama decision model)
 * ``POST /warm``    ``{parts: [llm, tts, asr], models?, asr_model?}`` → ``{ok, parts}`` (returns at once)
 
 Speech stays on ``POST /v1/audio/speech`` (Kokoro, ``response_format=pcm``).
@@ -23,6 +25,7 @@ import copy
 import io
 import json
 import logging
+import math
 import threading
 import time
 import wave
@@ -74,6 +77,16 @@ class PhraseRequest(BaseModel):
     top_p: Optional[float] = None
     max_tokens: Optional[int] = None
     stop: Optional[list[str]] = None
+    model: Optional[str] = None
+
+
+class DecideRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    state: str
+    question: str
+    # Option id → description, in the order they are offered.
+    options: dict[str, str]
     model: Optional[str] = None
 
 
@@ -266,6 +279,91 @@ def run_intent(cfg: Any, body: IntentRequest, model_id: str) -> dict[str, Any]:
     parsed = parse_json_object(raw)
     return {
         "content": parsed if parsed else raw,
+        "model": _label(selection, model_id),
+        "ms": round((time.perf_counter() - started) * 1000.0, 1),
+    }
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Decide: a choice from an Ollama decision model (kev, autotrust-jev, nimble, …)
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+def ollama_systemone(base: str, body: dict[str, Any], timeout: float = 30.0) -> dict[str, Any]:
+    """``POST {base}/v1/systemone`` (Ollama 0.35+); module-level so tests can replace it."""
+    import httpx  # noqa: PLC0415
+
+    response = httpx.post(base.rstrip("/") + "/v1/systemone", json=body, timeout=timeout)
+    if response.status_code >= 400:
+        try:
+            detail = response.json().get("error") or response.text
+        except ValueError:
+            detail = response.text
+        raise RuntimeError(f"Ollama HTTP {response.status_code}: {str(detail)[:300]}")
+    return response.json()
+
+
+def decide_choice(
+    read: Callable[[list[str]], dict[str, float]], ids: list[str], limit: int
+) -> dict[str, float]:
+    """Probabilities for every option; more than ``limit`` are read in groups, then a final.
+
+    Each group's leaders go to a final round (at most ``limit`` in all). The
+    finalists share the probability mass their groups gave them, split by the
+    final; the others keep their group's share. Sums to 1.
+    """
+    if len(ids) <= limit:
+        return read(ids)
+    groups = math.ceil(len(ids) / limit)
+    bounds = [(g * len(ids) // groups, (g + 1) * len(ids) // groups) for g in range(groups)]
+    keep = max(1, limit // groups)
+    inside: dict[str, float] = {}
+    finalists: list[str] = []
+    for start, end in bounds:
+        part = ids[start:end]
+        probs = read(part)
+        inside.update({k: float(probs.get(k, 0.0)) for k in part})
+        leaders = set(sorted(part, key=lambda k: -inside[k])[:keep])
+        finalists += [k for k in part if k in leaders]
+    final = read(finalists)
+    mass = sum(inside[k] for k in finalists) / groups
+    out = {k: inside[k] / groups for k in ids}
+    for k in finalists:
+        out[k] = mass * float(final.get(k, 0.0))
+    total = sum(out.values()) or 1.0
+    return {k: p / total for k, p in out.items()}
+
+
+def run_decide(cfg: Any, body: DecideRequest, model_id: str) -> dict[str, Any]:
+    selection = _selection(cfg, model_id)
+    model, base = _native_ollama(selection)
+    if not model.startswith("ollama/") or not base:
+        raise HTTPException(
+            status_code=422,
+            detail=f"{model_id!r} is not an Ollama model: decide uses Ollama's /v1/systemone",
+        )
+    edge = _edge(cfg)
+    name, state = model[len("ollama/") :], body.state.strip()[:500]
+
+    def read(ids: list[str]) -> dict[str, float]:
+        question = {
+            "type": "choice",
+            "instructions": body.question,
+            "criteria": {k: body.options[k] or None for k in ids},
+        }
+        reply = ollama_systemone(
+            base, {"model": name, "state": state, "questions": {"q": question}}
+        )
+        probs = ((reply.get("answers") or {}).get("q") or {}).get("probabilities")
+        if not isinstance(probs, dict):
+            raise ValueError(f"no probabilities in reply: {json.dumps(reply)[:200]}")
+        return {k: float(v) for k, v in probs.items()}
+
+    started = time.perf_counter()
+    probs = decide_choice(read, list(body.options), max(2, int(edge.decide_max_options)))
+    return {
+        "choice": max(body.options, key=lambda k: probs.get(k, 0.0)),
+        "probabilities": {k: round(p, 4) for k, p in probs.items()},
         "model": _label(selection, model_id),
         "ms": round((time.perf_counter() - started) * 1000.0, 1),
     }
@@ -618,6 +716,24 @@ def build_router(
         except Exception as exc:  # noqa: BLE001
             logger.warning("edge intent failed: %s", exc)
             raise HTTPException(status_code=502, detail=f"intent model failed: {exc}") from exc
+
+    @router.post("/decide")
+    async def edge_decide(body: DecideRequest, cfg: Any = Depends(get_cfg)) -> dict:
+        if len(body.options) < 2 or any(not k.strip() for k in body.options):
+            raise HTTPException(status_code=422, detail="options: 2 or more named ones")
+        requested = (body.model or "").strip() or _edge(cfg).decide_model
+        if not requested:
+            raise HTTPException(
+                status_code=422, detail="no decide model: set edge.decide_model or pass model"
+            )
+        model_id = resolve_model(cfg, requested, "decide")
+        try:
+            return await asyncio.to_thread(run_decide, cfg, body, model_id)
+        except HTTPException:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("edge decide failed: %s", exc)
+            raise HTTPException(status_code=502, detail=f"decide model failed: {exc}") from exc
 
     @router.post("/phrase")
     async def edge_phrase(body: PhraseRequest, cfg: Any = Depends(get_cfg)) -> StreamingResponse:

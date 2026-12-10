@@ -696,6 +696,11 @@ class EdgeConfig(BaseModel):
     phrase_model: Optional[str] = None
     # Output cap for one intent reply (a small JSON object).
     intent_max_tokens: int = 96
+    # Catalog id (``ollama@…``) of an Ollama decision model (kev, autotrust-jev,
+    # nimble, …) for ``/decide``. Empty → refused unless the request names one.
+    decide_model: Optional[str] = None
+    # Options per Ollama call (its docs: 26 is safe). More are read in groups.
+    decide_max_options: int = 26
     # faster-whisper size for command transcription: tiny | base | small | medium.
     asr_model: str = "small"
     asr_device: str = "auto"

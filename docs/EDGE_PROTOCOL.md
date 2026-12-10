@@ -85,6 +85,42 @@ It reports right / asks / refused / wrong / missing slot for commands, false
 actions for talk, and latency. After a change to the Android skills, refresh
 `scripts/android-intents.json` with that repo's `scripts/export-intent-catalog.sh`.
 
+#### Decision models
+
+`--decide` scores Ollama decision models through `/decide` (below) instead. It
+asks one choice question: the intents' descriptions and examples, plus `unknown`.
+These models fill no slots, so only the intent is scored. The `threshold` lines
+show right picks, wrong picks and false actions when picks under 0.5, 0.7 or 0.9
+are left alone. `--min-p` sets the cut-off for the main lines.
+
+```bash
+ollama pull autotrust-jev     # then add it to the ollama provider's models in the config
+PAWN_TOKEN=… scripts/eval_intents.py --url http://pawn:8000 --decide --model ollama@autotrust-jev
+```
+
+## Decide: `POST /v1/pawn/edge/decide`
+
+One typed choice from an Ollama decision model (`kev`, `autotrust-jev`, `nimble`,
+`tev1`, …; [list](https://ollama.com/search?c=decision)). It goes to Ollama's
+own `POST /v1/systemone` (Ollama 0.35 or newer), so Ollama's `keep_alive` and
+unloading apply as for any other model. MLX-only tags do not run on Linux.
+
+```json
+{"state": "metti un taimer di cinque minuti", "question": "Which command?",
+ "options": {"timer.set": "Start a countdown timer", "unknown": "Not a command"},
+ "model": "ollama@kev"}
+→ {"choice": "timer.set", "probabilities": {"timer.set": 0.97, "unknown": 0.03},
+   "model": "ollama@kev", "ms": 180.2}
+```
+
+`model` is an `ollama@…` catalog id; without it, `edge.decide_model`. Neither
+set, or a model on another provider, is a 422. An empty description leaves the
+option's name to describe itself. Ollama's docs say 26 options are safe, so more
+than `edge.decide_max_options` (26) are read in groups. The groups' leaders then
+go to a final round, so 46 options cost three calls. `state` is cut to 500
+characters. If Ollama fails (model not pulled, too old), the reply is a 502
+with its error.
+
 ## Phrase: `POST /v1/pawn/edge/phrase`
 
 ```json

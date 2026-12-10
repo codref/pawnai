@@ -16,6 +16,13 @@ slot); for conversation and noise: false actions (a command would have run, or a
 needless question asked). Picking ``pawn.ask`` is leaving it to the conversation.
 Failed calls are counted apart and never scored. Lines are sent without the
 "Now: ..." context the phone adds while something is running.
+
+``--decide`` scores Ollama decision models (kev, autotrust-jev, …) through
+``POST /v1/pawn/edge/decide`` instead. Those pick one option with a probability
+and fill no slots, so only the intent is scored, and lines show how the scores
+move when picks under a probability are left alone::
+
+    PAWN_TOKEN=... scripts/eval_intents.py --url http://pawn:8000 --decide --model ollama@kev
 """
 
 from __future__ import annotations
@@ -25,6 +32,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 from collections import Counter
@@ -61,6 +69,7 @@ class Outcome:
     verdict: str
     got: str
     ms: Optional[float] = None
+    p: Optional[float] = None  # a decision server's probability for its pick
 
 
 def parse_fixtures(text: str) -> list[Case]:
@@ -78,13 +87,18 @@ def parse_fixtures(text: str) -> list[Case]:
     return cases
 
 
-def judge(case: Case, content: Any, intents: dict[str, dict[str, Any]]) -> tuple[str, str]:
-    """``(verdict, what the model said)`` for one reply's ``content``."""
+def judge(
+    case: Case, content: Any, intents: dict[str, dict[str, Any]], slots: bool = True
+) -> tuple[str, str]:
+    """``(verdict, what the model said)`` for one reply's ``content``.
+
+    ``slots=False`` scores the intent alone, for models that fill no slots.
+    """
     intent = content.get("intent") if isinstance(content, dict) else None
     spec = intents.get(intent) if isinstance(intent, str) else None
     if spec is None or spec["conversation"]:
         return (REFUSED if case.intent else QUIET), intent if spec else UNKNOWN
-    missing = [s for s in spec["required"] if content.get(s) in (None, "")]
+    missing = [s for s in spec["required"] if slots and content.get(s) in (None, "")]
     if TIME_UNIT.search(case.text):
         missing = [s for s in missing if s not in spec["durations"]]
     asks = len(missing) == 1 and missing[0] in spec["asks"]
@@ -97,13 +111,13 @@ def judge(case: Case, content: Any, intents: dict[str, dict[str, Any]]) -> tuple
     return RIGHT, intent
 
 
-def post(url: str, token: str, body: dict[str, Any], timeout: float) -> dict[str, Any]:
+def post(
+    url: str, token: str, body: dict[str, Any], timeout: float, path: str = "/v1/pawn/edge/intent"
+) -> dict[str, Any]:
     headers = {"Content-Type": "application/json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    request = urllib.request.Request(
-        url.rstrip("/") + "/v1/pawn/edge/intent", json.dumps(body).encode(), headers
-    )
+    request = urllib.request.Request(url.rstrip("/") + path, json.dumps(body).encode(), headers)
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
             return json.load(response)
@@ -139,6 +153,89 @@ def evaluate(
     return label, outcomes
 
 
+# The question put to a decision server. Option texts are the intents'
+# descriptions plus their examples; ``unknown`` is the way out.
+QUESTION = (
+    "Which command did the user give their voice assistant? The words come from speech"
+    " recognition, in Italian or English, and may be misheard. If they are a question,"
+    " chat or noise rather than a command, choose unknown."
+)
+UNKNOWN_OPTION = "Not a command for the assistant: a question, chat, or noise"
+
+
+def decide_body(catalog: dict[str, Any], text: str, model: Optional[str]) -> dict[str, Any]:
+    options = {}
+    for spec in catalog["intents"]:
+        examples = "; ".join(f'"{e}"' for e in spec.get("examples", [])[:3])
+        options[spec["id"]] = spec["description"] + (f". E.g. {examples}" if examples else "")
+    options[UNKNOWN] = UNKNOWN_OPTION
+    body: dict[str, Any] = {"state": text, "question": QUESTION, "options": options}
+    if model:
+        body["model"] = model
+    return body
+
+
+def read_choice(reply: dict[str, Any]) -> tuple[str, Optional[float]]:
+    """The pick and its probability, from a ``/decide`` reply."""
+    choice = reply.get("choice")
+    if not isinstance(choice, str):
+        raise ValueError(f"no choice in reply: {json.dumps(reply)[:200]}")
+    p = (reply.get("probabilities") or {}).get(choice)
+    return choice, float(p) if isinstance(p, (int, float)) else None
+
+
+def evaluate_decide(
+    cases: list[Case],
+    catalog: dict[str, Any],
+    call: Callable[[dict[str, Any]], dict[str, Any]],
+    model: Optional[str],
+    min_p: float = 0.0,
+) -> tuple[str, list[Outcome]]:
+    """Like :func:`evaluate`, for a decision server; picks under ``min_p`` count as unknown."""
+    intents = {i["id"]: i for i in catalog["intents"]}
+    label, outcomes = model or "server decide model", []
+    for case in cases:
+        started = time.monotonic()
+        try:
+            reply = call(decide_body(catalog, case.text, model))
+            choice, p = read_choice(reply)
+        except (OSError, ValueError) as exc:
+            outcomes.append(Outcome(case, ERROR, str(exc)))
+            continue
+        ms = (time.monotonic() - started) * 1000
+        label = reply.get("model") or label
+        picked = choice if p is None or p >= min_p else UNKNOWN
+        verdict, got = judge(case, {"intent": picked}, intents, slots=False)
+        if p is not None:
+            got = f"{choice} p={p:.2f}"
+        outcomes.append(Outcome(case, verdict, got, ms, p))
+    return label, outcomes
+
+
+def thresholds(outcomes: list[Outcome], cuts: tuple[float, ...] = (0.5, 0.7, 0.9)) -> str:
+    """How right picks and false actions move when picks under a probability are dropped."""
+    parts = []
+    commands = [o for o in outcomes if o.case.intent and o.verdict != ERROR]
+    talk = [o for o in outcomes if not o.case.intent and o.verdict != ERROR]
+    for cut in cuts:
+
+        def kept(o: Outcome) -> bool:
+            return o.p is None or o.p >= cut
+
+        right = sum(1 for o in commands if o.verdict == RIGHT and kept(o))
+        wrong = sum(1 for o in commands if o.verdict == WRONG and kept(o))
+        false = sum(1 for o in talk if o.verdict == FALSE_ACTION and kept(o))
+        parts.append(
+            f"p>={cut}: right {pct(right, commands)}, wrong {pct(wrong, commands)},"
+            f" false action {pct(false, talk)}"
+        )
+    return "\n".join("threshold  " + p for p in parts)
+
+
+def pct(n: int, of: list[Any]) -> str:
+    return f"{100 * n / len(of):.0f}%" if of else "-"
+
+
 def percentile(values: list[float], q: float) -> float:
     ordered = sorted(values)
     return ordered[min(len(ordered) - 1, int(q * len(ordered)))]
@@ -147,6 +244,7 @@ def percentile(values: list[float], q: float) -> float:
 def report(label: str, outcomes: list[Outcome], show: bool = True) -> str:
     scored = [o for o in outcomes if o.verdict != ERROR]
     lines = [f"== {label}"]
+    probs = any(o.p is not None for o in outcomes)
     for title, group, verdicts in (
         ("commands", [o for o in scored if o.case.intent], (RIGHT, ASKS, REFUSED, WRONG, MISSING)),
         ("talk/noise", [o for o in scored if not o.case.intent], (QUIET, FALSE_ACTION)),
@@ -158,8 +256,12 @@ def report(label: str, outcomes: list[Outcome], show: bool = True) -> str:
     times = [o.ms for o in scored if o.ms is not None]
     if times:
         lines.append(
-            f"latency    p50 {percentile(times, 0.5):.0f} ms, p95 {percentile(times, 0.95):.0f} ms (model call, without network)"
+            f"latency    p50 {percentile(times, 0.5):.0f} ms, p95 {percentile(times, 0.95):.0f} ms"
+            + (" (round trip)" if probs else " (model call, without network)")
         )
+    if probs:
+        lines.append("scored     intent only: decision models fill no slots")
+        lines.append(thresholds(outcomes))
     errors = [o for o in outcomes if o.verdict == ERROR]
     if errors:
         lines.append(f"FAILED CALLS {len(errors)}, not scored. First: {errors[0].got}")
@@ -178,6 +280,17 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument(
         "--model", action="append", help="catalog id; repeat to compare (default: the server's)"
     )
+    parser.add_argument(
+        "--decide",
+        action="store_true",
+        help="score Ollama decision models through /v1/pawn/edge/decide instead",
+    )
+    parser.add_argument(
+        "--min-p",
+        type=float,
+        default=0.0,
+        help="with --decide: picks under this probability count as unknown",
+    )
     parser.add_argument("--fixtures", type=Path, default=FIXTURES)
     parser.add_argument("--catalog", type=Path, default=CATALOG)
     parser.add_argument(
@@ -191,9 +304,18 @@ def main(argv: Optional[list[str]] = None) -> int:
     token = os.environ.get("PAWN_TOKEN", "")
     failed = False
     for model in args.model or [None]:
-        label, outcomes = evaluate(
-            cases, catalog, lambda b: post(args.url, token, b, args.timeout), model
-        )
+        if args.decide:
+            label, outcomes = evaluate_decide(
+                cases,
+                catalog,
+                lambda b: post(args.url, token, b, args.timeout, "/v1/pawn/edge/decide"),
+                model,
+                args.min_p,
+            )
+        else:
+            label, outcomes = evaluate(
+                cases, catalog, lambda b: post(args.url, token, b, args.timeout), model
+            )
         print(report(label, outcomes, show=not args.summary), flush=True)
         failed |= any(o.verdict == ERROR for o in outcomes)
     return 1 if failed else 0

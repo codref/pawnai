@@ -12,6 +12,7 @@ import time
 import wave
 from pathlib import Path
 from types import SimpleNamespace
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -154,7 +155,12 @@ def test_intent_retries_without_schema_when_refused(monkeypatch: pytest.MonkeyPa
         return {"content": 'sure: {"intent": "unknown"}'}
 
     monkeypatch.setattr(edge_api, "complete", fake_complete)
-    body = {"system": "s", "text": "boh", "schema": {"type": "object"}, "model": "openai@gpt-4o-mini"}
+    body = {
+        "system": "s",
+        "text": "boh",
+        "schema": {"type": "object"},
+        "model": "openai@gpt-4o-mini",
+    }
     resp = _client().post("/v1/pawn/edge/intent", json=body, headers=AUTH)
     assert resp.status_code == 200
     assert resp.json()["content"] == {"intent": "unknown"}
@@ -204,7 +210,12 @@ def test_ollama_v1_catalog_entry_uses_native_api(monkeypatch: pytest.MonkeyPatch
 
     monkeypatch.setattr(edge_api, "_selection", selection)
     monkeypatch.setattr(edge_api, "complete", fake_complete)
-    body = {"system": "s", "text": "riproduci bbc radio 2", "schema": {}, "model": "ollama@gemma3:1b"}
+    body = {
+        "system": "s",
+        "text": "riproduci bbc radio 2",
+        "schema": {},
+        "model": "ollama@gemma3:1b",
+    }
     resp = _client().post("/v1/pawn/edge/intent", json=body, headers=AUTH)
     assert resp.status_code == 200
     assert resp.json()["content"] == {"intent": "radio.play", "station": "bbc radio 2"}
@@ -388,7 +399,10 @@ def test_asr_multilingual_golden(whisper: dict[str, FakeWhisper]) -> None:
     golden = json.loads((CONTRACTS / "asr.json").read_text(encoding="utf-8"))["multilingual"]
     form = dict(golden["form"], prompts=json.dumps(golden["form"]["prompts"]))
     resp = _client().post(
-        "/v1/pawn/edge/asr", data=form, files={"file": ("utt.wav", _wav(), "audio/wav")}, headers=AUTH
+        "/v1/pawn/edge/asr",
+        data=form,
+        files={"file": ("utt.wav", _wav(), "audio/wav")},
+        headers=AUTH,
     )
     assert resp.status_code == 200, resp.text
     body = resp.json()
@@ -404,7 +418,10 @@ def test_asr_forced_or_single_language_skips_detection(whisper: dict[str, FakeWh
     client = _client()
     for data in ({"language": "it", "languages": "it,en"}, {"languages": "fr"}):
         resp = client.post(
-            "/v1/pawn/edge/asr", data=data, files={"file": ("utt.wav", _wav(), "audio/wav")}, headers=AUTH
+            "/v1/pawn/edge/asr",
+            data=data,
+            files={"file": ("utt.wav", _wav(), "audio/wav")},
+            headers=AUTH,
         )
         assert resp.status_code == 200, resp.text
         assert resp.json()["language_prob"] == 1.0
@@ -597,7 +614,9 @@ def test_asr_models_whisper_backend_and_no_engine() -> None:
     assert [m["id"] for m in resp.json()["models"]] == list(edge_api.ASR_SIZES)
 
 
-def test_asr_parakeet_as_default_and_warm(engine: FakeEngine, whisper: dict[str, FakeWhisper]) -> None:
+def test_asr_parakeet_as_default_and_warm(
+    engine: FakeEngine, whisper: dict[str, FakeWhisper]
+) -> None:
     client = _parakeet_client(_cfg(asr_model="parakeet"))
     resp = client.post("/v1/pawn/edge/asr", files={"file": ("utt.wav", _wav(), "audio/wav")})
     assert resp.status_code == 200, resp.text
@@ -609,3 +628,103 @@ def test_asr_parakeet_as_default_and_warm(engine: FakeEngine, whisper: dict[str,
         while not engine.loaded and time.monotonic() < deadline:
             time.sleep(0.01)
     assert engine.loaded and not whisper
+
+
+# ── decide ────────────────────────────────────────────────────────────────────
+def _ollama_selection(_cfg: Any, model_id: str) -> SimpleNamespace:
+    return SimpleNamespace(
+        catalog_id=model_id,
+        litellm_model="openai/" + model_id.partition("@")[2],
+        api_base="http://localhost:11434/v1/",
+        api_key="ollama",
+        user_agent=None,
+        provider="ollama",
+    )
+
+
+def _fake_systemone(seen: list[dict], favourite: str) -> Callable[..., dict]:
+    def call(base: str, body: dict, timeout: float = 30.0) -> dict:
+        seen.append({"base": base, **body})
+        keys = list(body["questions"]["q"]["criteria"])
+        rest = (1.0 - 0.9) / (len(keys) - 1) if favourite in keys else 1.0 / len(keys)
+        probs = {k: (0.9 if k == favourite else rest) for k in keys}
+        return {
+            "model": body["model"],
+            "answers": {"q": {"type": "choice", "probabilities": probs}},
+        }
+
+    return call
+
+
+def test_decide_asks_ollama_systemone(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[dict] = []
+    monkeypatch.setattr(edge_api, "_selection", _ollama_selection)
+    monkeypatch.setattr(edge_api, "ollama_systemone", _fake_systemone(seen, "clock.time"))
+    body = {
+        "state": "che ore so",
+        "question": "Which command?",
+        "options": {"clock.time": "Tell the time", "unknown": ""},
+    }
+    resp = _client(_cfg(decide_model="ollama@gemma3:1b")).post(
+        "/v1/pawn/edge/decide", json=body, headers=AUTH
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["choice"] == "clock.time" and data["model"] == "ollama@gemma3:1b"
+    assert data["probabilities"] == {"clock.time": 0.9, "unknown": 0.1}
+    assert seen == [
+        {
+            "base": "http://localhost:11434",
+            "model": "gemma3:1b",
+            "state": "che ore so",
+            "questions": {
+                "q": {
+                    "type": "choice",
+                    "instructions": "Which command?",
+                    "criteria": {"clock.time": "Tell the time", "unknown": None},
+                }
+            },
+        }
+    ]
+
+
+def test_decide_reads_many_options_in_groups(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[dict] = []
+    monkeypatch.setattr(edge_api, "_selection", _ollama_selection)
+    monkeypatch.setattr(edge_api, "ollama_systemone", _fake_systemone(seen, "o37"))
+    options = {f"o{i}": f"option {i}" for i in range(46)}
+    body = {"state": "x", "question": "q", "options": options, "model": "ollama@gemma3:4b"}
+    resp = _client().post("/v1/pawn/edge/decide", json=body, headers=AUTH)
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    sizes = [len(c["questions"]["q"]["criteria"]) for c in seen]
+    assert sizes == [23, 23, 26]  # two groups, then a final of 13 leaders each
+    assert data["choice"] == "o37"
+    assert sum(data["probabilities"].values()) == pytest.approx(1.0, abs=5e-3)  # 46 values rounded to 4 places
+
+
+def test_decide_needs_an_ollama_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _client()
+    body = {"state": "x", "question": "q", "options": {"a": "", "b": ""}}
+    assert client.post("/v1/pawn/edge/decide", json=body, headers=AUTH).status_code == 422
+    body["model"] = "openai@gpt-4o-mini"
+    resp = client.post("/v1/pawn/edge/decide", json=body, headers=AUTH)
+    assert resp.status_code == 422 and "not an Ollama model" in resp.text
+    body["options"] = {"a": ""}
+    assert client.post("/v1/pawn/edge/decide", json=body, headers=AUTH).status_code == 422
+
+
+def test_decide_ollama_failure_is_502(monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*_a: Any, **_k: Any) -> dict:
+        raise RuntimeError("Ollama HTTP 404: model 'kev' not found")
+
+    monkeypatch.setattr(edge_api, "_selection", _ollama_selection)
+    monkeypatch.setattr(edge_api, "ollama_systemone", boom)
+    body = {
+        "state": "x",
+        "question": "q",
+        "options": {"a": "", "b": ""},
+        "model": "ollama@gemma3:1b",
+    }
+    resp = _client().post("/v1/pawn/edge/decide", json=body, headers=AUTH)
+    assert resp.status_code == 502 and "not found" in resp.text
