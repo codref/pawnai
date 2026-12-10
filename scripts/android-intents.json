@@ -1,0 +1,1793 @@
+{
+    "system": "You are the command parser of a voice assistant. The user speaks Italian, English or another language (the intents and slots stay the same in every language). The text comes from speech recognition: words may be misspelled, split, joined or replaced by others that sound alike. Work out what the user most likely said, as a person would, and pick the intent they want. Reply with ONE JSON object: the intent plus only the slots the user mentioned. Pick an intent even when one of its slots was not said. Reply {\"intent\": \"unknown\"} when the user asks a question or talks about a subject instead of giving a command, or when the text makes no sense. A first line \"Now: …\" says what the device is doing; use it to understand words like \"it\" or \"stop that\".\n\nIntents:\n- core.greeting: The user greets the assistant or asks how it is. E.g. \"ciao\", \"hello\"\n- core.help: The user asks what the assistant can do. E.g. \"cosa sai fare\", \"what can you do\"\n- clock.time: Tell the current time. E.g. \"che ora e\", \"whats the time\"\n- clock.date: Tell today's date and weekday. E.g. \"che data e\", \"what day is it\"\n- timer.set: Start a countdown timer, optionally with a short name (slots: duration: How long the timer runs, name: Optional short name (e.g. pasta, oven)). E.g. \"metti un timer di dieci minuti\", \"timer pasta otto minuti\", \"wake me in half an hour\"\n- timer.status: Say how much time is left on one or all timers (slots: name: Optional timer name). E.g. \"quanto manca\", \"how much time left\"\n- timer.cancel: Cancel a countdown timer (slots: name: Optional timer name). E.g. \"ferma timer\", \"stop timer\"\n- timer.pause: Pause a running countdown timer (slots: name: Optional timer name). E.g. \"pausa timer\", \"pause timer\"\n- timer.resume: Resume a paused countdown timer (slots: name: Optional timer name). E.g. \"riavvia timer\", \"resume timer\"\n- timer.add: Add time to a running or paused timer (slots: duration: How much time to add, name: Optional timer name). E.g. \"aggiungi cinque minuti al timer\", \"add a minute to the timer\"\n- timer.dismiss: Silence a ringing timer alarm (slots: name: Optional timer name). E.g. \"spegni timer\", \"dismiss alarm\"\n- handsfree.off: Turn off hands-free listening for the wake word. E.g. \"togli hands free\", \"stop wake word\"\n- handsfree.on: Turn on hands-free listening for the wake word. E.g. \"attiva hands free\", \"start wake word\"\n- phone.share.off: Stop sharing phone context (location, texts, calls, notifications, battery) with pawn-server (slots: category: What to stop/start sharing; leave empty for all phone sharing). E.g. \"smetti di condividere\", \"stop sharing\"\n- phone.share.on: Start or resume sharing phone context (location, texts, calls, notifications, battery) with pawn-server (slots: category: What to stop/start sharing; leave empty for all phone sharing). E.g. \"torna a condividere\", \"start sharing\"\n- phone.share.status: Say what the phone is currently sharing with pawn-server. E.g. \"cosa mandi\", \"what are you sharing\"\n- pawn.ask: Ask the pawn agent a question (general knowledge, the user's notes and data) (slots: question: The question, in the user's words)\n- language.set: Switch the assistant to a language, or back to automatic language detection (slots: language: The language code (it, en, fr, de, es, pt) or auto). E.g. \"parla in tedesco\", \"speak italian\", \"lingua automatica\"\n- media.play: The user wants to listen to something from their Pawn library: the latest saved article, a collection/playlist/album, their own music, the listen queue, or an article about a topic (slots: what: latest | music | listen | unread | collection | query, name: Collection name or article topic, kind: article or audio). E.g. \"riproduci la collezione rock\", \"fammi ascoltare l'ultimo articolo\", \"play my music\"\n- media.queue: The user wants to add something from their Pawn library to what is playing: at the end of the queue, or right after the current item (slots: what: latest | music | listen | unread | collection | query, name: Collection name, title or article topic, kind: article or audio, at: end of the queue (default) or next). E.g. \"metti in coda la collezione rock\", \"add my latest article to the queue\"\n- media.pause: The user wants to pause what is playing. E.g. \"metti in pausa\", \"pause it\"\n- media.resume: The user wants to resume paused playback. E.g. \"riprendi la riproduzione\", \"resume playback\"\n- media.next: The user wants the next track or item. E.g. \"prossimo brano\", \"next track\"\n- media.prev: The user wants the previous track or to restart this one. E.g. \"brano precedente\", \"previous track\"\n- media.seek: The user wants to jump forward or back in what is playing (slots: seconds: Seconds to jump; negative = back). E.g. \"vai avanti di un minuto\", \"go back twenty seconds\"\n- media.stop: The user wants to stop library playback. E.g. \"ferma la riproduzione\", \"stop playback\"\n- media.now: The user asks what is playing. E.g. \"cosa c'è in riproduzione\", \"what's playing\"\n- radio.play: The user wants to listen to a radio station or music (station name if said) (slots: station: The station name, e.g. radio capital, rtl 102.5, bbc radio 1). E.g. \"metti radio capital\", \"accendi la radio\", \"metti un po' di musica\", \"play bbc radio 2\"\n- radio.stop: The user wants to turn off the radio or the music. E.g. \"ferma la radio\", \"stop the radio\"\n- radio.info: The user asks what is playing on the radio or which station it is. E.g. \"che canzone e\", \"what song is this\"\n- recording.start: The user wants to start recording the meeting (session name if said) (slots: name: Session name, e.g. standup, live: true when the user wants a live transcript while recording). E.g. \"inizia a registrare\", \"start recording\"\n- recording.stop: The user wants to stop the recording. E.g. \"ferma la registrazione\", \"stop recording\"\n- recording.flush: The user wants to upload the recording so far, without stopping. E.g. \"salva la registrazione\", \"flush the recording\"\n- recording.note: The user dictates a note for the recording (slots: text: The note text). E.g. \"annota nella registrazione che il budget è approvato\", \"note for the recording: ask Marco\"\n- recording.status: The user asks if a recording is running. E.g. \"stai registrando\", \"are you recording\"\n- recording.ambient: The user turns always-on ambient conversation recording on or off (slots: action: on | off). E.g. \"registra in automatico le conversazioni\"\n- recording.ambient_discard: The user wants the conversation being recorded automatically to be thrown away. E.g. \"scarta questa conversazione\", \"discard this conversation\"\n- recording.ambient_cut: The user wants the conversation being recorded automatically to be closed now, kept and sent. E.g. \"chiudi e invia questa conversazione\", \"cut and send this conversation\"\n- places.park: The user has just parked and wants the car's position remembered. E.g. \"ho parcheggiato\", \"i parked\"\n- places.find_car: The user asks where they parked / where the car is. E.g. \"dove ho parcheggiato\", \"where did i park\"\n- places.mark: The user wants the current position remembered as a named place (slots: label: The place name, e.g. palestra). E.g. \"ricorda questo posto come ufficio\", \"save this spot as gym\"\n- places.find: The user asks where a place they marked by name is (slots: label: The place name the user marked). E.g. \"dove ho segnato ufficio\", \"where did i mark gym\"\n- places.stats: The user asks how much they walked / travelled / how many steps, today or over a period (slots: range: today | yesterday | week | month). E.g. \"quanti passi ho fatto ieri\", \"how much did i walk today\"\n- places.top: The user asks where they spent most of their time, today or over a period (slots: range: today | yesterday | week | month). E.g. \"dove sono stato ieri\", \"where have i been today\"\n- places.tracking: The user turns sensor / location logging on or off (slots: action: on | off). E.g. \"registra i sensori\", \"track my movements\"\n- unknown: anything else\n",
+    "schema": {
+        "anyOf": [
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "core.greeting"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "core.help"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "clock.time"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "clock.date"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "timer.set"
+                    },
+                    "duration": {
+                        "type": "string",
+                        "description": "How long the timer runs, copied as the user said it (e.g. \"7 minuti\", \"un'ora e mezza\", \"ten minutes\")"
+                    },
+                    "name": {
+                        "type": "string",
+                        "maxLength": 40,
+                        "description": "Optional short name (e.g. pasta, oven)"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "timer.status"
+                    },
+                    "name": {
+                        "type": "string",
+                        "maxLength": 40,
+                        "description": "Optional timer name"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "timer.cancel"
+                    },
+                    "name": {
+                        "type": "string",
+                        "maxLength": 40,
+                        "description": "Optional timer name"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "timer.pause"
+                    },
+                    "name": {
+                        "type": "string",
+                        "maxLength": 40,
+                        "description": "Optional timer name"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "timer.resume"
+                    },
+                    "name": {
+                        "type": "string",
+                        "maxLength": 40,
+                        "description": "Optional timer name"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "timer.add"
+                    },
+                    "duration": {
+                        "type": "string",
+                        "description": "How much time to add, copied as the user said it (e.g. \"7 minuti\", \"un'ora e mezza\", \"ten minutes\")"
+                    },
+                    "name": {
+                        "type": "string",
+                        "maxLength": 40,
+                        "description": "Optional timer name"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "timer.dismiss"
+                    },
+                    "name": {
+                        "type": "string",
+                        "maxLength": 40,
+                        "description": "Optional timer name"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "handsfree.off"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "handsfree.on"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "phone.share.off"
+                    },
+                    "category": {
+                        "type": "string",
+                        "description": "What to stop/start sharing; leave empty for all phone sharing",
+                        "enum": [
+                            "call",
+                            "sms",
+                            "notification",
+                            "location",
+                            "status"
+                        ]
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "phone.share.on"
+                    },
+                    "category": {
+                        "type": "string",
+                        "description": "What to stop/start sharing; leave empty for all phone sharing",
+                        "enum": [
+                            "call",
+                            "sms",
+                            "notification",
+                            "location",
+                            "status"
+                        ]
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "phone.share.status"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "pawn.ask"
+                    },
+                    "question": {
+                        "type": "string",
+                        "maxLength": 300,
+                        "description": "The question, in the user's words"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "language.set"
+                    },
+                    "language": {
+                        "type": "string",
+                        "description": "The language code (it, en, fr, de, es, pt) or auto",
+                        "enum": [
+                            "auto",
+                            "it",
+                            "en",
+                            "fr",
+                            "de",
+                            "es",
+                            "pt"
+                        ]
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "media.play"
+                    },
+                    "what": {
+                        "type": "string",
+                        "description": "latest | music | listen | unread | collection | query",
+                        "enum": [
+                            "latest",
+                            "music",
+                            "listen",
+                            "unread",
+                            "collection",
+                            "query"
+                        ]
+                    },
+                    "name": {
+                        "type": "string",
+                        "maxLength": 80,
+                        "description": "Collection name or article topic"
+                    },
+                    "kind": {
+                        "type": "string",
+                        "description": "article or audio",
+                        "enum": [
+                            "article",
+                            "audio"
+                        ]
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "media.queue"
+                    },
+                    "what": {
+                        "type": "string",
+                        "description": "latest | music | listen | unread | collection | query",
+                        "enum": [
+                            "latest",
+                            "music",
+                            "listen",
+                            "unread",
+                            "collection",
+                            "query"
+                        ]
+                    },
+                    "name": {
+                        "type": "string",
+                        "maxLength": 80,
+                        "description": "Collection name, title or article topic"
+                    },
+                    "kind": {
+                        "type": "string",
+                        "description": "article or audio",
+                        "enum": [
+                            "article",
+                            "audio"
+                        ]
+                    },
+                    "at": {
+                        "type": "string",
+                        "description": "end of the queue (default) or next",
+                        "enum": [
+                            "end",
+                            "next"
+                        ]
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "media.pause"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "media.resume"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "media.next"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "media.prev"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "media.seek"
+                    },
+                    "seconds": {
+                        "type": "integer",
+                        "minimum": -36000,
+                        "maximum": 36000,
+                        "description": "Seconds to jump; negative = back"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "media.stop"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "media.now"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "radio.play"
+                    },
+                    "station": {
+                        "type": "string",
+                        "maxLength": 80,
+                        "description": "The station name, e.g. radio capital, rtl 102.5, bbc radio 1"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "radio.stop"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "radio.info"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "recording.start"
+                    },
+                    "name": {
+                        "type": "string",
+                        "maxLength": 80,
+                        "description": "Session name, e.g. standup"
+                    },
+                    "live": {
+                        "type": "string",
+                        "maxLength": 5,
+                        "description": "true when the user wants a live transcript while recording"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "recording.stop"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "recording.flush"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "recording.note"
+                    },
+                    "text": {
+                        "type": "string",
+                        "maxLength": 500,
+                        "description": "The note text"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "recording.status"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "recording.ambient"
+                    },
+                    "action": {
+                        "type": "string",
+                        "maxLength": 10,
+                        "description": "on | off"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "recording.ambient_discard"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "recording.ambient_cut"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "places.park"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "places.find_car"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "places.mark"
+                    },
+                    "label": {
+                        "type": "string",
+                        "maxLength": 40,
+                        "description": "The place name, e.g. palestra"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "places.find"
+                    },
+                    "label": {
+                        "type": "string",
+                        "maxLength": 40,
+                        "description": "The place name the user marked"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "places.stats"
+                    },
+                    "range": {
+                        "type": "string",
+                        "description": "today | yesterday | week | month",
+                        "enum": [
+                            "today",
+                            "yesterday",
+                            "week",
+                            "month"
+                        ]
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "places.top"
+                    },
+                    "range": {
+                        "type": "string",
+                        "description": "today | yesterday | week | month",
+                        "enum": [
+                            "today",
+                            "yesterday",
+                            "week",
+                            "month"
+                        ]
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "places.tracking"
+                    },
+                    "action": {
+                        "type": "string",
+                        "maxLength": 10,
+                        "description": "on | off"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "intent": {
+                        "const": "unknown"
+                    }
+                },
+                "required": [
+                    "intent"
+                ],
+                "additionalProperties": false
+            }
+        ]
+    },
+    "intents": [
+        {
+            "id": "core.greeting",
+            "description": "The user greets the assistant or asks how it is",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "ciao",
+                "hello"
+            ],
+            "phrases": {
+                "it": [
+                    "ciao",
+                    "salve",
+                    "buongiorno",
+                    "buonasera",
+                    "buon pomeriggio",
+                    "come (stai|va)",
+                    "ciao come stai"
+                ],
+                "en": [
+                    "hello",
+                    "hi",
+                    "hey there",
+                    "good (morning|afternoon|evening)",
+                    "how are you",
+                    "how is it going"
+                ]
+            }
+        },
+        {
+            "id": "core.help",
+            "description": "The user asks what the assistant can do",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "cosa sai fare",
+                "what can you do"
+            ],
+            "phrases": {
+                "it": [
+                    "[che] cosa sai fare",
+                    "aiuto",
+                    "quali comandi conosci",
+                    "cosa puoi fare [per me]"
+                ],
+                "en": [
+                    "what can you do",
+                    "help",
+                    "what are your skills",
+                    "what do you know how to do"
+                ]
+            }
+        },
+        {
+            "id": "clock.time",
+            "description": "Tell the current time",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "che ora e",
+                "whats the time"
+            ],
+            "phrases": {
+                "it": [
+                    "che (ore sono|ora e)",
+                    "[sai|mi dici] che ore sono",
+                    "(dimmi|mi dici) l ora",
+                    "l ora",
+                    "che ora (abbiamo|fa)"
+                ],
+                "en": [
+                    "(what s|whats|what is) the time [now]",
+                    "what time is it [now]",
+                    "do you know what time it is",
+                    "(tell me|give me) the time",
+                    "the time",
+                    "time"
+                ]
+            }
+        },
+        {
+            "id": "clock.date",
+            "description": "Tell today's date and weekday",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "che data e",
+                "what day is it"
+            ],
+            "phrases": {
+                "it": [
+                    "[oggi] che (giorno|data) e [oggi]",
+                    "quanti ne abbiamo [oggi]",
+                    "(dimmi|mi dici) la data [di oggi]",
+                    "che giorno (abbiamo|siamo) [oggi]",
+                    "la data [di oggi]"
+                ],
+                "en": [
+                    "what day is (it|today) [today]",
+                    "(what s|whats|what is) (the date|today s date|todays date) [today]",
+                    "(tell me|give me) the date",
+                    "the date",
+                    "what is today"
+                ]
+            }
+        },
+        {
+            "id": "timer.set",
+            "description": "Start a countdown timer, optionally with a short name",
+            "conversation": false,
+            "required": [
+                "duration"
+            ],
+            "asks": [
+                "duration"
+            ],
+            "durations": [
+                "duration"
+            ],
+            "examples": [
+                "metti un timer di dieci minuti",
+                "timer pasta otto minuti",
+                "wake me in half an hour"
+            ],
+            "phrases": {
+                "it": [
+                    "(metti|imposta|avvia|fai partire|mettimi|impostami) [un] timer [di|da|per] {duration}",
+                    "(metti|imposta|avvia|fai partire) [un] timer {name} [di|da|per] {duration}",
+                    "timer [di|da|per] {duration}",
+                    "timer {name} [di|da|per] {duration}",
+                    "(fammi|mi fai) un timer [di|da] {duration}",
+                    "(avvisami|chiamami|svegliami) (tra|fra) {duration}",
+                    "un timer di {duration}"
+                ],
+                "en": [
+                    "(set|start) [a|the] timer (for|of) {duration}",
+                    "(set|start) [a|the] {name} timer (for|of) {duration}",
+                    "[set|start] [a|an] {duration} timer",
+                    "[set|start] [a|an] {duration} {name} timer",
+                    "timer [for] {duration}",
+                    "(remind|wake|call|alert) me in {duration}"
+                ]
+            }
+        },
+        {
+            "id": "timer.status",
+            "description": "Say how much time is left on one or all timers",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "quanto manca",
+                "how much time left"
+            ],
+            "phrases": {
+                "it": [
+                    "(quanto manca|quanto tempo manca|che tempo rimane) [al|sul|del|sul] [timer]",
+                    "(quanto manca|quanto tempo manca) [al|sul|del] timer {name}",
+                    "(stato|stato del) timer",
+                    "timer attivi",
+                    "lista [dei] timer"
+                ],
+                "en": [
+                    "how much time (is left|left|remaining) [on|for] [the] [timer]",
+                    "how much time (is left|left|remaining) [on|for] [the] {name} [timer]",
+                    "(timer|timers) status",
+                    "what timers (are|do i have) [running|active]",
+                    "list [my|the] timers"
+                ]
+            }
+        },
+        {
+            "id": "timer.cancel",
+            "description": "Cancel a countdown timer",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "ferma timer",
+                "stop timer"
+            ],
+            "phrases": {
+                "it": [
+                    "(cancella|annulla|elimina|ferma|spegni|togli) [il] timer",
+                    "(cancella|annulla|elimina|ferma|spegni|togli) [il] timer {name}",
+                    "stoppa [il] timer",
+                    "stoppa [il] timer {name}"
+                ],
+                "en": [
+                    "(cancel|delete|stop|kill) [the|my] timer",
+                    "(cancel|delete|stop|kill) [the|my] {name} timer",
+                    "(cancel|delete|stop|kill) [the|my] timer {name}"
+                ]
+            }
+        },
+        {
+            "id": "timer.pause",
+            "description": "Pause a running countdown timer",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "pausa timer",
+                "pause timer"
+            ],
+            "phrases": {
+                "it": [
+                    "(metti in pausa|metti pausa|pausa) [il] timer",
+                    "(metti in pausa|metti pausa|pausa) [il] timer {name}",
+                    "sospendi [il] timer",
+                    "sospendi [il] timer {name}"
+                ],
+                "en": [
+                    "pause [the|my] timer",
+                    "pause [the|my] {name} timer",
+                    "pause [the|my] timer {name}"
+                ]
+            }
+        },
+        {
+            "id": "timer.resume",
+            "description": "Resume a paused countdown timer",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "riavvia timer",
+                "resume timer"
+            ],
+            "phrases": {
+                "it": [
+                    "(riprendi|riavvia|continua) [il] timer",
+                    "(riprendi|riavvia|continua) [il] timer {name}",
+                    "togli [la] pausa [dal|del] timer"
+                ],
+                "en": [
+                    "(resume|unpause|continue) [the|my] timer",
+                    "(resume|unpause|continue) [the|my] {name} timer",
+                    "(resume|unpause|continue) [the|my] timer {name}"
+                ]
+            }
+        },
+        {
+            "id": "timer.add",
+            "description": "Add time to a running or paused timer",
+            "conversation": false,
+            "required": [
+                "duration"
+            ],
+            "asks": [
+                "duration"
+            ],
+            "durations": [
+                "duration"
+            ],
+            "examples": [
+                "aggiungi cinque minuti al timer",
+                "add a minute to the timer"
+            ],
+            "phrases": {
+                "it": [
+                    "(aggiungi|allunga|metti ancora) {duration} (al|sul|del) timer",
+                    "(aggiungi|allunga|metti ancora) {duration} (al|sul|del) timer {name}",
+                    "aggiungi {duration} al {name}"
+                ],
+                "en": [
+                    "(add|give) [me] {duration} (to|on) [the|my] timer",
+                    "(add|give) [me] {duration} (to|on) [the|my] {name} timer",
+                    "add {duration} to [the] {name} timer"
+                ]
+            }
+        },
+        {
+            "id": "timer.dismiss",
+            "description": "Silence a ringing timer alarm",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "spegni timer",
+                "dismiss alarm"
+            ],
+            "phrases": {
+                "it": [
+                    "(silenzia|spegni) [il|l|la|lo] (allarme|timer|sveglia)",
+                    "(silenzia|spegni) [il|l] timer {name}",
+                    "ho sentito [il timer]"
+                ],
+                "en": [
+                    "(dismiss|silence) [the] (alarm|timer)",
+                    "(dismiss|silence|stop) [the] {name} (timer|alarm)",
+                    "i heard (it|the timer|the alarm)"
+                ]
+            }
+        },
+        {
+            "id": "handsfree.off",
+            "description": "Turn off hands-free listening for the wake word",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "togli hands free",
+                "stop wake word"
+            ],
+            "phrases": {
+                "it": [
+                    "(disattiva|spegni|togli|disabilita|ferma|chiudi) [la] [modalita] (mani libere|hands free|ascolto continuo|parola di attivazione)",
+                    "smetti di (ascoltare|ascoltarmi)",
+                    "non (ascoltare|ascoltarmi) piu",
+                    "basta ascoltare"
+                ],
+                "en": [
+                    "(turn off|disable|stop|switch off) [the] (hands free|wake word|always on listening) [mode]",
+                    "stop listening [to me]",
+                    "don t listen anymore"
+                ]
+            }
+        },
+        {
+            "id": "handsfree.on",
+            "description": "Turn on hands-free listening for the wake word",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "attiva hands free",
+                "start wake word"
+            ],
+            "phrases": {
+                "it": [
+                    "(attiva|accendi|abilita|riattiva) [la] [modalita] (mani libere|hands free|ascolto continuo|parola di attivazione)",
+                    "ascoltami sempre"
+                ],
+                "en": [
+                    "(turn on|enable|start|switch on) [the] (hands free|wake word|always on listening) [mode]",
+                    "always listen"
+                ]
+            }
+        },
+        {
+            "id": "phone.share.off",
+            "description": "Stop sharing phone context (location, texts, calls, notifications, battery) with pawn-server",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "smetti di condividere",
+                "stop sharing"
+            ],
+            "phrases": {
+                "it": [
+                    "(smetti|smettila) di (condividere|mandare|inviare) [il|lo|la|le|i|gli|l] [mia|mie|mio|miei] {category}",
+                    "(smetti|smettila) di condividere [tutto]",
+                    "non (condividere|mandare|inviare) piu [il|lo|la|le|i|gli|l] [mia|mie|mio|miei] {category}",
+                    "non condividere piu [niente|nulla]",
+                    "(disattiva|spegni|ferma|interrompi|sospendi|blocca|pausa|metti in pausa|disabilita) la condivisione [di|del|dello|della|delle|dei|degli|dell] [mia|mie|mio|miei] {category}",
+                    "(disattiva|spegni|ferma|interrompi|sospendi|blocca|pausa|metti in pausa|disabilita) la condivisione [del telefono]"
+                ],
+                "en": [
+                    "stop sharing [my|the] {category}",
+                    "stop sharing [everything|anything]",
+                    "(don t|do not) share [my|the] {category} [anymore|any more]",
+                    "(pause|stop|disable|turn off|switch off) [the] sharing [of] [my|the] {category}",
+                    "(pause|stop|disable|turn off|switch off) [the] [phone] sharing"
+                ]
+            }
+        },
+        {
+            "id": "phone.share.on",
+            "description": "Start or resume sharing phone context (location, texts, calls, notifications, battery) with pawn-server",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "torna a condividere",
+                "start sharing"
+            ],
+            "phrases": {
+                "it": [
+                    "(riprendi|ricomincia|torna) a (condividere|mandare|inviare) [il|lo|la|le|i|gli|l] [mia|mie|mio|miei] {category}",
+                    "(riprendi|ricomincia|torna) a condividere",
+                    "condividi [il|lo|la|le|i|gli|l] [mia|mie|mio|miei] {category}",
+                    "(riprendi|riattiva|attiva|accendi|abilita|avvia|fai ripartire) la condivisione [di|del|dello|della|delle|dei|degli|dell] [mia|mie|mio|miei] {category}",
+                    "(riprendi|riattiva|attiva|accendi|abilita|avvia|fai ripartire) la condivisione [del telefono]"
+                ],
+                "en": [
+                    "(start|resume) sharing [my|the] {category} [again]",
+                    "(start|resume) sharing [again]",
+                    "share my {category} [again]",
+                    "(resume|start|enable|turn on|switch on|restart) [the] sharing [of] [my|the] {category}",
+                    "(resume|start|enable|turn on|switch on|restart) [the] [phone] sharing"
+                ]
+            }
+        },
+        {
+            "id": "phone.share.status",
+            "description": "Say what the phone is currently sharing with pawn-server",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "cosa mandi",
+                "what are you sharing"
+            ],
+            "phrases": {
+                "it": [
+                    "[che] cosa (stai condividendo|condividi|mandi) [a|al|con|con il] [server|pawn server|pawn]",
+                    "[qual e|com e] lo stato della condivisione",
+                    "la condivisione e attiva"
+                ],
+                "en": [
+                    "what are you sharing",
+                    "what do you share",
+                    "what (s|is) being shared",
+                    "[what s|what is] [the] sharing status",
+                    "is sharing on"
+                ]
+            }
+        },
+        {
+            "id": "pawn.ask",
+            "description": "Ask the pawn agent a question (general knowledge, the user's notes and data)",
+            "conversation": true,
+            "required": [
+                "question"
+            ],
+            "asks": [],
+            "durations": [],
+            "examples": [],
+            "phrases": {
+                "it": [
+                    "chiedi a pawn {question}",
+                    "domanda a pawn {question}"
+                ],
+                "en": [
+                    "ask pawn {question}"
+                ]
+            }
+        },
+        {
+            "id": "language.set",
+            "description": "Switch the assistant to a language, or back to automatic language detection",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "parla in tedesco",
+                "speak italian",
+                "lingua automatica"
+            ],
+            "phrases": {
+                "it": [
+                    "[puoi|potresti|possiamo|can you|could you|let s|lets|please] (parla|parlami|parlare|parliamo|rispondi|rispondimi|rispondere|passa|passiamo|usa|speak|talk|reply|answer|switch|use|parle|parlez|reponds|sprich|antworte|habla|responde) [in|a|al|all|allo|alla|to me in|to|en|auf|em|en el] [l] {language}",
+                    "(lingua|language|langue|sprache|idioma) [in] {language}",
+                    "(rileva|riconosci) [la] lingua [da solo]",
+                    "detect [the] language [automatically]",
+                    "(automatic|automatica|auto) (language|lingua|langue)"
+                ],
+                "en": [
+                    "[puoi|potresti|possiamo|can you|could you|let s|lets|please] (parla|parlami|parlare|parliamo|rispondi|rispondimi|rispondere|passa|passiamo|usa|speak|talk|reply|answer|switch|use|parle|parlez|reponds|sprich|antworte|habla|responde) [in|a|al|all|allo|alla|to me in|to|en|auf|em|en el] [l] {language}",
+                    "(lingua|language|langue|sprache|idioma) [in] {language}",
+                    "(rileva|riconosci) [la] lingua [da solo]",
+                    "detect [the] language [automatically]",
+                    "(automatic|automatica|auto) (language|lingua|langue)"
+                ]
+            }
+        },
+        {
+            "id": "media.play",
+            "description": "The user wants to listen to something from their Pawn library: the latest saved article, a collection/playlist/album, their own music, the listen queue, or an article about a topic",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "riproduci la collezione rock",
+                "fammi ascoltare l'ultimo articolo",
+                "play my music"
+            ],
+            "phrases": {}
+        },
+        {
+            "id": "media.queue",
+            "description": "The user wants to add something from their Pawn library to what is playing: at the end of the queue, or right after the current item",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "metti in coda la collezione rock",
+                "add my latest article to the queue"
+            ],
+            "phrases": {}
+        },
+        {
+            "id": "media.pause",
+            "description": "The user wants to pause what is playing",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "metti in pausa",
+                "pause it"
+            ],
+            "phrases": {}
+        },
+        {
+            "id": "media.resume",
+            "description": "The user wants to resume paused playback",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "riprendi la riproduzione",
+                "resume playback"
+            ],
+            "phrases": {}
+        },
+        {
+            "id": "media.next",
+            "description": "The user wants the next track or item",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "prossimo brano",
+                "next track"
+            ],
+            "phrases": {}
+        },
+        {
+            "id": "media.prev",
+            "description": "The user wants the previous track or to restart this one",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "brano precedente",
+                "previous track"
+            ],
+            "phrases": {}
+        },
+        {
+            "id": "media.seek",
+            "description": "The user wants to jump forward or back in what is playing",
+            "conversation": false,
+            "required": [
+                "seconds"
+            ],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "vai avanti di un minuto",
+                "go back twenty seconds"
+            ],
+            "phrases": {}
+        },
+        {
+            "id": "media.stop",
+            "description": "The user wants to stop library playback",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "ferma la riproduzione",
+                "stop playback"
+            ],
+            "phrases": {}
+        },
+        {
+            "id": "media.now",
+            "description": "The user asks what is playing",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "cosa c'è in riproduzione",
+                "what's playing"
+            ],
+            "phrases": {}
+        },
+        {
+            "id": "radio.play",
+            "description": "The user wants to listen to a radio station or music (station name if said)",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "metti radio capital",
+                "accendi la radio",
+                "metti un po' di musica",
+                "play bbc radio 2"
+            ],
+            "phrases": {}
+        },
+        {
+            "id": "radio.stop",
+            "description": "The user wants to turn off the radio or the music",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "ferma la radio",
+                "stop the radio"
+            ],
+            "phrases": {
+                "it": [
+                    "(spegni|ferma|chiudi) la (radio|musica)",
+                    "basta (musica|radio)",
+                    "stop [alla] radio"
+                ],
+                "en": [
+                    "(turn off|stop|switch off) the (radio|music)",
+                    "stop radio",
+                    "radio off"
+                ]
+            }
+        },
+        {
+            "id": "radio.info",
+            "description": "The user asks what is playing on the radio or which station it is",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "che canzone e",
+                "what song is this"
+            ],
+            "phrases": {
+                "it": [
+                    "che canzone e [questa]",
+                    "che radio e [questa]",
+                    "cosa stiamo ascoltando",
+                    "che stazione e [questa]"
+                ],
+                "en": [
+                    "what song is this",
+                    "which station is this",
+                    "what station is this"
+                ]
+            }
+        },
+        {
+            "id": "recording.start",
+            "description": "The user wants to start recording the meeting (session name if said)",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "inizia a registrare",
+                "start recording"
+            ],
+            "phrases": {
+                "it": [
+                    "inizia a registrare",
+                    "(inizia|avvia|fai partire) la registrazione",
+                    "registra la (riunione|sessione)",
+                    "registra"
+                ],
+                "en": [
+                    "start recording",
+                    "record the (meeting|session)",
+                    "start a recording"
+                ]
+            }
+        },
+        {
+            "id": "recording.stop",
+            "description": "The user wants to stop the recording",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "ferma la registrazione",
+                "stop recording"
+            ],
+            "phrases": {
+                "it": [
+                    "(ferma|termina|chiudi) la registrazione",
+                    "stop [alla] registrazione",
+                    "smetti di registrare",
+                    "basta registrare"
+                ],
+                "en": [
+                    "stop [the] recording",
+                    "end the recording"
+                ]
+            }
+        },
+        {
+            "id": "recording.flush",
+            "description": "The user wants to upload the recording so far, without stopping",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "salva la registrazione",
+                "flush the recording"
+            ],
+            "phrases": {
+                "it": [
+                    "salva la registrazione",
+                    "invia il blocco registrato",
+                    "carica quello che hai registrato"
+                ],
+                "en": [
+                    "flush the recording",
+                    "save the recording so far",
+                    "upload the recording so far"
+                ]
+            }
+        },
+        {
+            "id": "recording.note",
+            "description": "The user dictates a note for the recording",
+            "conversation": false,
+            "required": [
+                "text"
+            ],
+            "asks": [
+                "text"
+            ],
+            "durations": [],
+            "examples": [
+                "annota nella registrazione che il budget è approvato",
+                "note for the recording: ask Marco"
+            ],
+            "phrases": {}
+        },
+        {
+            "id": "recording.status",
+            "description": "The user asks if a recording is running",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "stai registrando",
+                "are you recording"
+            ],
+            "phrases": {
+                "it": [
+                    "stai registrando",
+                    "da quanto stai registrando",
+                    "sei in registrazione"
+                ],
+                "en": [
+                    "are you recording",
+                    "how long have you been recording"
+                ]
+            }
+        },
+        {
+            "id": "recording.ambient",
+            "description": "The user turns always-on ambient conversation recording on or off",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "registra in automatico le conversazioni"
+            ],
+            "phrases": {
+                "it": [
+                    "registra in automatico le conversazioni"
+                ]
+            }
+        },
+        {
+            "id": "recording.ambient_discard",
+            "description": "The user wants the conversation being recorded automatically to be thrown away",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "scarta questa conversazione",
+                "discard this conversation"
+            ],
+            "phrases": {
+                "it": [
+                    "scarta questa conversazione",
+                    "non registrare questa conversazione",
+                    "butta via questa registrazione"
+                ],
+                "en": [
+                    "discard this conversation"
+                ]
+            }
+        },
+        {
+            "id": "recording.ambient_cut",
+            "description": "The user wants the conversation being recorded automatically to be closed now, kept and sent",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "chiudi e invia questa conversazione",
+                "cut and send this conversation"
+            ],
+            "phrases": {
+                "it": [
+                    "chiudi e invia questa conversazione",
+                    "taglia qui la registrazione ambientale",
+                    "salva questa conversazione e ricomincia"
+                ],
+                "en": [
+                    "cut and send this conversation"
+                ]
+            }
+        },
+        {
+            "id": "places.park",
+            "description": "The user has just parked and wants the car's position remembered",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "ho parcheggiato",
+                "i parked"
+            ],
+            "phrases": {
+                "it": [
+                    "ho parcheggiato [qui|qua]",
+                    "ho lasciato la (macchina|auto|moto) [qui|qua]",
+                    "(ricorda|ricordati|segna|memorizza|salva) dove ho parcheggiato",
+                    "(ricorda|ricordati|segna|memorizza|salva) [la] (posizione|il parcheggio) [della] [macchina|auto|moto]"
+                ],
+                "en": [
+                    "i parked [here]",
+                    "i left the car here",
+                    "(remember|save|mark) where i parked",
+                    "(remember|save|mark) [my] parking [spot]",
+                    "(remember|save|mark) where the car is"
+                ]
+            }
+        },
+        {
+            "id": "places.find_car",
+            "description": "The user asks where they parked / where the car is",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "dove ho parcheggiato",
+                "where did i park"
+            ],
+            "phrases": {
+                "it": [
+                    "dove ho parcheggiato",
+                    "dove ho lasciato la (macchina|auto|moto)",
+                    "dov'e la [mia] (macchina|auto|moto)",
+                    "dove si trova la [mia] (macchina|auto|moto)",
+                    "dove sta la [mia] (macchina|auto|moto)",
+                    "portami alla [mia] (macchina|auto|moto)"
+                ],
+                "en": [
+                    "where did i park",
+                    "where is my car",
+                    "where's my car",
+                    "where did i leave the car",
+                    "take me to my car"
+                ]
+            }
+        },
+        {
+            "id": "places.mark",
+            "description": "The user wants the current position remembered as a named place",
+            "conversation": false,
+            "required": [
+                "label"
+            ],
+            "asks": [
+                "label"
+            ],
+            "durations": [],
+            "examples": [
+                "ricorda questo posto come ufficio",
+                "save this spot as gym"
+            ],
+            "phrases": {
+                "it": [
+                    "(ricorda|ricordati|segna|memorizza|salva) questo (posto|luogo) come {label}",
+                    "chiama questo posto {label}"
+                ],
+                "en": [
+                    "(remember|save|mark) this (place|spot) as {label}",
+                    "call this place {label}"
+                ]
+            }
+        },
+        {
+            "id": "places.find",
+            "description": "The user asks where a place they marked by name is",
+            "conversation": false,
+            "required": [
+                "label"
+            ],
+            "asks": [
+                "label"
+            ],
+            "durations": [],
+            "examples": [
+                "dove ho segnato ufficio",
+                "where did i mark gym"
+            ],
+            "phrases": {
+                "it": [
+                    "dove ho segnato {label}",
+                    "quanto dista il posto {label}"
+                ],
+                "en": [
+                    "where did i mark {label}",
+                    "how far is the place {label}"
+                ]
+            }
+        },
+        {
+            "id": "places.stats",
+            "description": "The user asks how much they walked / travelled / how many steps, today or over a period",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "quanti passi ho fatto ieri",
+                "how much did i walk today"
+            ],
+            "phrases": {
+                "it": [
+                    "quanto ho camminato [{range}]",
+                    "quanti passi ho fatto [{range}]",
+                    "quanta strada ho fatto [{range}]",
+                    "quanti (chilometri|km) ho fatto [{range}]",
+                    "quanto mi sono mosso [{range}]",
+                    "(statistiche|riepilogo) [dei] [miei] (spostamenti|movimenti) [{range}]"
+                ],
+                "en": [
+                    "how much did i walk [{range}]",
+                    "how many steps [did i take|have i taken|i took] [{range}]",
+                    "how far did i (walk|go|travel) [{range}]",
+                    "(stats|summary) [of] my (movements|activity) [{range}]"
+                ]
+            }
+        },
+        {
+            "id": "places.top",
+            "description": "The user asks where they spent most of their time, today or over a period",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "dove sono stato ieri",
+                "where have i been today"
+            ],
+            "phrases": {
+                "it": [
+                    "dove ho passato [il] (più|piu) tempo [{range}]",
+                    "dove sono stato [di piu|di più] [{range}]",
+                    "quali (posti|luoghi) ho frequentato [di piu|di più] [{range}]"
+                ],
+                "en": [
+                    "where did i spend [the] most [of my] time [{range}]",
+                    "where have i been [{range}]",
+                    "which places did i go to [{range}]"
+                ]
+            }
+        },
+        {
+            "id": "places.tracking",
+            "description": "The user turns sensor / location logging on or off",
+            "conversation": false,
+            "required": [],
+            "asks": [],
+            "durations": [],
+            "examples": [
+                "registra i sensori",
+                "track my movements"
+            ],
+            "phrases": {
+                "it": [
+                    "registra i sensori",
+                    "traccia i miei spostamenti"
+                ],
+                "en": [
+                    "track my movements"
+                ]
+            }
+        }
+    ]
+}

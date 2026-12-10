@@ -9,7 +9,7 @@ files in [`contracts/`](../contracts) are the source of truth.
 - `contracts/voice/cases.json`: what a client must make of each transcript.
 - `contracts/utterances/shared.fixtures`: phrases both clients route to the
   same local intent. `linux-aliases.txt` maps the Android intent names to the
-  Linux ones.
+  Linux ones. `misheard.fixtures` measures intent models instead (EDGE_PROTOCOL.md).
 
 `tests/test_voice_contract.py` checks that the server still produces the
 golden files. Each client replays them in its own tests. After changing the
