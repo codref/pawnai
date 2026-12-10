@@ -26,6 +26,9 @@ const KIND_LABEL: Record<string, string> = {
   task_proposal: "Task?",
   pulse: "Pulse",
   pulse_proposal: "Pulse?",
+  skill_proposal: "Skill?",
+  workflow_action: "Send?",
+  workflow_proposal: "Workflow?",
 };
 
 /** Kinds that are not filters (manual checks from the Day tab). */
@@ -43,6 +46,9 @@ const KIND_COLOR: Record<string, string> = {
   task_proposal: "green-8",
   pulse: "pink-7",
   pulse_proposal: "pink-4",
+  skill_proposal: "deep-purple-4",
+  workflow_action: "orange-8",
+  workflow_proposal: "brown-5",
 };
 
 export const ITEM_KINDS = Object.keys(KIND_LABEL);
@@ -139,9 +145,16 @@ export function nextMonday(now = new Date()): string {
 
 /** Proposals are approved or rejected; everything else is triaged. */
 export function isProposal(item: InboxItem): boolean {
-  return ["proposal", "people_update", "schedule_proposal", "task_proposal", "pulse_proposal"].includes(
-    item.kind,
-  );
+  return [
+    "proposal",
+    "people_update",
+    "schedule_proposal",
+    "task_proposal",
+    "pulse_proposal",
+    "skill_proposal",
+    "workflow_action",
+    "workflow_proposal",
+  ].includes(item.kind);
 }
 
 export interface Verb {
@@ -179,6 +192,9 @@ const KIND_WEIGHT: Record<string, number> = {
   people_update: 2,
   schedule_proposal: 2,
   task_proposal: 2,
+  skill_proposal: 2,
+  workflow_action: 3,
+  workflow_proposal: 2,
   open_question: 1,
 };
 

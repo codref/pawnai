@@ -854,6 +854,7 @@ async def _stream_agent_turn_openai(
     session_id: str,
     model: str,
     agent_model: Optional[str] = None,
+    pin_skill: Optional[str] = None,
 ) -> AsyncIterator[str]:
     """OpenAI SSE while the agent runs: keep-alives, progress as reasoning, answer."""
     from pawn_server.core.progress import stream_turn  # noqa: PLC0415
@@ -873,6 +874,7 @@ async def _stream_agent_turn_openai(
             command="run",
             model=agent_model,
             on_progress=on_progress,
+            pin_skill=pin_skill,
         )
 
     reply = ""
@@ -997,6 +999,15 @@ from pawn_server.core.settings_api import build_router as _build_settings_router
 
 app.include_router(_build_settings_router(_get_cfg, _require_token))
 
+# User skills (vault notes under Pawn/Skills, approved by hash) — docs/SKILLS.md.
+from pawn_server.core.skills_api import build_router as _build_skills_router  # noqa: E402
+
+app.include_router(_build_skills_router(_get_cfg, _require_token))
+
+from pawn_server.core.workflows_api import build_router as _build_workflows_router  # noqa: E402
+
+app.include_router(_build_workflows_router(_get_cfg, _require_token))
+
 # Brainmap boards (corkboard over Items and the emergence web) — docs/PORTAL.md.
 from pawn_server.core.brainmap_api import build_router as _build_brainmap_router  # noqa: E402
 
@@ -1011,6 +1022,11 @@ app.include_router(_build_boards_router(_get_cfg, _require_token))
 from pawn_server.core.pulses_api import build_router as _build_pulses_router  # noqa: E402
 
 app.include_router(_build_pulses_router(_get_cfg, _require_token))
+
+# Browser tab: live view of the server browser (/v1/portal/browser) — docs/BROWSE.md.
+from pawn_server.core.browser_api import build_router as _build_browser_router  # noqa: E402
+
+app.include_router(_build_browser_router(_get_cfg, _require_token))
 
 # Library: saved articles, tags, collections, narrations — docs/LIBRARY.md.
 from pawn_server.core.library_api import build_router as _build_library_router  # noqa: E402
@@ -1121,6 +1137,7 @@ async def chat_completions(
                 session_id=session_id,
                 model=req.model,
                 agent_model=agent_model,
+                pin_skill=resolved.skill or None,
             ),
             media_type="text/event-stream",
         )
@@ -1134,6 +1151,7 @@ async def chat_completions(
             source="api",
             command="run",
             model=agent_model,
+            pin_skill=resolved.skill or None,
         )
         reply = result.response
     except Exception as exc:
@@ -3063,8 +3081,14 @@ def pawn_chat_stream(
         written: Optional[list[str]] = None,
         proposals: Optional[list[dict]] = None,
         pulse_events: Optional[list[dict]] = None,
+        skill_proposals: Optional[list[dict]] = None,
+        workflow_actions: Optional[list[dict]] = None,
     ) -> AsyncIterator[str]:
         yield _sse_event("answer", {"content": content})
+        if skill_proposals:
+            yield _sse_event("skills", {"proposals": skill_proposals, "run_id": run_id})
+        if workflow_actions:
+            yield _sse_event("workflows", {"actions": workflow_actions, "run_id": run_id})
         if proposals:
             yield _sse_event("board", {"board": board, "proposals": proposals, "run_id": run_id})
         if pulse_events:
@@ -3077,6 +3101,10 @@ def pawn_chat_stream(
             )
             if pulse_events:
                 extra_ctx = {**(extra_ctx or {}), "pulse_events": pulse_events}
+            if skill_proposals:
+                extra_ctx = {**(extra_ctx or {}), "skill_proposals": skill_proposals}
+            if workflow_actions:
+                extra_ctx = {**(extra_ctx or {}), "workflow_actions": workflow_actions}
             pairs = await hooks.on_answer(
                 content, run_id=run_id, written_files=written or [], extra_context=extra_ctx
             )
@@ -3172,11 +3200,12 @@ def pawn_chat_stream(
                 )
             except Exception as exc:  # the turn still runs without the snapshot
                 logger.warning("item snapshot failed for %s: %s", item_task, exc)
-        if resolved.rewritten:
+        if resolved.rewritten and not resolved.skill:
             prompt = agent_message
         else:
+            # A skill command keeps the chat context (note, selection, board).
             prompt = build_chat_prompt(
-                message,
+                agent_message,
                 active_note=active,
                 selection=body.selection,
                 context=extra,
@@ -3230,12 +3259,14 @@ def pawn_chat_stream(
                 images=turn_images or None,
                 force_caption=bool(body.force_caption),
                 voice=profile,
+                pin_skill=resolved.skill or None,
             )
 
         from pawn_server.core.vault_events import vault_events  # noqa: PLC0415
 
         seq_before = vault_events.seq
         turn_started = datetime.now(timezone.utc).replace(tzinfo=None)
+        turn_t0 = time.time()
         run_id: Optional[str] = None
         async for event, data in stream_turn(_run, keepalive_seconds=keepalive):
             if event == "keepalive":
@@ -3265,12 +3296,27 @@ def pawn_chat_stream(
                 pulse_events = await asyncio.to_thread(
                     _turn_pulse_events, cfg.db_dsn, conversation, turn_started
                 )
+                from pawn_agent.core import skill_proposals as _sp  # noqa: PLC0415
+
+                skill_props = await asyncio.to_thread(
+                    _sp.for_conversation, cfg, conversation, turn_t0
+                )
+                from pawn_server.core.browser import workflows as _wf  # noqa: PLC0415
+
+                wf_actions = await asyncio.to_thread(
+                    _wf.for_conversation,
+                    cfg,
+                    conversation,
+                    datetime.fromtimestamp(turn_t0, timezone.utc),
+                )
                 async for chunk in _answer(
                     strip_tool_trail(data.response or ""),
                     run_id,
                     written,
                     proposals,
                     pulse_events,
+                    skill_props,
+                    wf_actions,
                 ):
                     yield chunk
         yield _sse_event("done", {"conversation": conversation, "run_id": run_id})

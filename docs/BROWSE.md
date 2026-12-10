@@ -301,6 +301,59 @@ A pulse made from the CLI or Matrix has no portal chat; **Start a chat** in the
 Pulses tab (or **Open chat** on its Inbox item) opens one grounded in the
 pulse and its recipe note, and links it when the pulse had no conversation.
 
+## Logging in (portal Browser tab)
+
+The server browser has no screen, so you log it into sites from the portal:
+**Browser** in the tools menu (`g b`), or **Log in** on an Inbox item Pawn
+could not finish because a page wanted a person. The tab shows the server's
+Chromium live and sends your clicks, scrolling and keys to it: an address
+bar, back/forward/reload, its tabs (switch, open, close), paste from your
+clipboard, and a **Keyboard** button that brings up the keyboard on a phone.
+Sign in as you would in any browser; the cookies stay in
+`{state_dir}/browser/profile`, so browser tasks and pulses use the login from
+then on. Pawn never sees the password.
+
+How it works:
+
+- With `browse.server.live_view: on_demand` (default), opening the tab asks
+  the `browser` worker to restart Chromium with a DevTools port bound to
+  `127.0.0.1` (a few seconds; open tabs close, the profile and its logins
+  stay). The API attaches to it, streams `Page.startScreencast` JPEG frames
+  over `WS /v1/portal/browser/live` and forwards input with
+  `Input.dispatchMouseEvent` / `Input.dispatchKeyEvent` / `Input.insertText`.
+  When you close the tab, or after `live_idle_s` (default 300 s) without
+  input, the session ends and the worker restarts Chromium without the port.
+  The worker only restarts between device commands.
+- `live_view: always` keeps the port open while the worker runs (no restarts,
+  tabs survive); `off` disables the tab.
+- The DevTools port never leaves localhost and is never sent to the browser
+  that views it, but any local user on the server can reach it while it is
+  open.
+- One viewer at a time: opening the tab elsewhere ends the older view.
+- The address bar opens `http(s)` pages only (no `file:`, `chrome:`).
+- The socket authenticates with a first `{"type": "auth", "token": …}`
+  message (browsers cannot set headers on a WebSocket) and closes with 4401
+  otherwise. `GET /v1/portal/browser/status` says whether the view can run.
+- The worker and the API talk through `{state_dir}/browser/live/want.json`
+  (viewer heartbeat) and `port.json` (the DevTools URL), so it also works
+  with `--browser-only` in another process.
+
+```yaml
+browse:
+  server:
+    live_view: on_demand   # on_demand | always | off
+    live_idle_s: 300
+    live_quality: 70       # JPEG quality of the frames
+```
+
+A pulse run that lands on a sign-in page (Microsoft, Google, Okta, GitHub
+login hosts, or a `/login`, `/signin`, `/sso`, `/oauth` path the recipe did
+not start on) or a bot check stops before its script runs with
+`needs_human`. That is not counted as a failure and starts no repair; the
+pulse writes one Inbox item a day, "Pawn needs you to log in for pulse …",
+whose payload (`needs_human: true`, `url`, `login_url`) drives the **Log in**
+button.
+
 ## Your desktop browser
 
 `pawnai-assistant` (Linux) can lend your own browser, with your logins: it
@@ -323,7 +376,8 @@ with a test vector). Assistant-side brief:
 - The skill tells the model never to buy, pay, book, send, post, delete or
   change an account, or type passwords, unless you asked for exactly that.
 - Nobody is at the server browser: a login, 2FA or captcha page ends in an
-  error, and the model is told to say so.
+  error, and the model is told to say so. Log the profile in from the portal
+  Browser tab (see "Logging in").
 - Untouched tabs close after 10 minutes (Browse's default); a failed open
   closes its tab at once.
 - The browser profile keeps cookies between visits. Don't log it into accounts
@@ -370,6 +424,14 @@ needed; someone is asking now), `timeout_s` (max 180). The device loads the
 recipe note, refuses a different hash (`recipe_changed`) or, without
 `dry_run`, an unapproved one (`not_approved`), opens a tab limited to the
 recipe's origins, runs the script, closes the tab, and returns `output`.
+
+`browse_flow` (workflows, [SKILLS.md](SKILLS.md#browser-workflows)): `op`
+`run|open` with `workflow`, `sha256`, `params` (≤ 20 strings) and `dry_run`;
+`write|click|read` with a `tab` from `open` and a `slot` name (`write`: `text`,
+`submit`; `read`: `mode`, `after_count`, `wait_ms`); `close` with a `tab`.
+There is no selector argument: selectors come from the approved note. Same
+approval checks as `browse_run`; extra code `bad_slot`. Only offered when
+`browse.server.act` is on.
 
 Errors carry `code`: `browse_not_running`, `browse_error`, `needs_human`,
 `timeout`, `bad_args`, `too_large`, `unsupported`, `bad_recipe`,

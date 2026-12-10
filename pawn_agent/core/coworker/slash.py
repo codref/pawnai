@@ -57,6 +57,7 @@ class ChatResolution:
     mode: str  # "reply" shows text; "prompt" runs the agent with text
     text: str
     rewritten: bool = False
+    skill: str = ""  # with mode "prompt": pin this turn to a user skill
 
 
 @dataclass(frozen=True)
@@ -327,6 +328,62 @@ def _run_direct(cfg: AgentConfig, directive: _Directive, *, store: Any) -> str:
     return "Error: unknown command."
 
 
+def _skills_listing(ov: Any) -> str:
+    active = ov.active()
+    if not active:
+        return (
+            "No user skills yet. Add one in the portal (Settings → Skills) or write "
+            "a note under Pawn/Skills/ and approve it there."
+        )
+    lines = ["Your skills:"]
+    for entry in active:
+        lines.append(f"- {' '.join(entry.defn.commands)}: {entry.defn.title}. {entry.defn.description}")
+    waiting = [e for e in ov.entries if e.status in {"needs_approval", "changed"}]
+    if waiting:
+        lines.append(
+            "Waiting for approval: " + ", ".join(e.defn.slug for e in waiting) + " (Settings → Skills)."
+        )
+    return "\n".join(lines)
+
+
+async def resolve_skill_command(
+    cfg: AgentConfig, text: str, *, store: Any = None
+) -> Optional[ChatResolution]:
+    """``/skills`` or ``/<user skill> [request]``; None when *text* names neither."""
+    import asyncio  # noqa: PLC0415
+
+    from pawn_agent.core import user_skills  # noqa: PLC0415
+
+    head, _, rest = text.strip().partition(" ")
+    word = head.lower()
+    if word not in {"/skills"} and not word.startswith("/"):
+        return None
+    try:
+        ov = await asyncio.to_thread(user_skills.overlay, cfg, store=store)
+    except Exception:  # noqa: BLE001
+        logger.exception("user skills lookup failed")
+        return None
+    if word == "/skills":
+        return ChatResolution("reply", _skills_listing(ov))
+    entry = ov.by_command(word)
+    if entry is None:
+        return None
+    request = rest.strip() or (
+        f"Start the {entry.defn.title} skill. Ask me briefly for what you need."
+    )
+    return ChatResolution("prompt", request, rewritten=True, skill=entry.defn.slug)
+
+
+def slash_help(cfg: Optional[AgentConfig] = None) -> str:
+    """SLASH_HELP plus the user's skill commands (from the cached overlay)."""
+    from pawn_agent.core import user_skills  # noqa: PLC0415
+
+    words = [w for e in user_skills.current().active() for w in e.defn.commands[-1:]]
+    if not words:
+        return SLASH_HELP + " /skills lists your skills."
+    return SLASH_HELP + " Your skills: " + ", ".join(words) + " (/skills for details)."
+
+
 async def resolve_chat_message(
     cfg: AgentConfig,
     text: str,
@@ -353,6 +410,10 @@ async def resolve_chat_message(
     triage = bool(getattr(getattr(cfg, "coworker", None), "enabled", False))
     classified = classify_chat_text(text, triage=triage)
     if classified.kind == "prompt":
+        if classified.text.startswith("/"):
+            skill_resolution = await resolve_skill_command(cfg, classified.text, store=store)
+            if skill_resolution is not None:
+                return skill_resolution
         return ChatResolution("prompt", classified.text)
     if classified.kind == "usage":
         return ChatResolution("reply", classified.text)

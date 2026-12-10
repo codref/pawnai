@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { api } from "@/api";
 import { useChatsStore } from "@/stores/chats";
 import { DND_FILE, hasOsFiles, hasType } from "@/lib/dnd";
 import { notifyError } from "@/lib/errors";
+import { filterSlash, loadSlash, slashQuery, type SlashOption } from "@/lib/slash";
+import type { SlashPayload } from "@/api";
 import {
   imageProblem,
   isImageFile,
@@ -138,7 +140,51 @@ function submit(): void {
   emit("send", files);
 }
 
+// ── "/" menu: built-in commands and the user's skills ──
+const slashData = ref<SlashPayload | null>(null);
+const slashIndex = ref(0);
+const slashClosed = ref(false);
+const slashWord = computed(() => slashQuery(props.modelValue));
+const slashOptions = computed<SlashOption[]>(() =>
+  slashWord.value === null || slashClosed.value ? [] : filterSlash(slashData.value, slashWord.value),
+);
+watch(slashWord, (w, prev) => {
+  slashIndex.value = 0;
+  if (w === null) slashClosed.value = false;
+  if (w !== null && prev === null) {
+    loadSlash()
+      .then((d) => (slashData.value = d))
+      .catch(() => {
+        /* the menu is a convenience; typing still works */
+      });
+  }
+});
+
+function pickSlash(opt: SlashOption): void {
+  emit("update:modelValue", opt.command + " ");
+  slashClosed.value = true;
+  input.value?.focus();
+}
+
 function onKeydown(ev: KeyboardEvent): void {
+  if (slashOptions.value.length && !ev.isComposing) {
+    const n = slashOptions.value.length;
+    if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+      ev.preventDefault();
+      slashIndex.value = (slashIndex.value + (ev.key === "ArrowDown" ? 1 : n - 1)) % n;
+      return;
+    }
+    if (ev.key === "Tab" || (ev.key === "Enter" && !ev.shiftKey)) {
+      ev.preventDefault();
+      pickSlash(slashOptions.value[slashIndex.value]);
+      return;
+    }
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      slashClosed.value = true;
+      return;
+    }
+  }
   if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
     ev.preventDefault();
     submit();
@@ -161,6 +207,24 @@ defineExpose({ focus: () => input.value?.focus() });
     @drop="onDrop"
   >
     <div class="thread">
+      <div v-if="slashOptions.length" class="slash-menu" role="listbox" aria-label="Commands and skills">
+        <button
+          v-for="(o, i) in slashOptions"
+          :key="o.command"
+          type="button"
+          role="option"
+          class="slash-item"
+          :class="{ active: i === slashIndex }"
+          :aria-selected="i === slashIndex"
+          @mousedown.prevent="pickSlash(o)"
+          @mouseenter="slashIndex = i"
+        >
+          <q-icon :name="o.kind === 'skill' ? 'extension' : 'bolt'" size="14px" class="slash-icon" />
+          <span class="mono slash-cmd">{{ o.usage }}</span>
+          <span class="slash-help ellipsis">{{ o.help }}</span>
+        </button>
+      </div>
+
       <div class="console" :class="{ dropping, busy: streaming }">
         <div v-if="notes.length || images.length || uploading" class="tray">
           <div v-for="img in images" :key="img.id" class="thumb">
@@ -496,5 +560,47 @@ defineExpose({ focus: () => input.value?.focus() });
 .menu-item.on {
   border-left-color: var(--pawn-hot, #ff4d9a);
   background: var(--pawn-active);
+}
+.slash-menu {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: calc(100% + 4px);
+  z-index: 20;
+  max-height: 280px;
+  overflow: auto;
+  padding: 4px;
+  border-radius: 8px;
+  border: 1px solid var(--pawn-border, rgba(128, 128, 128, 0.3));
+  background: var(--pawn-tabbar, #1e1e1e);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+}
+.slash-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.slash-item.active {
+  background: var(--pawn-surface-2, rgba(128, 128, 128, 0.15));
+}
+.slash-cmd {
+  font-size: 12px;
+  white-space: nowrap;
+}
+.slash-help {
+  font-size: 12px;
+  opacity: 0.7;
+  min-width: 0;
+}
+.slash-icon {
+  opacity: 0.7;
 }
 </style>

@@ -14,6 +14,7 @@ import time
 from typing import Any, Callable
 
 from pawn_server.core import device_commands, devices
+from pawn_server.core.browser import live
 from pawn_server.core.browser.commands import run_browse_act, run_browse_read, run_browse_run
 from pawn_server.core.browser.paths import BrowserPaths
 from pawn_server.core.browser.runtime import BrowseError, BrowserRuntime
@@ -25,7 +26,9 @@ def capabilities(cfg: Any) -> list[str]:
     """Device tools the server browser offers."""
     tools = ["browse_read", "browse_run"]
     if cfg.browse.server.act:
-        tools.insert(1, "browse_act")
+        # Both type into pages: browse.server.act: false turns them off.
+        tools[1:1] = ["browse_act"]
+        tools += ["browse_flow", "browse_demonstrate"]
     return tools
 
 
@@ -34,6 +37,23 @@ def _runner(cfg: Any, tool: str) -> Callable[..., dict[str, Any]]:
         return run_browse_read
     if tool == "browse_act":
         return run_browse_act
+    if tool == "browse_flow":
+
+        def flow(browser: Any, args: dict[str, Any], **kw: Any) -> dict[str, Any]:
+            from pawn_core.vault_config import vault_store_from_config  # noqa: PLC0415
+            from pawn_server.core.browser import workflows  # noqa: PLC0415
+            from pawn_server.core.browser.recipes import load_recipe  # noqa: PLC0415
+
+            store = vault_store_from_config(cfg)
+            return workflows.run_browse_flow(
+                browser,
+                args,
+                load_recipe=lambda slug: load_recipe(cfg, store, slug),
+                is_approved=lambda slug, sha: workflows.is_approved(cfg.db_dsn, slug, sha),
+                **kw,
+            )
+
+        return flow
 
     def run(browser: Any, args: dict[str, Any], **kw: Any) -> dict[str, Any]:
         from pawn_core.vault_config import vault_store_from_config  # noqa: PLC0415
@@ -53,6 +73,14 @@ def _runner(cfg: Any, tool: str) -> Callable[..., dict[str, Any]]:
 
 
 PRESENCE_EVERY_S = 60.0
+
+
+def is_long(cmd: dict[str, Any]) -> bool:
+    """Commands that wait for a person (Watch me record / pick)."""
+    return cmd.get("tool") == "browse_demonstrate" and (cmd.get("args") or {}).get("op") in (
+        "record",
+        "pick",
+    )
 
 
 def ensure_device(cfg: Any, paths: BrowserPaths) -> str:
@@ -84,13 +112,24 @@ def handle_command(cfg: Any, browser: Any, device_id: str, cmd: dict[str, Any]) 
             raise BrowseError(f"the server browser does not run {tool}", code="unsupported")
         # Validate again on the device side: the queue is shared with other writers.
         args = device_commands.validate_args(tool, cmd.get("args"))
-        result = _runner(cfg, tool)(
-            browser,
-            args,
-            max_chars=int(cfg.browse.max_chars),
-            # open = navigate + page read; both must fit the caller's wait.
-            timeout=max(5.0, (timeout - 5.0) / 2),
-        )
+        if tool == "browse_demonstrate":
+            from pawn_server.core.browser.demonstrate import run_browse_demonstrate  # noqa: PLC0415
+
+            def progress(view: dict[str, Any]) -> None:
+                try:
+                    device_commands.post_progress(dsn, device_id, cmd["id"], view)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("browser: progress for %s not saved: %s", cmd.get("id"), exc)
+
+            result = run_browse_demonstrate(browser, args, progress=progress)
+        else:
+            result = _runner(cfg, tool)(
+                browser,
+                args,
+                max_chars=int(cfg.browse.max_chars),
+                # open = navigate + page read; both must fit the caller's wait.
+                timeout=max(5.0, (timeout - 5.0) / 2),
+            )
         status, payload, message = "ok", result, ""
     except BrowseError as exc:
         status, payload, message = "error", {"op": op, "code": exc.code}, str(exc)
@@ -131,6 +170,7 @@ async def run_loop(cfg: Any, runtime: BrowserRuntime, device_id: str) -> None:
     backoff = 2.0
     healthy = False
     next_check = 0.0
+    long_running: set[asyncio.Task[Any]] = set()
     while True:
         now = time.monotonic()
         if not runtime.processes_alive() or now >= next_check:
@@ -158,7 +198,24 @@ async def run_loop(cfg: Any, runtime: BrowserRuntime, device_id: str) -> None:
             backoff = 2.0
         commands = await asyncio.to_thread(device_commands.take_pending, dsn, device_id)
         for cmd in commands:
-            await asyncio.to_thread(handle_command, cfg, runtime, device_id, cmd)
+            if is_long(cmd):
+                # Watch me waits for a person for minutes: run it beside the
+                # loop so reads, runs and pulses keep going.
+                task = asyncio.create_task(
+                    asyncio.to_thread(handle_command, cfg, runtime, device_id, cmd)
+                )
+                long_running.add(task)
+                task.add_done_callback(long_running.discard)
+            else:
+                await asyncio.to_thread(handle_command, cfg, runtime, device_id, cmd)
+        # Live view (portal Browser tab): open or close the DevTools port
+        # between commands, so a Chromium restart never cuts one short. Not
+        # while someone is demonstrating: a restart would close their tab.
+        if not long_running:
+            try:
+                await asyncio.to_thread(live.reconcile, cfg, runtime)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("browser: live view check failed: %s", exc)
         await asyncio.sleep(poll)
 
 
@@ -170,9 +227,14 @@ async def start_browser_worker(cfg: Any) -> None:
         logger.error("browser worker idle: %s. Run `pawn-server browser setup`.", missing)
         await asyncio.Event().wait()
     runtime = BrowserRuntime(paths, cfg.browse.server)
+    # A port file from an earlier run names a browser that is gone.
+    live.clear_port(paths)
+    if live.live_mode(cfg) == "always":
+        runtime.debug_port = live.free_port()
     device_id = await asyncio.to_thread(ensure_device, cfg, paths)
     logger.info("browser worker: device %s, files in %s", device_id, paths.root)
     try:
         await run_loop(cfg, runtime, device_id)
     finally:
+        live.clear_port(paths)
         await asyncio.to_thread(runtime.stop)

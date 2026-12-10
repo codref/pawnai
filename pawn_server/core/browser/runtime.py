@@ -60,6 +60,8 @@ class BrowserRuntime:
         self.cfg = server_cfg
         self.relay: Optional[subprocess.Popen] = None
         self.chrome: Optional[subprocess.Popen] = None
+        # Localhost DevTools port Chromium runs with (live view), else None.
+        self.debug_port: Optional[int] = None
 
     # ── Environment ───────────────────────────────────────────────────────
     def env(self) -> dict[str, str]:
@@ -153,9 +155,11 @@ class BrowserRuntime:
         self.relay = self._spawn([str(self.paths.browse_bin), "serve"], "relay.log")
 
     def start_chrome(self, *, debug_port: Optional[int] = None) -> None:
+        """Start Chromium; without *debug_port* it uses :attr:`debug_port`."""
         if self.chrome is not None and self.chrome.poll() is None:
             return
-        self.chrome = self._spawn(self.chrome_argv(debug_port=debug_port), "chrome.log")
+        port = debug_port if debug_port is not None else self.debug_port
+        self.chrome = self._spawn(self.chrome_argv(debug_port=port), "chrome.log")
 
     @staticmethod
     def _stop(proc: Optional[subprocess.Popen], timeout: float = 5.0) -> None:

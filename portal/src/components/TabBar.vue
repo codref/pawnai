@@ -38,6 +38,7 @@ function title(tab: Tab): string {
   if (tab.kind === "speakers") return "Speakers";
   if (tab.kind === "pulses") return "Pulses";
   if (tab.kind === "assistants") return "Assistants";
+  if (tab.kind === "browser") return "Browser";
   if (tab.kind === "drops") return "Drops";
   if (tab.kind === "brainmap") return tab.ref === "wall" ? "Case wall" : "Brainmap";
   if (tab.kind === "library") return "Library";
@@ -69,6 +70,7 @@ function icon(tab: Tab): string {
   if (tab.kind === "speakers") return "record_voice_over";
   if (tab.kind === "pulses") return "monitor_heart";
   if (tab.kind === "assistants") return "devices";
+  if (tab.kind === "browser") return "travel_explore";
   if (tab.kind === "drops") return "bolt";
   if (tab.kind === "brainmap") return tab.ref === "wall" ? "view_quilt" : "hub";
   if (tab.kind === "library") return "local_library";

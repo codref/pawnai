@@ -23,6 +23,7 @@ export const router = createRouter({
     { path: "/pulses", name: "pulses", component: Empty },
     { path: "/library", name: "library", component: Empty },
     { path: "/assistants", name: "assistants", component: Empty },
+    { path: "/browser", name: "browser", component: Empty },
     { path: "/drops", name: "drops", component: Empty },
     { path: "/brainmap/:board", name: "brainmap", component: Empty },
     { path: "/web", name: "web", component: Empty },
@@ -44,6 +45,9 @@ export const dropsRoute = reactive<{ date: string }>({ date: "" });
 
 /** Selected speaker inside the Speakers tool tab (`?id=`). */
 export const speakersRoute = reactive<{ id: string }>({ id: "" });
+/** Browser tool tab: a page to open (`?url=`); `seq` changes on every request. */
+export const browserRoute = reactive<{ url: string; seq: number }>({ url: "", seq: 0 });
+
 /** Selected pulse inside the Pulses tool tab (`?id=`). */
 export const pulsesRoute = reactive<{ id: string }>({ id: "" });
 
@@ -122,6 +126,7 @@ function locationFor(kind: string, ref: string): RouteLocationRaw {
     return { name: "pulses", query: id ? { id } : {} };
   }
   if (kind === "assistants") return { name: "assistants" };
+  if (kind === "browser") return { name: "browser" };
   if (kind === "library") return { name: "library" };
   if (kind === "drops") {
     const date = ref && ref !== TOOL_REF ? ref : dropsRoute.date;
@@ -173,7 +178,7 @@ router.afterEach((to) => {
     brainmapRoute.board = board;
     brainmapRoute.focus = queryString(to.query.focus);
     if (tabs.activeId !== tabId("brainmap", board)) tabs.open("brainmap", board, { pin: true });
-  } else if (to.name === "inbox" || to.name === "settings" || to.name === "sessions" || to.name === "day" || to.name === "speakers" || to.name === "pulses" || to.name === "assistants" || to.name === "drops" || to.name === "library") {
+  } else if (to.name === "inbox" || to.name === "settings" || to.name === "sessions" || to.name === "day" || to.name === "speakers" || to.name === "pulses" || to.name === "assistants" || to.name === "browser" || to.name === "drops" || to.name === "library") {
     if (to.name === "day") {
       const date = queryString(to.query.date);
       const view = queryString(to.query.view);
@@ -187,6 +192,12 @@ router.afterEach((to) => {
       pulsesRoute.id = queryString(to.query.id);
     } else if (to.name === "drops") {
       dropsRoute.date = queryString(to.query.date);
+    } else if (to.name === "browser") {
+      const url = queryString(to.query.url);
+      if (url) {
+        browserRoute.url = url;
+        browserRoute.seq += 1;
+      }
     }
     const kind = to.name as TabKind;
     if (tabs.activeId !== tabId(kind, TOOL_REF)) tabs.open(kind, TOOL_REF, { pin: true });
@@ -285,6 +296,16 @@ export function openAssistants(opts: OpenOptions = {}): void {
   void router.push(routeFor(tab));
 }
 
+/** Browser tool tab: the server browser live (log it into sites). *url* opens that page. */
+export function openBrowser(url = "", opts: OpenOptions = {}): void {
+  if (url) {
+    browserRoute.url = url;
+    browserRoute.seq += 1;
+  }
+  const tab = useTabsStore().open("browser", TOOL_REF, { ...opts, pin: true });
+  void router.push(routeFor(tab));
+}
+
 /** Drops tool tab: quick text drops on a nested timeline. *date* picks the day. */
 export function openDrops(date?: string, opts: OpenOptions = {}): void {
   if (date !== undefined) dropsRoute.date = date;
@@ -311,6 +332,7 @@ export function openTarget(kind: TabKind, ref: string, opts: OpenOptions = {}): 
   else if (kind === "speakers") openSpeakers(ref && ref !== TOOL_REF ? ref : undefined, opts);
   else if (kind === "pulses") openPulses(ref && ref !== TOOL_REF ? ref : undefined, opts);
   else if (kind === "assistants") openAssistants(opts);
+  else if (kind === "browser") openBrowser("", opts);
   else if (kind === "library") openLibrary(opts);
   else if (kind === "drops") openDrops(ref && ref !== TOOL_REF ? ref : undefined, opts);
   else if (kind === "brainmap") openBrainmap(ref || "items", "", opts);

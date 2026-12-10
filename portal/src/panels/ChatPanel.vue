@@ -8,6 +8,8 @@ import {
   type ChatImage,
   type MessageContext,
   type PulseEventRef,
+  type SkillProposalRef,
+  type WorkflowActionRef,
 } from "@/api";
 import { useAnnotationsStore } from "@/stores/annotations";
 import { isSideChat, useChatsStore } from "@/stores/chats";
@@ -30,6 +32,8 @@ import MarkdownView from "@/components/MarkdownView.vue";
 import AnnotationLayer from "@/components/AnnotationLayer.vue";
 import ChatComposer from "@/components/ChatComposer.vue";
 import PulseCard from "@/components/PulseCard.vue";
+import SkillProposalCard from "@/components/SkillProposalCard.vue";
+import WorkflowActionCard from "@/components/WorkflowActionCard.vue";
 import ChatScrollRail from "@/components/ChatScrollRail.vue";
 import { useChatReading } from "@/lib/chatScroll";
 import PulseDock from "@/components/PulseDock.vue";
@@ -161,6 +165,16 @@ const folds = computed(() => {
 
 function unfold(key: string): void {
   unfolded.value = new Set([...unfolded.value, key]);
+}
+
+function turnWorkflows(m: UiMessage): WorkflowActionRef[] {
+  const list = m.context.workflow_actions;
+  return Array.isArray(list) ? (list as WorkflowActionRef[]) : [];
+}
+
+function turnSkills(m: UiMessage): SkillProposalRef[] {
+  const list = m.context.skill_proposals;
+  return Array.isArray(list) ? (list as SkillProposalRef[]) : [];
 }
 
 function turnPulses(m: UiMessage): PulseEventRef[] {
@@ -359,6 +373,12 @@ async function send(attached: File[] = []): Promise<void> {
         onBoard: (b) => {
           r.context = { ...r.context, board_proposals: b.proposals.map((p) => p.id) };
           if (boardStore) void boardStore.load();
+        },
+        onSkills: (proposals) => {
+          r.context = { ...r.context, skill_proposals: proposals };
+        },
+        onWorkflows: (actions) => {
+          r.context = { ...r.context, workflow_actions: actions };
         },
         onPulses: (events) => {
           r.context = { ...r.context, pulse_events: events };
@@ -772,6 +792,8 @@ onBeforeUnmount(() => {
                 @unfold="unfold(m.key)"
               />
               <PulseCard v-for="e in turnPulses(m)" :key="e.id" :event="e" :chat-id="id" />
+              <SkillProposalCard v-for="p in turnSkills(m)" :key="p.slug + p.sha256" :proposal="p" />
+              <WorkflowActionCard v-for="a in turnWorkflows(m)" :key="a.id" :action="a" />
               <div v-if="m.context.written_files?.length" class="q-mt-sm row items-center q-gutter-xs">
                 <span class="text-caption text-muted">Wrote</span>
                 <q-chip

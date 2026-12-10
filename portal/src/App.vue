@@ -11,6 +11,7 @@ import { useJobsStore } from "@/stores/jobs";
 import { useSessionsStore } from "@/stores/sessions";
 import {
   openAssistants,
+  openBrowser,
   openBrainmap,
   openDay,
   openDrops,
@@ -121,6 +122,7 @@ function onGlobalKey(ev: KeyboardEvent): void {
     p: () => openSpeakers(),
     u: () => openPulses(),
     a: () => openAssistants(),
+    b: () => openBrowser(),
     q: () => openDrops(),
     l: () => openLibrary(),
     w: () => openBrainmap("wall"),
@@ -231,6 +233,11 @@ function signOut(): void {
                 <q-item-section avatar><q-icon :name="ICONS.assistants" /></q-item-section>
                 <q-item-section>Assistants</q-item-section>
                 <q-item-section side class="text-caption text-muted">g a</q-item-section>
+              </q-item>
+              <q-item v-close-popup clickable @click="openBrowser()">
+                <q-item-section avatar><q-icon :name="ICONS.browser" /></q-item-section>
+                <q-item-section>Browser</q-item-section>
+                <q-item-section side class="text-caption text-muted">g b</q-item-section>
               </q-item>
               <q-item v-close-popup clickable @click="openSettings()">
                 <q-item-section avatar><q-icon :name="ICONS.settings" /></q-item-section>

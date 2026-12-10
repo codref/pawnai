@@ -95,7 +95,7 @@ class VoiceProfile:
         return "\n".join(lines)
 
     def skills(self) -> SkillRegistry:
-        registry = build_pawn_skills()
+        registry = build_pawn_skills(voice=True)
         if self.access == "full":
             return registry
         locked = SkillRegistry(

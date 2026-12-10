@@ -12,7 +12,7 @@ import json
 import time
 from typing import Any, AsyncIterator, Callable, Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
@@ -321,6 +321,12 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
             "id_field": found.id_field,
             "steps": found.steps,
             "script": found.script,
+            # Workflows (browse_flow) hash these too.
+            **(
+                {"kind": "workflow", "params": found.params, "slots": found.slots, "run": found.run}
+                if found.is_workflow
+                else {}
+            ),
         }
 
     # ── Media playback (docs/LIBRARY.md#voice-playback) ────────────────────────
@@ -438,5 +444,21 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
             )
         except device_commands.CommandError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    @router.post("/{device_id}/commands/{command_id}/progress")
+    async def progress(
+        command_id: str,
+        body: dict[str, Any] = Body(...),
+        device_id: str = Depends(require_device),
+        cfg: Any = Depends(get_cfg),
+    ) -> dict:
+        """Interim result of a long command (Watch me: the recording tab)."""
+        try:
+            await asyncio.to_thread(
+                device_commands.post_progress, cfg.db_dsn, device_id, command_id, body
+            )
+        except device_commands.CommandError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        return {"ok": True}
 
     return router

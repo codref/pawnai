@@ -475,6 +475,10 @@ export interface ChatStreamHandlers {
   onBoard?: (data: { board: string; proposals: BoardProposal[] }) => void;
   /** Pulses the agent created or changed during the turn (shown as cards). */
   onPulses?: (events: PulseEventRef[]) => void;
+  /** Skills the agent proposed during the turn (approve cards). */
+  onSkills?: (proposals: SkillProposalRef[]) => void;
+  /** Workflow actions the agent ran or queued for your OK during the turn. */
+  onWorkflows?: (actions: WorkflowActionRef[]) => void;
   onError?: (message: string) => void;
   onDone?: (data: Record<string, unknown>) => void;
 }
@@ -1074,6 +1078,271 @@ export interface ConfigDiagnostics {
   editable: Record<string, string>;
   config_file: string | null;
   override_file: string;
+}
+
+// ── Skills (docs/SKILLS.md) ───────────────────────────────────────────────
+
+export type SkillStatus = "active" | "disabled" | "needs_approval" | "changed" | "invalid";
+export type SkillAutonomy = "confirm" | "auto";
+
+/** A user skill (vault note under Pawn/Skills) or a built-in skill mode. */
+export interface SkillRow {
+  slug: string;
+  kind: "user" | "builtin";
+  origin: "user" | "agent" | "template" | "builtin";
+  title: string;
+  description: string;
+  /** null = every tool (built-in converse). */
+  tools: string[] | null;
+  instructions: string;
+  status: SkillStatus;
+  enabled: boolean;
+  auto_select: boolean;
+  commands: string[];
+  path?: string;
+  slash?: string;
+  workflows?: string[];
+  autonomy?: SkillAutonomy;
+  requested_autonomy?: SkillAutonomy;
+  voice?: boolean;
+  sha256?: string;
+  sha256_approved?: string;
+  approved_at?: string | null;
+  errors?: string[];
+  locked?: boolean;
+}
+
+export interface SkillTemplate {
+  id: string;
+  title: string;
+  description: string;
+  slash: string;
+  tools: string[];
+  workflows: string[];
+}
+
+/** A skill Pawn proposed (draft under Skills/Proposals), with its diff. */
+export interface SkillProposal {
+  slug: string;
+  title: string;
+  description: string;
+  instructions: string;
+  tools: string[];
+  workflows: string[];
+  slash: string;
+  auto_select: boolean;
+  autonomy: SkillAutonomy;
+  voice: boolean;
+  sha256: string;
+  errors: string[];
+  commands: string[];
+  draft: string;
+  /** true = a change to an existing skill. */
+  change: boolean;
+  /** Unified diff against the live note ("" side for a new skill). */
+  diff: string;
+  item_id: string | null;
+}
+
+/** What a chat answer carries about a proposal made in that turn (`context.skill_proposals`). */
+export interface SkillProposalRef {
+  slug: string;
+  title: string;
+  commands: string[];
+  sha256: string;
+  change: boolean;
+  item_id: string | null;
+  text?: string;
+}
+
+// ── Browser workflows (kind: workflow recipes) ───────────────────────────
+
+export type WorkflowStatus = "approved" | "needs_approval" | "changed" | "invalid";
+
+export interface WorkflowParam {
+  name: string;
+  description: string;
+  required: boolean;
+  example?: string;
+}
+
+export interface WorkflowSlot {
+  selector: string;
+  role: "write" | "read" | "click" | "ready";
+  mode?: "text" | "last" | "all" | "stable";
+  method?: "fill" | "type";
+  description?: string;
+}
+
+export type WorkflowStep = Record<string, string | boolean | number>;
+
+/** A workflow note under Pawn/Recipes with its approval state. */
+export interface WorkflowRow {
+  slug: string;
+  path: string;
+  name?: string;
+  status: WorkflowStatus;
+  error?: string;
+  sha256?: string;
+  start_url?: string;
+  origins?: string[];
+  read_only?: boolean;
+  params?: WorkflowParam[];
+  slots?: Record<string, WorkflowSlot>;
+  run?: WorkflowStep[];
+  steps?: string;
+  script?: string;
+  /** true = a run sends something (submit or click). */
+  acts?: boolean;
+  autonomy?: SkillAutonomy;
+  runs_on?: string;
+  approved_at?: string | null;
+  last_run_at?: string | null;
+}
+
+export type WorkflowActionStatus = "awaiting_approval" | "running" | "ok" | "error" | "rejected" | "expired";
+
+/** What a chat answer carries about a workflow action (`context.workflow_actions`). */
+export interface WorkflowActionRef {
+  id: string;
+  workflow: string;
+  op: string;
+  status: WorkflowActionStatus;
+  summary: string;
+}
+
+export interface WorkflowAction extends WorkflowActionRef {
+  args: Record<string, unknown>;
+  result: Record<string, unknown> | null;
+  error: string | null;
+  device: string | null;
+  tab: string | null;
+  conversation: string | null;
+  item_id: string | null;
+  created_at: string | null;
+  finished_at: string | null;
+}
+
+/** What the editor saves (`POST/PUT /v1/portal/workflows`). */
+export interface WorkflowBody {
+  name: string;
+  start_url: string;
+  origins: string[];
+  script: string;
+  params: WorkflowParam[];
+  slots: Record<string, WorkflowSlot>;
+  run: WorkflowStep[];
+  steps: string;
+  runs_on?: string;
+  /** Approve the saved hash (you just reviewed it). */
+  approve?: boolean;
+}
+
+export type RecordedUse = "setup" | "write" | "click" | "skip";
+
+/** A recorded Watch me step after cleanup, with what the draft did with it. */
+export interface RecordedStep {
+  kind: "click" | "fill" | "check" | "select" | "navigate";
+  selector?: string;
+  value?: string;
+  role?: string;
+  name?: string;
+  url?: string;
+  checked?: boolean;
+  secret?: boolean;
+  submitted?: boolean;
+  use: RecordedUse;
+  param?: string;
+}
+
+export interface WorkflowDraft {
+  body: WorkflowBody;
+  recorded: RecordedStep[];
+}
+
+/** A page area the user pointed at in mark mode. */
+export interface WorkflowMark {
+  name: string;
+  role: WorkflowSlot["role"];
+  selector: string;
+  mode?: WorkflowSlot["mode"];
+  description?: string;
+}
+
+export interface WorkflowPick {
+  selector?: string;
+  group?: string;
+  group_count?: number;
+  tag?: string;
+  role?: string;
+  name?: string;
+  text?: string;
+  editable?: boolean;
+  use_selector?: string;
+  cancelled?: boolean;
+  timed_out?: boolean;
+}
+
+/** A recording / pick in flight (a `browse_demonstrate` device command). */
+export interface DemoCommand {
+  command_id: string;
+  device: string;
+  device_id: string;
+}
+
+export interface DemoCommandView {
+  id: string;
+  status: "pending" | "delivered" | "ok" | "error" | "denied" | "expired";
+  args: Record<string, unknown>;
+  result: {
+    phase?: "recording" | "picking" | "done";
+    tab?: string;
+    url?: string;
+    started_url?: string;
+    steps?: unknown[];
+    summary?: string;
+    pick?: WorkflowPick;
+    message?: string;
+    code?: string;
+  } | null;
+}
+
+export interface SkillsPayload {
+  dir: string;
+  user: SkillRow[];
+  proposals: SkillProposal[];
+  workflows?: WorkflowRow[];
+  builtin: SkillRow[];
+  tools: { name: string; summary: string }[];
+  templates: SkillTemplate[];
+}
+
+export interface SkillBody {
+  name: string;
+  title?: string;
+  description: string;
+  instructions: string;
+  tools: string[];
+  workflows?: string[];
+  slash?: string;
+  auto_select?: boolean;
+  autonomy?: SkillAutonomy;
+  voice?: boolean;
+  approve?: boolean;
+  enabled?: boolean;
+}
+
+export interface SlashCommand {
+  command: string;
+  usage: string;
+  help: string;
+  aliases?: string[];
+  skill?: string;
+}
+
+export interface SlashPayload {
+  builtin: SlashCommand[];
+  skills: SlashCommand[];
 }
 
 // ── Diagnostics: storage & health, backups (docs/BACKUP.md) ────────────────
@@ -1753,6 +2022,17 @@ export interface AssistantToolSpec {
   action: boolean;
   summary: string;
   args: string[];
+}
+
+/** Server browser live view (portal Browser tab, docs/BROWSE.md "Logging in"). */
+export interface BrowserStatus {
+  enabled: boolean;
+  live_view: "on_demand" | "always" | "off";
+  available: boolean;
+  reason: string;
+  idle_s: number;
+  viewer: boolean;
+  port_open: boolean;
 }
 
 export interface AssistantsOverview {
@@ -2667,6 +2947,35 @@ export interface PortalApi {
   settingsBackups(): Promise<BackupsPayload>;
   startBackup(): Promise<{ started: boolean }>;
 
+  // Skills (Settings → Skills) and the composer's slash menu.
+  listSkills(): Promise<SkillsPayload>;
+  createSkill(body: SkillBody): Promise<SkillRow>;
+  updateSkill(slug: string, body: SkillBody): Promise<SkillRow>;
+  patchSkill(slug: string, body: { enabled?: boolean; auto_select?: boolean | null; autonomy?: SkillAutonomy }): Promise<SkillRow>;
+  approveSkill(slug: string, sha256: string): Promise<SkillRow>;
+  deleteSkill(slug: string): Promise<{ deleted: string }>;
+  installSkillTemplate(id: string): Promise<SkillRow>;
+  slashCommands(): Promise<SlashPayload>;
+  getSkillProposal(slug: string): Promise<SkillProposal>;
+  approveSkillProposal(slug: string, sha256: string): Promise<SkillRow>;
+  rejectSkillProposal(slug: string): Promise<{ slug: string; rejected: boolean }>;
+  // Browser workflows (Settings → Skills → Workflows, chat confirm cards).
+  approveWorkflow(slug: string, sha256: string): Promise<WorkflowRow>;
+  patchWorkflow(slug: string, body: { autonomy?: SkillAutonomy; runs_on?: string; approved?: false }): Promise<WorkflowRow>;
+  getWorkflowAction(id: string): Promise<WorkflowAction>;
+  resolveWorkflowAction(id: string, verb: "approve" | "reject"): Promise<WorkflowAction>;
+  // Watch me and the workflow editor.
+  recordWorkflow(body: { url: string; message?: string; device?: string; allow?: string }): Promise<DemoCommand>;
+  pickWorkflowArea(body: { tab?: string; url?: string; origins?: string[]; role: WorkflowSlot["role"]; prompt: string; device?: string }): Promise<DemoCommand>;
+  closeWorkflowTab(body: { tab: string; device?: string }): Promise<DemoCommand>;
+  workflowCommand(id: string): Promise<DemoCommandView>;
+  draftWorkflow(body: { recording?: unknown; url?: string; name?: string; uses?: RecordedUse[]; param_names?: Record<number, string>; marks?: WorkflowMark[] }): Promise<WorkflowDraft>;
+  createWorkflow(body: WorkflowBody): Promise<WorkflowRow>;
+  saveWorkflow(slug: string, body: WorkflowBody): Promise<WorkflowRow>;
+  deleteWorkflow(slug: string): Promise<{ deleted: string }>;
+  dryRunWorkflow(slug: string, params: Record<string, string>, device?: string): Promise<WorkflowAction & { text: string }>;
+  workflowSkill(slug: string, body: { slash?: string; title?: string; description?: string }): Promise<SkillRow>;
+
   // Sessions, Day, Speakers. Append further methods below this block.
   listSessions(params?: ListSessionsParams): Promise<SessionsPage>;
   getSession(id: string): Promise<SessionDetail>;
@@ -2721,6 +3030,7 @@ export interface PortalApi {
   ensureSpeakerNote(id: string): Promise<SpeakerPeopleResult>;
 
   assistantsOverview(): Promise<AssistantsOverview>;
+  browserStatus(): Promise<BrowserStatus>;
   registerAssistant(name: string, kind: AssistantKind): Promise<AssistantRegistration>;
   renameAssistant(id: string, name: string): Promise<AssistantSummary>;
   revokeAssistant(id: string): Promise<{ deleted: string; events_removed: number }>;

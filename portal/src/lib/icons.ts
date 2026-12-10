@@ -4,6 +4,7 @@
 // so icons share one stroke style.
 import {
   symOutlinedAccountTree,
+  symOutlinedExtension,
   symOutlinedArticle,
   symOutlinedBrightnessAuto,
   symOutlinedCalendarToday,
@@ -71,6 +72,7 @@ export const ICONS = {
   library: symOutlinedLocalLibrary,
   speech: symOutlinedGraphicEq,
   assistants: symOutlinedDevices,
+  browser: symOutlinedTravelExplore,
   drops: symOutlinedBolt,
   brainmap: symOutlinedHub,
   settings: symOutlinedSettings,
@@ -109,6 +111,7 @@ export const SETTINGS_GROUP_ICONS: Record<string, string> = {
   appearance: symOutlinedPalette,
   models: symOutlinedMemory,
   agent: symOutlinedSmartToy,
+  skills: symOutlinedExtension,
   coworker: symOutlinedHandshake,
   emergence: symOutlinedPsychology,
   boards: symOutlinedAccountTree,

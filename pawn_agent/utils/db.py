@@ -250,6 +250,31 @@ class CoworkerSourceMute(_Base):
     created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
 
+class AgentUserSkill(_Base):
+    """Approval and switches for one skill (``pawn_agent/core/user_skills.py``).
+
+    User skills are vault notes under ``{agent_root}/Skills/``; a note is live
+    only while its hash equals ``sha256_approved`` and ``enabled`` is set.
+    ``origin='builtin'`` rows only override a built-in skill's ``enabled`` /
+    ``auto_select``.
+    """
+
+    __tablename__ = "agent_user_skills"
+
+    slug: Mapped[str] = mapped_column(String, primary_key=True)
+    origin: Mapped[str] = mapped_column(String, nullable=False, default="user")
+    path: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    auto_select: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    autonomy: Mapped[str] = mapped_column(String, nullable=False, default="confirm")
+    sha256_approved: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    sha256_seen: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class VaultNoteState(_Base):
     """Etag ledger so the vault scanner does not reprocess quiet notes."""
 
@@ -418,6 +443,51 @@ class DeviceCommand(_Base):
     created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
+class BrowseWorkflow(_Base):
+    """Approval and switches for one browser workflow (``kind: workflow``
+    recipe note). See ``pawn_server/core/browser/workflows.py``."""
+
+    __tablename__ = "browse_workflows"
+
+    slug: Mapped[str] = mapped_column(String, primary_key=True)
+    sha256_approved: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    autonomy: Mapped[str] = mapped_column(String, nullable=False, default="confirm")
+    runs_on: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    last_run_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class BrowseWorkflowRun(_Base):
+    """One workflow action: a run, an open tab, a slot write/read, a close.
+
+    ``status`` is ``awaiting_approval`` until the user approves an action that
+    needs it, then ``ok`` / ``error`` / ``rejected`` / ``expired``. ``args``
+    holds the device command args (param values included); ``result`` what the
+    browser returned.
+    """
+
+    __tablename__ = "browse_workflow_runs"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    slug: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    sha256: Mapped[str] = mapped_column(String, nullable=False)
+    op: Mapped[str] = mapped_column(String, nullable=False)
+    status: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    args: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    summary: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    result: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    device: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    tab: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    conversation: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
+    item_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    actor: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class BrowsePulse(_Base):

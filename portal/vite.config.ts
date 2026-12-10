@@ -15,7 +15,7 @@ export default defineConfig(({ mode }) => {
     server: {
       port: 5173,
       proxy: {
-        "/v1": { target, changeOrigin: true },
+        "/v1": { target, changeOrigin: true, ws: true },
         "/health": { target, changeOrigin: true },
       },
     },

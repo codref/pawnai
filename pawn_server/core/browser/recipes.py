@@ -92,10 +92,20 @@ class Recipe:
     steps: str = ""
     schema: dict[str, Any] = field(default_factory=dict)
     extra: dict[str, Any] = field(default_factory=dict)
+    # Workflows (``kind: workflow``, pawn_server/core/browser/workflows.py):
+    # inputs, named page areas and the steps run after the setup script.
+    kind: str = "recipe"
+    params: list[dict[str, Any]] = field(default_factory=list)
+    slots: dict[str, dict[str, Any]] = field(default_factory=dict)
+    run: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def sha256(self) -> str:
         return recipe_hash(self)
+
+    @property
+    def is_workflow(self) -> bool:
+        return self.kind == "workflow"
 
 
 def slugify(name: str) -> str:
@@ -109,15 +119,28 @@ def recipe_path(cfg: Any, slug: str) -> str:
 
 
 def recipe_hash(recipe: Recipe) -> str:
-    canonical = json.dumps(
-        {
-            "script": recipe.script.strip(),
-            "start_url": recipe.start_url,
-            "origins": sorted(recipe.origins),
-            "read_only": bool(recipe.read_only),
-        },
-        sort_keys=True,
-    )
+    """The approved identity of a recipe (contracts/browse/hash.json).
+
+    A workflow also hashes its params, slots (selectors included) and run
+    steps, so changing where it writes needs a new approval. Plain recipes
+    keep the contract's four keys, byte for byte.
+    """
+    payload: dict[str, Any] = {
+        "script": recipe.script.strip(),
+        "start_url": recipe.start_url,
+        "origins": sorted(recipe.origins),
+        "read_only": bool(recipe.read_only),
+    }
+    if recipe.is_workflow:
+        payload.update(
+            {
+                "kind": "workflow",
+                "params": recipe.params,
+                "slots": recipe.slots,
+                "run": recipe.run,
+            }
+        )
+    canonical = json.dumps(payload, sort_keys=True)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
@@ -161,8 +184,18 @@ def parse_recipe(slug: str, text: str) -> Recipe:
         "id_field",
         "schema",
         "sha256",
+        "kind",
+        "params",
+        "slots",
+        "run",
     }
     schema = meta.get("schema")
+    kind = str(meta.get("kind") or "recipe")
+    workflow: dict[str, Any] = {}
+    if kind == "workflow":
+        from pawn_server.core.browser.workflows import parse_workflow_fields  # noqa: PLC0415
+
+        workflow = parse_workflow_fields(slug, meta)
     return Recipe(
         slug=slug,
         name=str(meta.get("name") or slug),
@@ -175,6 +208,8 @@ def parse_recipe(slug: str, text: str) -> Recipe:
         steps=steps.group(1).strip() if steps else "",
         schema=schema if isinstance(schema, dict) else {},
         extra={k: v for k, v in meta.items() if k not in known},
+        kind=kind,
+        **workflow,
     )
 
 
@@ -191,6 +226,11 @@ def render_recipe(recipe: Recipe) -> str:
         meta["runs_on"] = recipe.runs_on
     if recipe.schema:
         meta["schema"] = recipe.schema
+    if recipe.is_workflow:
+        meta["kind"] = "workflow"
+        meta["params"] = recipe.params
+        meta["slots"] = recipe.slots
+        meta["run"] = recipe.run
     meta.update(recipe.extra)
     meta["sha256"] = recipe.sha256
     body = "\n".join(

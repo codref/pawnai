@@ -261,7 +261,7 @@ def test_ensure_device_registers_once(cfg: SimpleNamespace) -> None:
     assert worker.ensure_device(cfg, paths) == first
     view = devices.get_device(cfg.db_dsn, first)
     assert view["name"] == "server" and view["kind"] == "desktop"
-    assert view["capabilities"] == ["browse_read", "browse_act", "browse_run"]
+    assert view["capabilities"] == ["browse_read", "browse_act", "browse_run", "browse_flow", "browse_demonstrate"]
     cfg.browse.server.act = False
     worker.ensure_device(cfg, paths)
     assert devices.get_device(cfg.db_dsn, first)["capabilities"] == ["browse_read", "browse_run"]

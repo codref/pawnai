@@ -47,6 +47,7 @@ async def run_agent_turn(
     depth: int = 0,
     event_id: Optional[str] = None,
     voice: Any = None,
+    pin_skill: Optional[str] = None,
 ) -> AgentRunResult:
     """Persist and execute one sallm agent turn.
 
@@ -56,6 +57,8 @@ async def run_agent_turn(
 
     ``on_progress`` is an optional sync callback ``(kind, attrs)`` invoked from
     the ask() worker thread (e.g. Matrix status edits).
+
+    ``pin_skill`` forces the turn onto one skill (a user skill's slash command).
     """
     effective_cfg = cfg
     chosen = (model or "").strip()
@@ -129,6 +132,7 @@ async def run_agent_turn(
                     images=images,
                     force_caption=force_caption,
                     voice=voice,
+                    pin_skill=pin_skill,
                 )
             except ImageRejected as exc:
                 reply = str(exc)

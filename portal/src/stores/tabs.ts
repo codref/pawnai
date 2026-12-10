@@ -20,6 +20,7 @@ export type TabKind =
   | "speakers"
   | "pulses"
   | "assistants"
+  | "browser"
   | "drops"
   | "brainmap"
   | "library"
@@ -36,6 +37,7 @@ const KINDS: readonly TabKind[] = [
   "speakers",
   "pulses",
   "assistants",
+  "browser",
   "drops",
   "brainmap",
   "library",

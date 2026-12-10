@@ -108,7 +108,7 @@ packages = [
 ]
 
 [tool.setuptools.package-data]
-pawn_agent = ["profiles/*.yaml", "profiles/*.yml", "profiles/*.json"]
+pawn_agent = ["profiles/*.yaml", "profiles/*.yml", "profiles/*.json", "skills_templates/*.md"]
 
 # Resolve the local sallm-agent checkout during development.
 [tool.uv.sources]

@@ -381,15 +381,45 @@ live entirely in this repo; the desktop bridge needs `pawnai-assistant` changes.
 5. **Watch me.** `browse_demonstrate`, conversion of its steps JSON into recipe
    segments, splicing demonstrated segments into generated recipes, and a dry run
    before the proposal.
-6. **Logging in the server browser.** A portal Browser tab to log the server
-   profile in and to clear `needs_human` Items from anywhere. The browser is
-   headless, so there's no display to share: either stream the tab with the
-   DevTools screencast and forward your clicks and keys, or restart that one
-   profile under Xvfb with noVNC for the duration of the login.
+6. **Logging in the server browser.** Done 2026-12-10: the portal Browser tab
+   (`BrowserPanel.vue`, `g b`) streams the server Chromium with the DevTools
+   screencast and forwards clicks, wheel, keys and paste
+   (`pawn_server/core/browser/live.py`, `browser_api.py`,
+   `WS /v1/portal/browser/live`). Of the two options, the screencast won (no
+   Xvfb, no noVNC). The DevTools port is opened on demand: the worker restarts
+   Chromium with a `127.0.0.1` port while a viewer's heartbeat is fresh and
+   restarts it without the port after the viewer leaves or idles
+   (`browse.server.live_view: on_demand | always | off`, `live_idle_s`).
+   Pulses stop with `needs_human` on a sign-in page or bot check and write an
+   Item with the URL; **Log in** on it opens the tab there. Checked against
+   Chrome for Testing 158 headless: frames, click into an input, typing,
+   insertText, link click, back, new tab.
 
 ---
 
 ## 8. Open questions
+
+- **Does `demonstrate` record input forwarded over CDP?** (Spike 2026-12-10,
+  by reading Browse 0.1.5's relay source, `crates/browse-relay/src/demonstrate.rs`
+  as embedded in the binary.) **Yes, it should.** The recorder is a script
+  the relay injects into an isolated world of the tab
+  (`Page.createIsolatedWorld`): capture-phase `document` listeners for
+  `click`, `input` and `change` that build steps from the event target. It
+  never checks `event.isTrusted`, and it does not listen to the extension or
+  the OS. `Input.dispatchMouseEvent` / `Input.dispatchKeyEvent` /
+  `Input.insertText` (what the portal Browser tab sends) go through Blink's
+  normal input pipeline and produce trusted `click` / `input` / `change`
+  events, so they reach those listeners like a person's input. The handoff
+  card's **Continue** button (in the extension's `content.js`) does require
+  `isTrusted`, which CDP input also satisfies. Two caveats to confirm live
+  before phase 5 relies on it: (1) the extension attaches `chrome.debugger`
+  to the tab while recording, and the portal's own CDP session is a second
+  client of the same tab: Chromium allows several, but Browse's
+  "Another debugger is attached" check must not trip on a browser-level
+  (`/devtools/browser`) client; (2) a navigation from the portal address bar
+  (`Page.navigate`) shows up as a navigation step, not a click. If both hold,
+  "Watch me" can run on the server browser: start `demonstrate` in a tab,
+  open that tab in the portal Browser tab, and click Continue there.
 
 - **Exact shape of the `demonstrate` JSON.** Its tool description lists the
   step kinds (section 9). Before phase 5, capture a few real samples into

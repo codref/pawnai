@@ -358,6 +358,13 @@ sessions:
   purge_interval_seconds: 3600     # 0 disables the purge loop
 ```
 
+## Browser
+
+The server browser, live (`g b`, or **Log in** on an Inbox item that needs a
+person): a frame stream of Pawn's headless Chromium with an address bar, its
+tabs, and your mouse, keys and paste sent back, so you can log the server
+profile into sites from anywhere. See [BROWSE.md](BROWSE.md#logging-in-portal-browser-tab).
+
 ## Assistants
 
 The Assistants tab manages the voice assistants (Linux laptop, Android phone): presence, the active voice conversation, recent commands, phone-approved access requests, a test command, register (token shown once), rename and revoke, plus the shared wake-word clips and models. Voice turns are mirrored as chats in the `Voice` folder. API `GET /v1/portal/assistants` plus `/v1/devices/*` and `/v1/assistants/wake/*`. See [ASSISTANTS.md](ASSISTANTS.md).

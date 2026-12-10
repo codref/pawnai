@@ -186,6 +186,39 @@ class SallmChatSession:
             "last_metrics": dict(self.last_metrics) if self.last_metrics else {},
         }
 
+    def refresh_skills(self) -> bool:
+        """Swap in a new skill registry when user skills changed (sync, cheap).
+
+        Returns True when the registry was rebuilt. A skill that left the
+        registry is popped off this conversation's stack so sallm never looks
+        up a missing skill.
+        """
+        from pawn_agent.core import user_skills  # noqa: PLC0415
+        from pawn_agent.core.sallm_skills import build_pawn_skills  # noqa: PLC0415
+
+        try:
+            ov = user_skills.overlay(self._cfg)
+        except Exception:  # noqa: BLE001
+            logger.exception("user skills overlay failed")
+            return False
+        agent = self._agent
+        if not hasattr(agent, "skills"):  # test doubles and custom agents
+            return False
+        if getattr(agent.skills, "overlay_version", None) == ov.version:
+            return False
+        agent.skills = self._voice.skills() if self._voice is not None else build_pawn_skills()
+        repo = getattr(agent, "repo", None)
+        if repo is not None:
+            names = set(agent.skills.names())
+            for _ in range(32):
+                active = repo.active_skill(self.conversation_id)
+                if active in names or active == "converse":
+                    break
+                if repo.pop_skill(self.conversation_id) is None:
+                    repo.replace_skill(self.conversation_id, "converse")
+                    break
+        return True
+
     def format_stats(self) -> str:
         return format_session_stats(self.collect_stats())
 
@@ -195,15 +228,15 @@ class SallmChatSession:
         on_progress: Optional[Callable[[str, dict[str, Any]], None]] = None,
         images: Optional[list[Any]] = None,
         force_caption: bool = False,
+        pin_skill: Optional[str] = None,
     ) -> Any:
         """Run ``Agent.ask`` on the calling thread; optionally bridge Tracer events."""
 
         def _ask() -> Any:
-            return self._agent.ask(
-                text,
-                images=images or None,
-                force_caption=force_caption,
-            )
+            kwargs: dict[str, Any] = {"images": images or None, "force_caption": force_caption}
+            if pin_skill:
+                kwargs["pin_skill"] = pin_skill
+            return self._agent.ask(text, **kwargs)
 
         if on_progress is None:
             return _ask()
@@ -243,8 +276,12 @@ class SallmChatSession:
         on_progress: Optional[Callable[[str, dict[str, Any]], None]] = None,
         images: Optional[Sequence[Any]] = None,
         force_caption: bool = False,
+        pin_skill: Optional[str] = None,
     ) -> str:
         """Run one user turn; return the assistant answer string.
+
+        ``pin_skill`` forces this turn onto one skill (a user skill's slash
+        command); the controller's own choice is overridden.
 
         When tools ran, prefix a short dim trail so the CLI shows whether a
         `` ```run `` block actually executed (vs the model printing argv as prose).
@@ -267,10 +304,11 @@ class SallmChatSession:
             known = await asyncio.to_thread(self._agent.captioned_digests)
         selected = select_turn_images(list(images or []), known=known, force=force_caption)
         mentions, staged = stage_images(selected)
+        await asyncio.to_thread(self.refresh_skills)
         try:
             # Offload: ask() blocks on LLM + CliTool subprocesses.
             result = await asyncio.to_thread(
-                self._ask_sync, text, on_progress, mentions, force_caption
+                self._ask_sync, text, on_progress, mentions, force_caption, pin_skill
             )
         finally:
             cleanup_staged(staged)
@@ -362,8 +400,8 @@ async def run_sallm_chat(
             emit(await asyncio.to_thread(session.format_stats))
             continue
         from pawn_agent.core.coworker.slash import (  # noqa: PLC0415
-            SLASH_HELP,
             resolve_chat_message,
+            slash_help,
         )
 
         try:
@@ -378,12 +416,14 @@ async def run_sallm_chat(
             emit(resolved.text)
             continue
         if text.startswith("/") and not resolved.rewritten:
-            emit(SLASH_HELP)
+            emit(slash_help(cfg))
             continue
         if on_thinking is not None:
             on_thinking()
         try:
-            reply = await session.handle_user_input(resolved.text)
+            reply = await session.handle_user_input(
+                resolved.text, pin_skill=resolved.skill or None
+            )
         except Exception as exc:
             logger.exception("sallm chat turn failed")
             emit(f"Error: {exc}")

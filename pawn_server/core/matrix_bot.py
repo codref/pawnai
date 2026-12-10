@@ -977,6 +977,7 @@ def _register_callbacks(client: Any, cfg: Any, registry: Any) -> None:
                 await _send_text(client, room.room_id, resolved.text)
                 return
             prompt = resolved.text
+            pin_skill = resolved.skill or None
 
             from pawn_agent.core.agent_runner import run_agent_turn
 
@@ -997,6 +998,7 @@ def _register_callbacks(client: Any, cfg: Any, registry: Any) -> None:
                 prompt=prompt,
                 session_id=session_id,
                 source="matrix",
+                pin_skill=pin_skill,
                 on_progress=(
                     progress.on_progress if getattr(mb, "progress_updates", True) else None
                 ),

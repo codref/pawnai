@@ -325,6 +325,40 @@ def run_browse_act(
     return result
 
 
+#: Hosts that only ever show a sign-in page.
+LOGIN_HOSTS = (
+    "login.microsoftonline.com",
+    "login.live.com",
+    "login.microsoft.com",
+    "accounts.google.com",
+    "github.com/login",
+    "auth0.com",
+    "okta.com",
+)
+_LOGIN_PATH = re.compile(r"/(log-?in|sign-?in|signon|sso|oauth2?|authorize|auth)(/|$|\?)", re.I)
+
+
+def login_wall(start_url: str, nav: dict[str, Any]) -> str:
+    """Why the page *nav* landed on needs a person (a login or a bot check), else ""."""
+    from urllib.parse import urlparse  # noqa: PLC0415
+
+    final = str(nav.get("url") or "")
+    if nav.get("challenge"):
+        return f"the site showed a bot check at {final or start_url}"
+    if not final:
+        return ""
+    start, end = urlparse(start_url), urlparse(final)
+    host = (end.hostname or "").lower()
+    if any(
+        host == h or host.endswith("." + h) or f"{host}{end.path}".startswith(h)
+        for h in LOGIN_HOSTS
+    ):
+        return f"the site asked to sign in at {final}"
+    if _LOGIN_PATH.search(end.path or "") and not _LOGIN_PATH.search(start.path or ""):
+        return f"the site asked to sign in at {final}"
+    return ""
+
+
 def run_browse_run(
     browser: Caller,
     args: dict[str, Any],
@@ -366,6 +400,13 @@ def run_browse_run(
         timeout=min(budget, 30.0),
     )
     tab = nav["tab"]
+    wall = login_wall(recipe.start_url, nav)
+    if wall:
+        try:
+            browser.call("tabs", {"action": "close", "tab": _tab_value(tab)}, timeout=10)
+        except Exception:  # noqa: BLE001
+            pass
+        raise BrowseError(wall, code="needs_human")
     try:
         output = browser.call(
             "execute",

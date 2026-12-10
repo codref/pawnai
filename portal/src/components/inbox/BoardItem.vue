@@ -8,6 +8,8 @@ import { expiryLabel, kindLabel, kindTone, mentionsOf } from "@/lib/inbox";
 import { relativeTime, fullTime } from "@/lib/time";
 import { vTarget, type Target } from "@/lib/targets";
 import { DND_INBOX_ITEMS, DND_NODES, setDragLabel } from "@/lib/dnd";
+import { loginUrl, needsHuman } from "@/lib/browserLive";
+import { openBrowser } from "@/router";
 
 const props = withDefaults(
   defineProps<{
@@ -77,6 +79,11 @@ function onDragStart(ev: DragEvent): void {
       </q-btn>
       <q-btn flat dense no-caps size="sm" icon="do_not_disturb_on" label="Not my concern" @click.stop="emit('action', 'not_mine')">
         <q-tooltip>Move it to the ledger; after two from the same person, theirs stop showing here</q-tooltip>
+      </q-btn>
+    </div>
+    <div v-if="needsHuman(item)" class="row q-gutter-x-xs q-mt-xs actions">
+      <q-btn flat dense no-caps size="sm" color="primary" icon="login" label="Log in" @click.stop="openBrowser(loginUrl(item))">
+        <q-tooltip>Open the page in the server browser (Browser tab) and sign in there</q-tooltip>
       </q-btn>
     </div>
     <div v-if="proposal" class="row q-gutter-x-xs q-mt-xs actions">

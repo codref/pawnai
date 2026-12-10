@@ -631,6 +631,15 @@ class BrowseServerConfig(BaseModel):
     chrome_args: list[str] = Field(default_factory=list)
     # How often the worker checks for commands.
     poll_s: float = 0.5
+    # Portal Browser tab (live view, docs/BROWSE.md "Logging in"):
+    # ``on_demand`` restarts Chromium with a localhost-only DevTools port while
+    # a viewer is connected and closes it again afterwards; ``always`` keeps
+    # the port open (no restarts, tabs survive); ``off`` disables the tab.
+    live_view: str = "on_demand"
+    # End the live session after this long without input from the viewer.
+    live_idle_s: float = 300.0
+    # JPEG quality (1-100) of the streamed frames.
+    live_quality: int = 70
 
 
 class BrowsePulsesConfig(BaseModel):

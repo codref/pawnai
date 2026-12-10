@@ -7,6 +7,7 @@ import { egoGraph } from "@/lib/brainmap/graph";
 import { MockBoards } from "./mockBoards";
 import { MockDrops } from "./mockDrops";
 import { MockPulses } from "./mockPulses";
+import { MockSkills } from "./mockSkills";
 import { GRADIENT_KEYS as MOCK_GRADIENTS, SWATCH_KEYS as MOCK_SWATCHES } from "@/lib/palette";
 import {
   HttpError,
@@ -39,6 +40,7 @@ import {
   type AssistantRegistration,
   type AssistantSummary,
   type AssistantsOverview,
+  type BrowserStatus,
   type VoiceThread,
   type WakeModel,
   type AnnotationCreate,
@@ -161,6 +163,21 @@ import {
   type SpeakerPatch,
   type SpeakerPeopleResult,
   type SpeakerSummary,
+  type SkillAutonomy,
+  type SkillBody,
+  type SkillProposal,
+  type SkillRow,
+  type SkillsPayload,
+  type DemoCommand,
+  type DemoCommandView,
+  type RecordedUse,
+  type WorkflowAction,
+  type WorkflowBody,
+  type WorkflowDraft,
+  type WorkflowMark,
+  type WorkflowRow,
+  type WorkflowSlot,
+  type SlashPayload,
 } from "./types";
 
 const SCRATCH = "Pawn/Scratch";
@@ -575,6 +592,7 @@ export class MockApi implements PortalApi {
   private boards = new MockBoards(() => this.brain.graph());
   private drops = new MockDrops();
   private pulses = new MockPulses();
+  private skills = new MockSkills();
   private overrides: Record<string, unknown> = {};
   private running: Record<string, unknown> = { ...MOCK_YAML };
   private sessionRows: SessionDetail[] = [];
@@ -1219,6 +1237,13 @@ export class MockApi implements PortalApi {
         const ref = { id: ev.id, pulse_id: tv.id, kind: ev.kind, text: ev.text };
         reply.context = { ...reply.context, pulse_events: [ref] };
         h.onPulses?.([ref]);
+      }
+      if (/^\/teams\b|teams/i.test(text)) {
+        // Mock agent: a workflow run that waits for the user's OK.
+        const a = this.skills.queueAction("teams-send-message", text.replace(/^\/teams\s*/i, "") || "hello");
+        const ref = { id: a.id, workflow: a.workflow, op: a.op, status: a.status, summary: a.summary };
+        reply.context = { ...reply.context, workflow_actions: [ref] };
+        h.onWorkflows?.([ref]);
       }
       list.push(reply);
       chat.last_message_at = nowIso();
@@ -2726,6 +2751,131 @@ export class MockApi implements PortalApi {
     };
   }
 
+  async listSkills(): Promise<SkillsPayload> {
+    await sleep(80);
+    return this.skills.list();
+  }
+
+  async createSkill(body: SkillBody): Promise<SkillRow> {
+    await sleep(80);
+    return this.skills.create(body);
+  }
+
+  async updateSkill(slug: string, body: SkillBody): Promise<SkillRow> {
+    await sleep(80);
+    return this.skills.update(slug, body);
+  }
+
+  async patchSkill(slug: string, body: { enabled?: boolean; auto_select?: boolean | null; autonomy?: SkillAutonomy }): Promise<SkillRow> {
+    await sleep(60);
+    return this.skills.patch(slug, body);
+  }
+
+  async approveSkill(slug: string, sha256: string): Promise<SkillRow> {
+    await sleep(60);
+    return this.skills.approve(slug, sha256);
+  }
+
+  async deleteSkill(slug: string): Promise<{ deleted: string }> {
+    await sleep(60);
+    return this.skills.remove(slug);
+  }
+
+  async installSkillTemplate(id: string): Promise<SkillRow> {
+    await sleep(80);
+    return this.skills.install(id);
+  }
+
+  async slashCommands(): Promise<SlashPayload> {
+    await sleep(40);
+    return this.skills.slash();
+  }
+
+  async getSkillProposal(slug: string): Promise<SkillProposal> {
+    await sleep(60);
+    return this.skills.proposal(slug);
+  }
+
+  async approveSkillProposal(slug: string, sha256: string): Promise<SkillRow> {
+    await sleep(80);
+    return this.skills.approveProposal(slug, sha256);
+  }
+
+  async rejectSkillProposal(slug: string): Promise<{ slug: string; rejected: boolean }> {
+    await sleep(60);
+    return this.skills.rejectProposal(slug);
+  }
+
+  async approveWorkflow(slug: string, sha256: string): Promise<WorkflowRow> {
+    await sleep(80);
+    return this.skills.approveWorkflow(slug, sha256);
+  }
+
+  async patchWorkflow(slug: string, body: { autonomy?: SkillAutonomy; runs_on?: string; approved?: false }): Promise<WorkflowRow> {
+    await sleep(60);
+    return this.skills.patchWorkflow(slug, body);
+  }
+
+  async getWorkflowAction(id: string): Promise<WorkflowAction> {
+    await sleep(40);
+    return this.skills.getAction(id);
+  }
+
+  async resolveWorkflowAction(id: string, verb: "approve" | "reject"): Promise<WorkflowAction> {
+    await sleep(400);
+    return this.skills.resolveAction(id, verb);
+  }
+
+  async recordWorkflow(body: { url: string }): Promise<DemoCommand> {
+    await sleep(80);
+    return this.skills.startCommand("record", body.url);
+  }
+
+  async pickWorkflowArea(body: { url?: string; role: WorkflowSlot["role"] }): Promise<DemoCommand> {
+    await sleep(60);
+    return this.skills.startCommand("pick", body.url ?? "", body.role);
+  }
+
+  async closeWorkflowTab(): Promise<DemoCommand> {
+    await sleep(40);
+    return this.skills.startCommand("close", "");
+  }
+
+  async workflowCommand(id: string): Promise<DemoCommandView> {
+    await sleep(30);
+    return this.skills.command(id);
+  }
+
+  async draftWorkflow(body: { url?: string; name?: string; uses?: RecordedUse[]; param_names?: Record<number, string>; marks?: WorkflowMark[] }): Promise<WorkflowDraft> {
+    await sleep(60);
+    return this.skills.draft(body);
+  }
+
+  async createWorkflow(body: WorkflowBody): Promise<WorkflowRow> {
+    await sleep(120);
+    return this.skills.saveWorkflow(null, body);
+  }
+
+  async saveWorkflow(slug: string, body: WorkflowBody): Promise<WorkflowRow> {
+    await sleep(120);
+    return this.skills.saveWorkflow(slug, body);
+  }
+
+  async deleteWorkflow(slug: string): Promise<{ deleted: string }> {
+    await sleep(60);
+    return this.skills.deleteWorkflow(slug);
+  }
+
+  async dryRunWorkflow(slug: string): Promise<WorkflowAction & { text: string }> {
+    await sleep(900);
+    return this.skills.dryRun(slug);
+  }
+
+  async workflowSkill(slug: string, body: { slash?: string; title?: string; description?: string }): Promise<SkillRow> {
+    await sleep(100);
+    return this.skills.skillFor(slug, body);
+  }
+
   async settingsBackups(): Promise<BackupsPayload> {
     await sleep(120);
     const running = Date.now() < this.mockBackupUntil;
@@ -3689,6 +3839,18 @@ export class MockApi implements PortalApi {
     }
     sp.people_path = path;
     return { path, created };
+  }
+
+  async browserStatus(): Promise<BrowserStatus> {
+    return {
+      enabled: false,
+      live_view: "on_demand",
+      available: false,
+      reason: "The mock has no server browser.",
+      idle_s: 300,
+      viewer: false,
+      port_open: false,
+    };
   }
 
   async assistantsOverview(): Promise<AssistantsOverview> {

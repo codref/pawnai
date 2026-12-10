@@ -9,6 +9,8 @@ Does not own: CliTool registration (see sallm_tools.py) or Agent construction.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from sallm import Skill, SkillRegistry
 
 # tools=None → every CliTool is visible (same as sallm's default CONVERSE).
@@ -658,7 +660,18 @@ BROWSE = Skill(
         '```pawn-block\n{"type": "pulse", "pulse": "ID", "status": "unread"}\n```\n'
         "How it renders (title, link, columns, sort, cards or table, charts) is "
         "pulse_update --display. To send a pulse's news to another chat or a "
-        "board, or have Pawn react to it on its own, use pulse_subscribe."
+        "board, or have Pawn react to it on its own, use pulse_subscribe.\n"
+        "Workflows (acting on a site the same way every time: send a Teams "
+        "message, fill a form, ask a web chat): workflows_list first. An approved "
+        "workflow runs with workflow_run --workflow SLUG --param name=value; for a "
+        "back-and-forth keep its tab with workflow_open, then slot_write / "
+        "slot_read / slot_click by slot name, and workflow_close. When a run "
+        "waits for the user's OK, say so and stop: never claim it was sent. To "
+        "make a new one, find the page and its input/answer areas with "
+        "browser_open --interactive first, then workflow_propose with a spec "
+        "block (params, slots with CSS selectors, run steps) and, if the page "
+        "needs positioning, a setup script that uses params but never sends. "
+        "Read the dry run's slot counts: 0 means a wrong selector."
     ),
     tools=(
         "browser_open",
@@ -674,6 +687,14 @@ BROWSE = Skill(
         "pulse_feed",
         "pulse_mark",
         "pulse_subscribe",
+        "workflows_list",
+        "workflow_propose",
+        "workflow_run",
+        "workflow_open",
+        "slot_write",
+        "slot_click",
+        "slot_read",
+        "workflow_close",
         "note_write",
         "note_drop",
         "knowledge_search",
@@ -809,25 +830,98 @@ LIBRARY = Skill(
 )
 
 
-def build_pawn_skills() -> SkillRegistry:
-    """Return the pawn skill registry (converse is registered explicitly)."""
-    return SkillRegistry(
-        [
-            CONVERSE,
-            SESSIONS,
-            NOTES,
-            SCHEDULING,
-            OPS,
-            TASKNOTES,
-            COWORKER,
-            DAY_PLAN,
-            RESEARCH_CAPTURE,
-            MEETING_PREP,
-            VAULT_TASKS,
-            PHONE,
-            BROWSE,
-            BOARD,
-            ITEM_TASK,
-            LIBRARY,
-        ]
-    )
+SKILL_BUILDER = Skill(
+    name="skill_builder",
+    description=(
+        "The user wants Pawn to learn a reusable way of doing something: 'make "
+        "this a skill', 'next time do it like this', 'remember how to …', a new "
+        "slash command, or to change, list or explain their skills."
+    ),
+    prompt=(
+        "Active skill: skill_builder.\n"
+        "A skill is a mode: a description (when Pawn should use it), Markdown "
+        "instructions, the tools it may use, and an optional /slash alias. You "
+        "only PROPOSE skills; the user approves them, and nothing runs before.\n"
+        "1. skills_list (add --tools-catalog when you need tool names) to see "
+        "what exists; never duplicate a skill, propose a change to it instead.\n"
+        "2. Build the skill from this conversation: the steps that worked, the "
+        "tools they used, the user's corrections. Ask at most one short question "
+        "when the purpose or the trigger is unclear.\n"
+        "3. Instructions are numbered steps addressed to yourself: which tool, "
+        "which flags, what to check, what never to do. Keep them under 40 lines. "
+        "List only tools the steps call.\n"
+        "4. Call:\n"
+        "```run\n"
+        "skill_propose --name weekly_digest --title 'Weekly digest' --description "
+        "'Summarise the week from sessions and items' --tools sessions_list,"
+        "knowledge_search,note_write --slash /digest --instructions-file @skill\n"
+        "```\n"
+        "with a ```file skill block holding the instructions. Use --manual when it "
+        "should run only by its slash command (anything that sends, posts or "
+        "changes things outside Pawn).\n"
+        "5. If skill_propose reports errors, fix them and call it again.\n"
+        "6. Tell the user it waits for their approval (the card below your answer "
+        "or Settings → Skills) and how to call it. Never say it is active."
+    ),
+    tools=("skill_propose", "skills_list", "skill_show", "knowledge_search", "note_read"),
+)
+
+
+def builtin_skills() -> list[Skill]:
+    """The built-in skill modes, before user overrides."""
+    return [
+        CONVERSE,
+        SESSIONS,
+        NOTES,
+        SCHEDULING,
+        OPS,
+        TASKNOTES,
+        COWORKER,
+        DAY_PLAN,
+        RESEARCH_CAPTURE,
+        MEETING_PREP,
+        VAULT_TASKS,
+        PHONE,
+        BROWSE,
+        BOARD,
+        ITEM_TASK,
+        LIBRARY,
+        SKILL_BUILDER,
+    ]
+
+
+def build_pawn_skills(*, voice: bool = False) -> SkillRegistry:
+    """Return the pawn skill registry: built-ins plus approved user skills.
+
+    User skills and built-in overrides come from the process-wide overlay in
+    :mod:`pawn_agent.core.user_skills` (no I/O here; the overlay is refreshed
+    at turn start by ``SallmChatSession``). ``converse`` is always present.
+    ``voice=True`` keeps only user skills marked ``voice: true``.
+    """
+    from pawn_agent.core import user_skills  # noqa: PLC0415
+
+    ov = user_skills.current()
+    skills: list[Skill] = []
+    for skill in builtin_skills():
+        override = ov.builtin_overrides.get(skill.name)
+        if override is not None and skill.name != "converse":
+            if not override.enabled:
+                continue
+            if override.auto_select is not None:
+                skill = replace(skill, auto_select=bool(override.auto_select))
+        skills.append(skill)
+    for entry in ov.active():
+        if voice and not entry.defn.voice:
+            continue
+        skills.append(
+            Skill(
+                name=entry.defn.slug,
+                description=entry.defn.description,
+                prompt=user_skills.skill_prompt(entry.defn),
+                tools=user_skills.skill_tools(entry.defn),
+                auto_select=entry.auto_select,
+            )
+        )
+    registry = SkillRegistry(skills)
+    registry.overlay_version = ov.version  # type: ignore[attr-defined]
+    return registry

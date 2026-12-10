@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // Coworker item card shared by the Inbox and, later, the session and Day agenda.
 import type { InboxItem, ItemAction } from "@/api";
-import { openBrainmap, openFile, openPulses, openSession } from "@/router";
+import { openBrainmap, openBrowser, openFile, openPulses, openSession } from "@/router";
+import { loginUrl, needsHuman } from "@/lib/browserLive";
 import { usePulsesStore } from "@/stores/pulses";
 import { relativeTime, fullTime } from "@/lib/time";
 import { vTarget, type Target } from "@/lib/targets";
@@ -133,6 +134,19 @@ function act(action: ItemAction, arg?: string): void {
       <div v-if="item.quote" class="item-quote text-caption q-mt-xs">“{{ item.quote }}”</div>
       <div v-if="item.reason" class="text-caption text-muted q-mt-xs">{{ item.reason }}</div>
       <div class="row items-center q-mt-xs q-gutter-x-xs actions">
+        <q-btn
+          v-if="needsHuman(item)"
+          flat
+          dense
+          no-caps
+          size="sm"
+          color="primary"
+          icon="login"
+          label="Log in"
+          @click="openBrowser(loginUrl(item))"
+        >
+          <q-tooltip>Open the page in the server browser (Browser tab) and sign in there</q-tooltip>
+        </q-btn>
         <q-btn
           v-if="sessionLink && item.source_kind === 'session' && item.source_ref"
           flat

@@ -569,6 +569,7 @@ POSTED = {
     "recipe_changed",
     "paused",
     "offline",
+    "needs_human",
     "run",
 }
 
@@ -1310,7 +1311,13 @@ def proposal_item(
 
 
 def info_item(
-    cfg: Any, pulse: dict[str, Any], text: str, reason: str, *, kind: str = "notice"
+    cfg: Any,
+    pulse: dict[str, Any],
+    text: str,
+    reason: str,
+    *,
+    kind: str = "notice",
+    payload: Optional[dict[str, Any]] = None,
 ) -> None:
     """A pulse notice in the Inbox (repair, pause, offline), logged as *kind*."""
     from pawn_agent.core.coworker import db as itemdb  # noqa: PLC0415
@@ -1329,7 +1336,7 @@ def info_item(
             ).hexdigest(),
             interrupt=False,
             status="new",
-            payload={"pulse_id": pulse["id"], "recipe": pulse["recipe"]},
+            payload={"pulse_id": pulse["id"], "recipe": pulse["recipe"], **(payload or {})},
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("pulse item failed: %s", exc)
@@ -1487,6 +1494,8 @@ async def _fire(
         )
     if code == "recipe_changed":
         return await _recipe_changed(cfg, pulse, state, error or "")
+    if code == "needs_human":
+        return await _needs_human(cfg, pulse, state, error or "", load_recipe)
     if error:
         return await _failed(cfg, pulse, state, error)
 
@@ -1610,6 +1619,27 @@ async def _recipe_changed(cfg: Any, pulse: dict, state: dict, message: str) -> d
         actor="system",
     )
     return {"outcome": "recipe_changed"}
+
+
+async def _needs_human(
+    cfg: Any, pulse: dict, state: dict, error: str, load_recipe: Any
+) -> dict[str, Any]:
+    """A login or bot check: no repair (a new script cannot sign in). One Item a
+    day with the page to open in the portal Browser tab (payload ``needs_human``)."""
+    state = {**state, "last_error": error[:1000], "offline": 0}
+    await asyncio.to_thread(_save, cfg.db_dsn, pulse["id"], state=state)
+    recipe = await asyncio.to_thread(_load, cfg, pulse["recipe"], load_recipe)
+    url = recipe.start_url if recipe else ""
+    found = re.search(r"https?://\S+", error)
+    info_item(
+        cfg,
+        pulse,
+        f"Pawn needs you to log in for pulse {pulse['name']}",
+        f"{error[:400]}. Open it in the portal Browser tab and sign in; the next run uses that login.",
+        kind="needs_human",
+        payload={"needs_human": True, "url": url, "login_url": found.group(0) if found else url},
+    )
+    return {"outcome": "needs_human", "message": error}
 
 
 async def _failed(cfg: Any, pulse: dict, state: dict, error: str) -> dict[str, Any]:

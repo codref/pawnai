@@ -163,6 +163,38 @@ appears, show a HUD notice "Pawn needs you in its tab (captcha/login)",
 optionally run `browse handoff {tab, message, timeoutMs}` and continue when
 you click Continue; on timeout answer `error` / `needs_human`.
 
+### 5. Workflows and Watch me (`browse_flow`, `browse_demonstrate`)
+
+Pawn's browser workflows (pawnai `docs/SKILLS.md#browser-workflows`) and the
+portal's **Watch me** recorder also run on your desktop when you pick
+**My browser**. The server-side reference is
+`pawn_server/core/browser/workflows.py` (`run_browse_flow`) and
+`pawn_server/core/browser/demonstrate.py` (`run_browse_demonstrate`); port
+them, don't redesign them.
+
+- `browse_flow` (args validated by `_validate_browse_flow`): fetch the
+  workflow note like a recipe (`GET /v1/devices/{id}/recipes/{slug}` returns
+  `kind`, `params`, `slots`, `run`), re-hash it (the workflow hash adds
+  `kind`, `params`, `slots`, `run` to the four recipe keys), refuse a
+  different hash, and keep your own approval list as for `browse_run`. Ops:
+  `run` / `open` (tab at `start_url` limited to `origins`; setup script with
+  a frozen `params` object in front; slot counts; `run` then does the steps),
+  `write` / `click` / `read` on a slot by **name** (selectors only from the
+  note; reads use the fixed `slot_read_code` script), `close`. A `write` with
+  `submit` or a `click` sends: show your own confirmation as for `browse_act`.
+- `browse_demonstrate` (`_validate_browse_demonstrate`): `record` opens a
+  kept tab (`keepOpen: true`) at `url`, POSTs
+  `{"phase": "recording", "tab", "url"}` to
+  `POST /v1/devices/{id}/commands/{command_id}/progress`, then calls Browse
+  `demonstrate {tab, message, timeoutSeconds}` and answers
+  `{tab, url, started_url, steps, summary}`; a HUD notice "Pawn is watching:
+  do the steps, then click Continue" stays up meanwhile. `pick` runs
+  `pick_code(prompt, role, timeout)` in the tab (opening `url` first when no
+  `tab` is given) and answers `{tab, pick}`; `close` closes the tab. Both
+  wait for a person for minutes: run them off your command loop. Never send
+  typed password values (Browse already blanks them).
+- Advertise both only while the browser toggle is on and Browse is connected.
+
 ## Contract
 
 These are copies of `pawnai/contracts/browse/*.json` (canonical there;

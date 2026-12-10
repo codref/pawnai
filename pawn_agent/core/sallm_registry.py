@@ -85,6 +85,7 @@ class SallmSessionRegistry:
         images: Optional[list[Any]] = None,
         force_caption: bool = False,
         voice: Any = None,
+        pin_skill: Optional[str] = None,
         **_kwargs: Any,
     ) -> str:
         """Process one user turn under the per-session lock.
@@ -105,6 +106,7 @@ class SallmSessionRegistry:
                 on_progress=on_progress,
                 images=images,
                 force_caption=force_caption,
+                pin_skill=pin_skill,
             )
             if vault_paths_out is not None:
                 vault_paths_out.extend(getattr(session, "last_vault_paths", None) or [])

@@ -33,6 +33,7 @@ import {
   type AssistantRegistration,
   type AssistantSummary,
   type AssistantsOverview,
+  type BrowserStatus,
   type WakeModel,
   type AnnotationCreate,
   type CaptureAtom,
@@ -144,6 +145,23 @@ import {
   type PulseRun,
   type PulseSubscribe,
   type PulseSubscription,
+  type SkillAutonomy,
+  type SkillBody,
+  type SkillProposal,
+  type SkillProposalRef,
+  type SkillRow,
+  type SkillsPayload,
+  type DemoCommand,
+  type DemoCommandView,
+  type RecordedUse,
+  type WorkflowAction,
+  type WorkflowActionRef,
+  type WorkflowBody,
+  type WorkflowDraft,
+  type WorkflowMark,
+  type WorkflowRow,
+  type WorkflowSlot,
+  type SlashPayload,
 } from "./types";
 
 export type TokenProvider = () => string;
@@ -211,6 +229,12 @@ export function dispatchChatEvent(ev: SseEvent, h: ChatStreamHandlers): void {
       break;
     case "pulses":
       h.onPulses?.(Array.isArray(data.events) ? (data.events as PulseEventRef[]) : []);
+      break;
+    case "skills":
+      h.onSkills?.(Array.isArray(data.proposals) ? (data.proposals as SkillProposalRef[]) : []);
+      break;
+    case "workflows":
+      h.onWorkflows?.(Array.isArray(data.actions) ? (data.actions as WorkflowActionRef[]) : []);
       break;
     case "board":
       h.onBoard?.({
@@ -761,6 +785,108 @@ export class HttpApi implements PortalApi {
     return this.json<{ started: boolean }>("POST", "/v1/portal/settings/backups");
   }
 
+  // ── skills ──────────────────────────────────────────────────────────────
+
+  listSkills(): Promise<SkillsPayload> {
+    return this.json<SkillsPayload>("GET", "/v1/portal/skills");
+  }
+
+  createSkill(body: SkillBody): Promise<SkillRow> {
+    return this.json<SkillRow>("POST", "/v1/portal/skills", body);
+  }
+
+  updateSkill(slug: string, body: SkillBody): Promise<SkillRow> {
+    return this.json<SkillRow>("PUT", `/v1/portal/skills/${encodeURIComponent(slug)}`, body);
+  }
+
+  patchSkill(slug: string, body: { enabled?: boolean; auto_select?: boolean | null; autonomy?: SkillAutonomy }): Promise<SkillRow> {
+    return this.json<SkillRow>("PATCH", `/v1/portal/skills/${encodeURIComponent(slug)}`, body);
+  }
+
+  approveSkill(slug: string, sha256: string): Promise<SkillRow> {
+    return this.json<SkillRow>("POST", `/v1/portal/skills/${encodeURIComponent(slug)}/approve`, { sha256 });
+  }
+
+  deleteSkill(slug: string): Promise<{ deleted: string }> {
+    return this.json<{ deleted: string }>("DELETE", `/v1/portal/skills/${encodeURIComponent(slug)}`);
+  }
+
+  installSkillTemplate(id: string): Promise<SkillRow> {
+    return this.json<SkillRow>("POST", `/v1/portal/skills/templates/${encodeURIComponent(id)}`);
+  }
+
+  slashCommands(): Promise<SlashPayload> {
+    return this.json<SlashPayload>("GET", "/v1/portal/slash");
+  }
+
+  getSkillProposal(slug: string): Promise<SkillProposal> {
+    return this.json<SkillProposal>("GET", `/v1/portal/skills/proposals/${encodeURIComponent(slug)}`);
+  }
+
+  approveSkillProposal(slug: string, sha256: string): Promise<SkillRow> {
+    return this.json<SkillRow>("POST", `/v1/portal/skills/proposals/${encodeURIComponent(slug)}/approve`, { sha256 });
+  }
+
+  rejectSkillProposal(slug: string): Promise<{ slug: string; rejected: boolean }> {
+    return this.json<{ slug: string; rejected: boolean }>("POST", `/v1/portal/skills/proposals/${encodeURIComponent(slug)}/reject`);
+  }
+
+  approveWorkflow(slug: string, sha256: string): Promise<WorkflowRow> {
+    return this.json<WorkflowRow>("POST", `/v1/portal/workflows/${encodeURIComponent(slug)}/approve`, { sha256 });
+  }
+
+  patchWorkflow(slug: string, body: { autonomy?: SkillAutonomy; runs_on?: string; approved?: false }): Promise<WorkflowRow> {
+    return this.json<WorkflowRow>("PATCH", `/v1/portal/workflows/${encodeURIComponent(slug)}`, body);
+  }
+
+  getWorkflowAction(id: string): Promise<WorkflowAction> {
+    return this.json<WorkflowAction>("GET", `/v1/portal/workflows/actions/${encodeURIComponent(id)}`);
+  }
+
+  resolveWorkflowAction(id: string, verb: "approve" | "reject"): Promise<WorkflowAction> {
+    return this.json<WorkflowAction>("POST", `/v1/portal/workflows/actions/${encodeURIComponent(id)}/${verb}`);
+  }
+
+  recordWorkflow(body: { url: string; message?: string; device?: string; allow?: string }): Promise<DemoCommand> {
+    return this.json<DemoCommand>("POST", "/v1/portal/workflows/record", body);
+  }
+
+  pickWorkflowArea(body: { tab?: string; url?: string; origins?: string[]; role: WorkflowSlot["role"]; prompt: string; device?: string }): Promise<DemoCommand> {
+    return this.json<DemoCommand>("POST", "/v1/portal/workflows/pick", body);
+  }
+
+  closeWorkflowTab(body: { tab: string; device?: string }): Promise<DemoCommand> {
+    return this.json<DemoCommand>("POST", "/v1/portal/workflows/close-tab", body);
+  }
+
+  workflowCommand(id: string): Promise<DemoCommandView> {
+    return this.json<DemoCommandView>("GET", `/v1/portal/workflows/commands/${encodeURIComponent(id)}`);
+  }
+
+  draftWorkflow(body: { recording?: unknown; url?: string; name?: string; uses?: RecordedUse[]; param_names?: Record<number, string>; marks?: WorkflowMark[] }): Promise<WorkflowDraft> {
+    return this.json<WorkflowDraft>("POST", "/v1/portal/workflows/draft", body);
+  }
+
+  createWorkflow(body: WorkflowBody): Promise<WorkflowRow> {
+    return this.json<WorkflowRow>("POST", "/v1/portal/workflows", body);
+  }
+
+  saveWorkflow(slug: string, body: WorkflowBody): Promise<WorkflowRow> {
+    return this.json<WorkflowRow>("PUT", `/v1/portal/workflows/${encodeURIComponent(slug)}`, body);
+  }
+
+  deleteWorkflow(slug: string): Promise<{ deleted: string }> {
+    return this.json<{ deleted: string }>("DELETE", `/v1/portal/workflows/${encodeURIComponent(slug)}`);
+  }
+
+  dryRunWorkflow(slug: string, params: Record<string, string>, device?: string): Promise<WorkflowAction & { text: string }> {
+    return this.json<WorkflowAction & { text: string }>("POST", `/v1/portal/workflows/${encodeURIComponent(slug)}/dry-run`, { params, device });
+  }
+
+  workflowSkill(slug: string, body: { slash?: string; title?: string; description?: string }): Promise<SkillRow> {
+    return this.json<SkillRow>("POST", `/v1/portal/workflows/${encodeURIComponent(slug)}/skill`, body);
+  }
+
   // ── sessions / day / speakers ───────────────────────────────────────────
 
   listSessions(params: ListSessionsParams = {}): Promise<SessionsPage> {
@@ -968,6 +1094,10 @@ export class HttpApi implements PortalApi {
 
   assistantsOverview(): Promise<AssistantsOverview> {
     return this.json<AssistantsOverview>("GET", "/v1/portal/assistants");
+  }
+
+  browserStatus(): Promise<BrowserStatus> {
+    return this.json<BrowserStatus>("GET", "/v1/portal/browser/status");
   }
 
   registerAssistant(name: string, kind: AssistantKind): Promise<AssistantRegistration> {

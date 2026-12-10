@@ -43,7 +43,16 @@ RESURFACE_FROM = ("expired", "muted")
 ACTION_LANES = (INBOX, APPROVALS)
 
 PROPOSAL_KINDS = frozenset(
-    {"schedule_proposal", "pulse_proposal", "task_proposal", "people_update", "proposal"}
+    {
+        "schedule_proposal",
+        "pulse_proposal",
+        "task_proposal",
+        "people_update",
+        "proposal",
+        "skill_proposal",
+        "workflow_action",
+        "workflow_proposal",
+    }
 )
 # Unowned items of these kinds are still the user's to act on.
 UNOWNED_MINE = frozenset({"commitment", "block"})

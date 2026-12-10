@@ -18,6 +18,7 @@ import SchedulerActivity from "@/components/settings/SchedulerActivity.vue";
 import ConfigView from "@/components/settings/ConfigView.vue";
 import StorageHealth from "@/components/settings/StorageHealth.vue";
 import BackupsView from "@/components/settings/BackupsView.vue";
+import SkillsView from "@/components/settings/SkillsView.vue";
 
 const props = defineProps<{ tabId: string }>();
 const chats = useChatsStore();
@@ -42,9 +43,9 @@ const body = ref<HTMLElement | null>(null);
 const flashPath = ref("");
 
 /** Pages that are not a settings_registry group. */
-const LOCAL_PAGES = new Set(["appearance", "status", "storage", "backups", "activity", "config"]);
+const LOCAL_PAGES = new Set(["appearance", "skills", "status", "storage", "backups", "activity", "config"]);
 /** Diagnostics pages rendered by a child component with a refresh(). */
-const DIAG_PAGES = new Set(["storage", "backups", "activity", "config"]);
+const DIAG_PAGES = new Set(["skills", "storage", "backups", "activity", "config"]);
 
 watch(group, (g) => {
   saveString("settings.group", g);
@@ -68,6 +69,7 @@ const GROUP_HINTS: Record<string, string> = {
   appearance: "Skin, light/dark mode and font for this browser.",
   models: "The background model and the chat model catalog.",
   agent: "Harness limits and behaviour of the sallm agent.",
+  skills: "Your skills and slash commands, and switches for the built-in skill modes.",
   coworker: "Item extraction, goals and the morning/weekly loop.",
   capture: "Browser capture targets and research enrichment.",
   vault: "Obsidian vault paths, transcript push and vision.",
@@ -95,6 +97,7 @@ const navSections = computed<{ title: string; entries: NavEntry[] }[]>(() => [
   ...(data.value
     ? [
         { title: "Server", entries: data.value.groups.map((g) => ({ id: g.id, label: g.label })) },
+        { title: "Agent", entries: [{ id: "skills", label: "Skills" }] },
         {
           title: "Diagnostics",
           entries: [
@@ -666,6 +669,11 @@ onMounted(load);
               ref="diagRef"
               @loading="(on: boolean) => (diagLoading = on)"
               @open-page="pick"
+            />
+            <SkillsView
+              v-else-if="view === 'skills'"
+              ref="diagRef"
+              @loading="(on: boolean) => (diagLoading = on)"
             />
             <BackupsView
               v-else-if="view === 'backups'"

@@ -423,6 +423,27 @@ def _apply_sync(
     if action in {"approve", "reject"} and item.get("kind") == "pulse_proposal":
         return _resolve_pulse(cfg, item, action, sink)
 
+    if action in {"approve", "reject"} and item.get("kind") in {
+        "workflow_action",
+        "workflow_proposal",
+    }:
+        from pawn_server.core.browser import workflows  # noqa: PLC0415
+
+        receipt = workflows.resolve_item(cfg, item, action)
+        fresh = itemdb.get_item(cfg.db_dsn, item["id"]) or item
+        if sink is not None:
+            sink.note(fresh, fresh.get("status") or "")
+        return receipt
+
+    if action in {"approve", "reject"} and item.get("kind") == "skill_proposal":
+        from pawn_agent.core import skill_proposals  # noqa: PLC0415
+
+        receipt = skill_proposals.resolve_item(cfg, item, action, store=store)
+        fresh = itemdb.get_item(cfg.db_dsn, item["id"]) or item
+        if sink is not None:
+            sink.note(fresh, fresh.get("status") or "")
+        return receipt
+
     if action in {"approve", "reject"}:
         return _resolve_proposal(cfg, item, action, sink)
 

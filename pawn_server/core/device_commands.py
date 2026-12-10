@@ -134,6 +134,20 @@ TOOLS: dict[str, ToolSpec] = {
         result_max=200_000,
         summary="run a stored recipe (an approved hash, or a dry run) and return its JSON",
     ),
+    "browse_flow": ToolSpec(
+        "browse_flow",
+        action=True,
+        json_args=True,
+        result_max=200_000,
+        summary="run a browser workflow, or write to / read / click its named page areas",
+    ),
+    "browse_demonstrate": ToolSpec(
+        "browse_demonstrate",
+        action=True,
+        json_args=True,
+        result_max=200_000,
+        summary="record the steps the user shows in a tab (Watch me), or let them mark a page area",
+    ),
 }
 
 #: Device kinds. Phones are woken over UnifiedPush; desktops hold an SSE stream.
@@ -365,6 +379,126 @@ def _validate_browse_run(raw: dict[str, Any]) -> dict[str, Any]:
     return clean
 
 
+_SLOT_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+FLOW_OPS = ("run", "open", "write", "click", "read", "close")
+
+
+def _validate_browse_flow(raw: dict[str, Any]) -> dict[str, Any]:
+    """``browse_flow`` args (pawn_server/core/browser/workflows.py).
+
+    ``run`` / ``open`` take ``workflow``, ``sha256``, ``params`` (strings) and
+    ``dry_run``; ``write`` / ``click`` / ``read`` take a ``tab`` from ``open``
+    and a ``slot`` name (never a selector: selectors come from the approved
+    note); ``close`` takes a ``tab``.
+    """
+    allowed = {
+        "op", "workflow", "sha256", "params", "dry_run", "tab", "slot", "text", "submit",
+        "mode", "after_count", "wait_ms", "timeout_s",
+    }  # fmt: skip
+    unknown = sorted(set(raw) - allowed)
+    if unknown:
+        raise CommandError(f"Unexpected args for browse_flow: {', '.join(unknown)}")
+    op = str(raw.get("op") or "").strip()
+    if op not in FLOW_OPS:
+        raise CommandError(f"op must be one of {', '.join(FLOW_OPS)}")
+    clean: dict[str, Any] = {
+        "op": op,
+        "timeout_s": _positive_int(str(raw.get("timeout_s") or 60), "timeout_s", 180),
+    }
+    if op != "close":
+        workflow = str(raw.get("workflow") or "").strip()
+        if not _SLUG_ARG_RE.match(workflow):
+            raise CommandError("workflow must be a recipe slug (letters, digits, dashes)")
+        sha = str(raw.get("sha256") or "").strip().lower()
+        if not _SHA256_RE.match(sha):
+            raise CommandError("sha256 must be the workflow's 64-character hash")
+        clean.update({"workflow": workflow, "sha256": sha})
+    if op in ("run", "open"):
+        params = raw.get("params") or {}
+        if not isinstance(params, dict) or len(params) > 20:
+            raise CommandError("params must be an object of at most 20 strings")
+        clean_params: dict[str, str] = {}
+        for key, value in params.items():
+            if not _SLOT_NAME_RE.match(str(key)) or len(str(value)) > 4000:
+                raise CommandError(f"param {key!r} is not a short name with at most 4000 characters")
+            clean_params[str(key)] = str(value)
+        clean["params"] = clean_params
+        clean["dry_run"] = raw.get("dry_run") in (True, "true", "1", 1)
+        return clean
+    tab = str(raw.get("tab") or "").strip()
+    if not tab or len(tab) > 64:
+        raise CommandError(f"{op} needs the tab id that open returned")
+    clean["tab"] = tab
+    if op == "close":
+        return clean
+    slot = str(raw.get("slot") or "").strip()
+    if not _SLOT_NAME_RE.match(slot):
+        raise CommandError("slot must be a slot name from the workflow")
+    clean["slot"] = slot
+    if op == "write":
+        text = str(raw.get("text") or "")
+        if not text or len(text) > 4000:
+            raise CommandError("write needs text (at most 4000 characters)")
+        clean["text"] = text
+        clean["submit"] = raw.get("submit") in (True, "true", "1", 1)
+    if op == "read":
+        mode = str(raw.get("mode") or "").strip()
+        if mode and mode not in ("text", "last", "all", "stable"):
+            raise CommandError("mode must be text, last, all or stable")
+        if mode:
+            clean["mode"] = mode
+        if raw.get("after_count") not in (None, ""):
+            clean["after_count"] = int(raw["after_count"])
+        if raw.get("wait_ms") not in (None, ""):
+            clean["wait_ms"] = _positive_int(str(raw["wait_ms"]), "wait_ms", 120000)
+    return clean
+
+
+DEMONSTRATE_OPS = ("record", "pick", "close")
+
+
+def _validate_browse_demonstrate(raw: dict[str, Any]) -> dict[str, Any]:
+    """``browse_demonstrate`` args (pawn_server/core/browser/demonstrate.py).
+
+    ``record``: ``url``, ``allowed_origins``, ``message``, ``timeout_s`` (≤ 1800);
+    ``pick``: ``tab``, ``prompt``, ``role`` (write|read|click|ready), ``timeout_s``
+    (≤ 600); ``close``: ``tab``.
+    """
+    allowed = {"op", "url", "allowed_origins", "message", "timeout_s", "tab", "prompt", "role"}
+    unknown = sorted(set(raw) - allowed)
+    if unknown:
+        raise CommandError(f"Unexpected args for browse_demonstrate: {', '.join(unknown)}")
+    op = str(raw.get("op") or "").strip()
+    if op not in DEMONSTRATE_OPS:
+        raise CommandError(f"op must be one of {', '.join(DEMONSTRATE_OPS)}")
+    clean: dict[str, Any] = {"op": op}
+    if op == "record":
+        clean["url"], host = _browse_url(raw.get("url"))
+        clean["allowed_origins"] = _browse_origins(raw.get("allowed_origins"), host)
+        clean["message"] = str(raw.get("message") or "")[:300]
+        clean["timeout_s"] = _positive_int(str(raw.get("timeout_s") or 900), "timeout_s", 1800)
+        return clean
+    tab = str(raw.get("tab") or "").strip()
+    if op == "pick" and not tab and raw.get("url"):
+        # Mark areas on a fresh tab (editing a saved workflow).
+        clean["url"], host = _browse_url(raw.get("url"))
+        clean["allowed_origins"] = _browse_origins(raw.get("allowed_origins"), host)
+    elif not tab or len(tab) > 64:
+        raise CommandError(f"{op} needs the tab id that record returned")
+    else:
+        clean["tab"] = tab
+    if op == "pick":
+        role = str(raw.get("role") or "read")
+        if role not in ("write", "read", "click", "ready"):
+            raise CommandError("role must be write, read, click or ready")
+        clean.update(
+            role=role,
+            prompt=str(raw.get("prompt") or "")[:200],
+            timeout_s=_positive_int(str(raw.get("timeout_s") or 180), "timeout_s", 600),
+        )
+    return clean
+
+
 MEDIA_OPS = ("pause", "resume", "stop", "next", "prev", "seek")
 _MEDIA_MAX_QUEUE = 200
 _TRACK_KEYS = ("item_id", "title", "kind", "collection", "artist", "seconds", "start_s", "url")
@@ -442,6 +576,8 @@ _JSON_VALIDATORS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "browse_read": _validate_browse_read,
     "browse_act": _validate_browse_act,
     "browse_run": _validate_browse_run,
+    "browse_flow": _validate_browse_flow,
+    "browse_demonstrate": _validate_browse_demonstrate,
 }
 
 
@@ -777,6 +913,18 @@ def post_result(
         row.result = payload
         row.completed_at = _now()
         return command_view(row)
+
+
+def post_progress(dsn: str, device_id: str, command_id: str, result: dict[str, Any]) -> None:
+    """Interim result of a long command (status stays ``delivered``): e.g. the
+    tab a Watch me recording opened, for the portal to show it."""
+    with _get_session(dsn) as db:
+        row = db.get(DeviceCommand, command_id)
+        if row is None or row.device_id != device_id:
+            raise CommandError("Unknown command", status_code=404)
+        if row.status in FINAL:
+            raise CommandError(f"Command already {row.status}", status_code=409)
+        row.result = dict(result)
 
 
 # ── Agent-facing text ─────────────────────────────────────────────────────────
