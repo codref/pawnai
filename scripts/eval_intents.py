@@ -265,6 +265,8 @@ def report(label: str, outcomes: list[Outcome], show: bool = True) -> str:
     errors = [o for o in outcomes if o.verdict == ERROR]
     if errors:
         lines.append(f"FAILED CALLS {len(errors)}, not scored. First: {errors[0].got}")
+        if "does not support chat" in errors[0].got:
+            lines.append("  a decision model? Score it with --decide")
     if show:
         for o in scored:
             if o.verdict not in (RIGHT, QUIET):

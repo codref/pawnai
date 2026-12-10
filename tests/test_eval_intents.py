@@ -144,3 +144,11 @@ def test_decide_picks_are_scored_on_the_intent_alone() -> None:
 
     _, strict = ev.evaluate_decide(cases[:3], catalog, call, None, min_p=0.7)
     assert [o.verdict for o in strict] == [ev.RIGHT, ev.REFUSED, ev.QUIET]
+
+
+def test_a_decision_model_on_the_chat_path_gets_a_hint() -> None:
+    def call(body: dict[str, Any]) -> dict[str, Any]:
+        raise OSError('HTTP 502: "d1-omni:600m" does not support chat')
+
+    label, outcomes = ev.evaluate([ev.Case("it", "x", "clock.time")], CATALOG, call, "ollama@d")
+    assert "Score it with --decide" in ev.report(label, outcomes)
