@@ -94,3 +94,55 @@ def test_shipped_set_matches_the_exported_catalog() -> None:
     ids = {i["id"] for i in catalog["intents"]}
     assert {c.intent for c in cases if c.intent} <= ids
     assert len(set((c.lang, c.text) for c in cases)) == len(cases)
+
+
+def test_systemone_question_lists_every_intent_and_a_way_out() -> None:
+    body = ev.systemone_body(
+        {
+            "intents": [
+                _intent("clock.time", description="Tell the time", examples=["che ore sono"])
+            ]
+        },
+        "che ore so",
+        None,
+    )
+    question = body["questions"]["intent"]
+    assert body["state"] == "che ore so" and "model" not in body
+    assert question["type"] == "choice"
+    assert question["criteria"] == {
+        "clock.time": 'Tell the time. E.g. "che ore sono"',
+        "unknown": ev.UNKNOWN_OPTION,
+    }
+
+
+def test_systemone_picks_are_scored_on_the_intent_alone() -> None:
+    catalog = {**CATALOG, "intents": [{**i, "description": i["id"]} for i in CATALOG["intents"]]}
+    cases = [
+        ev.Case("it", "metti un timer", "timer.set"),  # no duration: still right
+        ev.Case("it", "che ore so", "clock.time"),
+        ev.Case("it", "boh", None),
+        ev.Case("it", "giù", None),
+    ]
+    picks = {
+        "metti un timer": ("timer.set", 0.95),
+        "che ore so": ("clock.time", 0.6),
+        "boh": ("clock.time", 0.4),
+    }
+
+    def call(body: dict[str, Any]) -> dict[str, Any]:
+        if body["state"] == "giù":
+            return {"answers": {}}
+        choice, p = picks[body["state"]]
+        answer = {"type": "choice", "choice": choice, "probabilities": {choice: p}}
+        return {"answers": {"intent": answer}, "model": "Jeff-1.1-Qwen-4B"}
+
+    label, outcomes = ev.evaluate_systemone(cases, catalog, call, None)
+    assert label == "Jeff-1.1-Qwen-4B"
+    assert [o.verdict for o in outcomes] == [ev.RIGHT, ev.RIGHT, ev.FALSE_ACTION, ev.ERROR]
+    text = ev.report(label, outcomes)
+    assert "intent only" in text
+    assert "threshold  p>=0.5: right 100%, wrong 0%, false action 0%" in text
+    assert "threshold  p>=0.7: right 50%, wrong 0%, false action 0%" in text
+
+    _, strict = ev.evaluate_systemone(cases[:3], catalog, call, None, min_p=0.7)
+    assert [o.verdict for o in strict] == [ev.RIGHT, ev.REFUSED, ev.QUIET]

@@ -85,6 +85,31 @@ It reports right / asks / refused / wrong / missing slot for commands, false
 actions for talk, and latency. After a change to the Android skills, refresh
 `scripts/android-intents.json` with that repo's `scripts/export-intent-catalog.sh`.
 
+#### Jev-style decision models
+
+`--systemone URL` scores a decision server instead. It asks one choice question at
+`URL/v1/systemone` (the intents' descriptions and examples, plus `unknown`) and
+reads the pick and its probability. These models fill no slots, so only the
+intent is scored. The `threshold` lines show right picks, wrong picks and false
+actions when picks under 0.5, 0.7 or 0.9 are left alone. `--min-p` sets the
+cut-off for the main lines. Run each server in its own virtualenv, not pawn's:
+
+```bash
+# JevK5 4B: Apache-2.0, ~9 GB GPU in bf16, English-only per its README
+pip install "jevk5[fast] @ git+https://github.com/allebee/jevk5@v0.3.0"
+jevk5-serve --model alibiserikbay/JevK5 --port 8090
+scripts/eval_intents.py --systemone http://127.0.0.1:8090
+
+# Jeff 1.1 Qwen-4B: weights CC BY-NC 4.0 (non-commercial); loads local files only
+git clone https://github.com/j-geuter/Jeff && cd Jeff && pip install -r requirements.txt && pip install .
+hf download jgeuter/Jeff-1.1-Qwen-4B --local-dir ~/models/Jeff-1.1-Qwen-4B
+jeff-serve ~/models/Jeff-1.1-Qwen-4B --host 127.0.0.1 --port 8013
+scripts/eval_intents.py --systemone http://127.0.0.1:8013
+```
+
+The 46 options are more than one pass reads (16). Both servers split them into
+groups and then read a final round, so each call costs about four passes.
+
 ## Phrase: `POST /v1/pawn/edge/phrase`
 
 ```json
