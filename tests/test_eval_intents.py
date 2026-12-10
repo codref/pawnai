@@ -17,11 +17,21 @@ ev = importlib.util.module_from_spec(_spec)
 sys.modules["eval_intents"] = ev  # dataclasses look their module up
 _spec.loader.exec_module(ev)
 
-REQUIRED = {"timer.set": ["duration"], "clock.time": []}
+
+def _intent(id: str, *required: str, **extra: Any) -> dict[str, Any]:
+    base = {"required": list(required), "asks": [], "durations": [], "conversation": False}
+    return {"id": id, **base, **extra}
+
+
 CATALOG = {
     "system": "s",
     "schema": {},
-    "intents": [{"id": k, "required": v} for k, v in REQUIRED.items()],
+    "intents": [
+        _intent("timer.set", "duration", asks=["duration"], durations=["duration"]),
+        _intent("media.seek", "seconds"),
+        _intent("clock.time"),
+        _intent("pawn.ask", "question", conversation=True),
+    ],
 }
 
 
@@ -29,18 +39,29 @@ CATALOG = {
     ("intent", "content", "verdict"),
     [
         ("timer.set", {"intent": "timer.set", "duration": "5 minuti"}, ev.RIGHT),
-        ("timer.set", {"intent": "timer.set"}, ev.MISSING),
+        ("timer.set", {"intent": "timer.set"}, ev.ASKS),
         ("timer.set", {"intent": "unknown"}, ev.REFUSED),
+        ("timer.set", {"intent": "pawn.ask", "question": "x"}, ev.REFUSED),
         ("timer.set", "not json", ev.REFUSED),
         ("timer.set", {"intent": ["timer.set"]}, ev.REFUSED),
         ("timer.set", {"intent": "clock.time"}, ev.WRONG),
+        ("media.seek", {"intent": "media.seek"}, ev.MISSING),
         (None, {"intent": "unknown"}, ev.QUIET),
+        (None, {"intent": "pawn.ask", "question": "x"}, ev.QUIET),
         (None, {"intent": "clock.time"}, ev.FALSE_ACTION),
-        (None, {"intent": "timer.set"}, ev.QUIET),  # the phone drops it: no duration
+        (None, {"intent": "timer.set"}, ev.FALSE_ACTION),  # a needless "how long?"
+        (None, {"intent": "media.seek"}, ev.QUIET),  # the phone drops it
     ],
 )
 def test_judge(intent: Any, content: Any, verdict: str) -> None:
-    assert ev.judge(ev.Case("it", "x", intent), content, REQUIRED)[0] == verdict
+    intents = {i["id"]: i for i in CATALOG["intents"]}
+    assert ev.judge(ev.Case("it", "x", intent), content, intents)[0] == verdict
+
+
+def test_a_duration_in_the_words_counts_as_said() -> None:
+    intents = {i["id"]: i for i in CATALOG["intents"]}
+    case = ev.Case("it", "fra dieci minuti spegni il forno", "timer.set")
+    assert ev.judge(case, {"intent": "timer.set"}, intents)[0] == ev.RIGHT
 
 
 def test_fixtures_reject_unlabelled_lines() -> None:

@@ -78,8 +78,11 @@ anything) through this endpoint, with the Android app's real prompt and schema:
 PAWN_TOKEN=… scripts/eval_intents.py --url http://pawn:8000 --model ollama@gemma3:4b --model …
 ```
 
-It reports right / refused / wrong / missing slot for commands, false actions
-for talk, and latency. After a change to the Android skills, refresh
+The Android prompt is roughly 2,500 tokens: an Ollama model needs a context of at
+least 4096 (`OLLAMA_CONTEXT_LENGTH`), or the intent list is silently cut.
+
+It reports right / asks / refused / wrong / missing slot for commands, false
+actions for talk, and latency. After a change to the Android skills, refresh
 `scripts/android-intents.json` with that repo's `scripts/export-intent-catalog.sh`.
 
 ## Phrase: `POST /v1/pawn/edge/phrase`

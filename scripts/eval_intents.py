@@ -10,9 +10,12 @@ Sends every line of ``contracts/utterances/misheard.fixtures`` to
     PAWN_TOKEN=... scripts/eval_intents.py --url ... --model ollama@gemma3:4b --model ollama@qwen3:4b
 
 Per model it reports, for commands: right, refused (the model said ``unknown``),
-wrong (another intent) and missing slot (right intent, but the phone drops it for
-lack of a required slot); for conversation and noise: false actions (a command
-would have run). Failed calls are counted apart and never scored.
+wrong (another intent), asks (right intent, the phone asks for the missing detail)
+and missing slot (right intent, but the phone drops it for lack of a required
+slot); for conversation and noise: false actions (a command would have run, or a
+needless question asked). Picking ``pawn.ask`` is leaving it to the conversation.
+Failed calls are counted apart and never scored. Lines are sent without the
+"Now: ..." context the phone adds while something is running.
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -33,9 +37,15 @@ FIXTURES = ROOT / "contracts" / "utterances" / "misheard.fixtures"
 CATALOG = ROOT / "scripts" / "android-intents.json"
 UNKNOWN = "unknown"
 
-RIGHT, REFUSED, WRONG, MISSING = "right", "refused", "wrong", "missing slot"
+RIGHT, REFUSED, WRONG = "right", "refused", "wrong"
+ASKS, MISSING = "asks", "missing slot"
 QUIET, FALSE_ACTION = "left alone", "false action"
 ERROR = "error"
+# The phone finds a duration the model left out in the words themselves; a time
+# unit in them is a close enough test here.
+TIME_UNIT = re.compile(
+    r"\b(or[ae]|mezz'?ora|minut[oi]|second[oi]|hours?|minutes?|seconds?)\b", re.IGNORECASE
+)
 
 
 @dataclass(frozen=True)
@@ -68,19 +78,23 @@ def parse_fixtures(text: str) -> list[Case]:
     return cases
 
 
-def judge(case: Case, content: Any, required: dict[str, list[str]]) -> tuple[str, str]:
+def judge(case: Case, content: Any, intents: dict[str, dict[str, Any]]) -> tuple[str, str]:
     """``(verdict, what the model said)`` for one reply's ``content``."""
     intent = content.get("intent") if isinstance(content, dict) else None
-    # The phone drops replies that are not a known intent, like ``unknown``.
-    got = intent if isinstance(intent, str) and intent in required else UNKNOWN
-    missing = [s for s in required.get(got, []) if content.get(s) in (None, "")]
+    spec = intents.get(intent) if isinstance(intent, str) else None
+    if spec is None or spec["conversation"]:
+        return (REFUSED if case.intent else QUIET), intent if spec else UNKNOWN
+    missing = [s for s in spec["required"] if content.get(s) in (None, "")]
+    if TIME_UNIT.search(case.text):
+        missing = [s for s in missing if s not in spec["durations"]]
+    asks = len(missing) == 1 and missing[0] in spec["asks"]
     if case.intent is None:
-        return (QUIET if got == UNKNOWN or missing else FALSE_ACTION), got
-    if got == UNKNOWN:
-        return REFUSED, got
-    if got != case.intent:
-        return WRONG, got
-    return (MISSING, f"{got} without {', '.join(missing)}") if missing else (RIGHT, got)
+        return (QUIET if missing and not asks else FALSE_ACTION), intent
+    if intent != case.intent:
+        return WRONG, intent
+    if missing:
+        return (ASKS if asks else MISSING), f"{intent} without {', '.join(missing)}"
+    return RIGHT, intent
 
 
 def post(url: str, token: str, body: dict[str, Any], timeout: float) -> dict[str, Any]:
@@ -105,8 +119,8 @@ def evaluate(
     model: Optional[str],
 ) -> tuple[str, list[Outcome]]:
     """Run every case; returns the model that answered and the outcomes."""
-    required = {i["id"]: i["required"] for i in catalog["intents"]}
-    unlisted = {c.intent for c in cases if c.intent} - set(required)
+    intents = {i["id"]: i for i in catalog["intents"]}
+    unlisted = {c.intent for c in cases if c.intent} - set(intents)
     if unlisted:
         raise ValueError(f"intents not in the catalog: {', '.join(sorted(unlisted))}")
     label, outcomes = model or "server default", []
@@ -120,7 +134,7 @@ def evaluate(
             outcomes.append(Outcome(case, ERROR, str(exc)))
             continue
         label = reply.get("model") or label
-        verdict, got = judge(case, reply.get("content"), required)
+        verdict, got = judge(case, reply.get("content"), intents)
         outcomes.append(Outcome(case, verdict, got, reply.get("ms")))
     return label, outcomes
 
@@ -134,7 +148,7 @@ def report(label: str, outcomes: list[Outcome], show: bool = True) -> str:
     scored = [o for o in outcomes if o.verdict != ERROR]
     lines = [f"== {label}"]
     for title, group, verdicts in (
-        ("commands", [o for o in scored if o.case.intent], (RIGHT, REFUSED, WRONG, MISSING)),
+        ("commands", [o for o in scored if o.case.intent], (RIGHT, ASKS, REFUSED, WRONG, MISSING)),
         ("talk/noise", [o for o in scored if not o.case.intent], (QUIET, FALSE_ACTION)),
     ):
         counts = Counter(o.verdict for o in group)
