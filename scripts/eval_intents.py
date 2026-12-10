@@ -17,12 +17,12 @@ needless question asked). Picking ``pawn.ask`` is leaving it to the conversation
 Failed calls are counted apart and never scored. Lines are sent without the
 "Now: ..." context the phone adds while something is running.
 
-``--systemone URL`` scores a Jev-style decision server instead (JevK5's
-``jevk5-serve``, Jeff's ``jeff-serve``: ``POST /v1/systemone``). Those pick one
-option with a probability and fill no slots, so only the intent is scored, and a
-line shows how the scores move when picks under a probability are left alone::
+``--decide`` scores Ollama decision models (kev, autotrust-jev, …) through
+``POST /v1/pawn/edge/decide`` instead. Those pick one option with a probability
+and fill no slots, so only the intent is scored, and lines show how the scores
+move when picks under a probability are left alone::
 
-    scripts/eval_intents.py --systemone http://127.0.0.1:8090
+    PAWN_TOKEN=... scripts/eval_intents.py --url http://pawn:8000 --decide --model ollama@kev
 """
 
 from __future__ import annotations
@@ -163,32 +163,28 @@ QUESTION = (
 UNKNOWN_OPTION = "Not a command for the assistant: a question, chat, or noise"
 
 
-def systemone_body(catalog: dict[str, Any], text: str, model: Optional[str]) -> dict[str, Any]:
-    criteria = {}
+def decide_body(catalog: dict[str, Any], text: str, model: Optional[str]) -> dict[str, Any]:
+    options = {}
     for spec in catalog["intents"]:
         examples = "; ".join(f'"{e}"' for e in spec.get("examples", [])[:3])
-        criteria[spec["id"]] = spec["description"] + (f". E.g. {examples}" if examples else "")
-    criteria[UNKNOWN] = UNKNOWN_OPTION
-    body: dict[str, Any] = {
-        "state": text,
-        "questions": {"intent": {"type": "choice", "instructions": QUESTION, "criteria": criteria}},
-    }
+        options[spec["id"]] = spec["description"] + (f". E.g. {examples}" if examples else "")
+    options[UNKNOWN] = UNKNOWN_OPTION
+    body: dict[str, Any] = {"state": text, "question": QUESTION, "options": options}
     if model:
         body["model"] = model
     return body
 
 
 def read_choice(reply: dict[str, Any]) -> tuple[str, Optional[float]]:
-    """The pick and its probability, from a ``/v1/systemone`` reply."""
-    answer = (reply.get("answers") or {}).get("intent") or reply.get("intent") or {}
-    if not isinstance(answer, dict) or not isinstance(answer.get("choice"), str):
+    """The pick and its probability, from a ``/decide`` reply."""
+    choice = reply.get("choice")
+    if not isinstance(choice, str):
         raise ValueError(f"no choice in reply: {json.dumps(reply)[:200]}")
-    choice = answer["choice"]
-    p = (answer.get("probabilities") or {}).get(choice, answer.get("confidence"))
+    p = (reply.get("probabilities") or {}).get(choice)
     return choice, float(p) if isinstance(p, (int, float)) else None
 
 
-def evaluate_systemone(
+def evaluate_decide(
     cases: list[Case],
     catalog: dict[str, Any],
     call: Callable[[dict[str, Any]], dict[str, Any]],
@@ -197,11 +193,11 @@ def evaluate_systemone(
 ) -> tuple[str, list[Outcome]]:
     """Like :func:`evaluate`, for a decision server; picks under ``min_p`` count as unknown."""
     intents = {i["id"]: i for i in catalog["intents"]}
-    label, outcomes = model or "systemone", []
+    label, outcomes = model or "server decide model", []
     for case in cases:
         started = time.monotonic()
         try:
-            reply = call(systemone_body(catalog, case.text, model))
+            reply = call(decide_body(catalog, case.text, model))
             choice, p = read_choice(reply)
         except (OSError, ValueError) as exc:
             outcomes.append(Outcome(case, ERROR, str(exc)))
@@ -285,16 +281,15 @@ def main(argv: Optional[list[str]] = None) -> int:
         "--model", action="append", help="catalog id; repeat to compare (default: the server's)"
     )
     parser.add_argument(
-        "--systemone",
-        action="append",
-        metavar="URL",
-        help="score a Jev-style decision server (POST URL/v1/systemone) instead; repeat to compare",
+        "--decide",
+        action="store_true",
+        help="score Ollama decision models through /v1/pawn/edge/decide instead",
     )
     parser.add_argument(
         "--min-p",
         type=float,
         default=0.0,
-        help="with --systemone: picks under this probability count as unknown",
+        help="with --decide: picks under this probability count as unknown",
     )
     parser.add_argument("--fixtures", type=Path, default=FIXTURES)
     parser.add_argument("--catalog", type=Path, default=CATALOG)
@@ -308,22 +303,19 @@ def main(argv: Optional[list[str]] = None) -> int:
     catalog = json.loads(args.catalog.read_text(encoding="utf-8"))
     token = os.environ.get("PAWN_TOKEN", "")
     failed = False
-    for url in args.systemone or []:
-        label, outcomes = evaluate_systemone(
-            cases,
-            catalog,
-            lambda b, u=url: post(u, "", b, args.timeout, "/v1/systemone"),
-            (args.model or [None])[0],
-            args.min_p,
-        )
-        print(report(f"{label} at {url}", outcomes, show=not args.summary), flush=True)
-        failed |= any(o.verdict == ERROR for o in outcomes)
-    if args.systemone:
-        return 1 if failed else 0
     for model in args.model or [None]:
-        label, outcomes = evaluate(
-            cases, catalog, lambda b: post(args.url, token, b, args.timeout), model
-        )
+        if args.decide:
+            label, outcomes = evaluate_decide(
+                cases,
+                catalog,
+                lambda b: post(args.url, token, b, args.timeout, "/v1/pawn/edge/decide"),
+                model,
+                args.min_p,
+            )
+        else:
+            label, outcomes = evaluate(
+                cases, catalog, lambda b: post(args.url, token, b, args.timeout), model
+            )
         print(report(label, outcomes, show=not args.summary), flush=True)
         failed |= any(o.verdict == ERROR for o in outcomes)
     return 1 if failed else 0
