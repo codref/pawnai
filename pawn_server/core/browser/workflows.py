@@ -503,9 +503,10 @@ def run_browse_flow(
         return result
 
     if op == "ask":
-        if not recipe.is_page_agent:
+        if not recipe.is_askable:
             raise BrowseError(
-                f"{recipe.slug} is not a page agent (kind: page_agent)", code="bad_recipe"
+                f"{recipe.slug} is not a page agent (kind: page_agent, or slots input + answer)",
+                code="bad_recipe",
             )
         result.update(_ask(browser, recipe, args, budget))
         return result
@@ -986,9 +987,10 @@ def request(
     args: dict[str, Any] = {"op": op, "workflow": recipe.slug, "sha256": recipe.sha256}
     tab_row: Optional[dict[str, Any]] = None
     if op == "ask":
-        if not recipe.is_page_agent:
+        if not recipe.is_askable:
             raise _err(
-                f"{recipe.slug} is a workflow, not a page agent; use workflow_run or slot_write"
+                f"{recipe.slug} has no write slot 'input' and read slot 'answer', so it cannot "
+                "be asked; use workflow_run, or workflow_open + slot_write + slot_read"
             )
         if dry_run:
             raise _err("ask has no dry run; dry-run the page agent with workflow_open --dry-run")
@@ -997,7 +999,9 @@ def request(
             raise _err("ask needs the question (--text or --text-file)")
         if len(text) > MAX_PARAM_CHARS:
             raise _err(f"the question is longer than {MAX_PARAM_CHARS} characters")
-        args.update({"params": check_params(recipe, params or {}), "text": text})
+        # A recorded chat workflow's params feed its run steps, not the question.
+        partial = not recipe.is_page_agent
+        args.update({"params": check_params(recipe, params or {}, partial=partial), "text": text})
         if new_chat:
             args["new_chat"] = True
         if wait_ms:
@@ -1217,7 +1221,10 @@ def approve_action(
     *,
     runner: Optional[Callable[..., dict[str, Any]]] = None,
     store: Any = None,
+    follow_up: Optional[Callable[[Any, dict[str, Any]], Any]] = None,
 ) -> dict[str, Any]:
+    """Run a parked action the user approved. *follow_up* (``cfg, view``) is
+    called with the finished run, e.g. to carry on in its chat."""
     from pawn_agent.utils.db import BrowseWorkflowRun  # noqa: PLC0415
 
     with _session(cfg.db_dsn) as db:
@@ -1247,7 +1254,13 @@ def approve_action(
         raise ActionError("the workflow changed since Pawn asked; ask again")
     _update_run(cfg.db_dsn, run_id, status="running", actor="user")
     _close_items(cfg.db_dsn, ITEM_KIND, run_id, "filed")
-    return execute(cfg, run_id, runner=runner)
+    view = execute(cfg, run_id, runner=runner)
+    if follow_up is not None:
+        try:
+            follow_up(cfg, view)
+        except Exception as exc:  # noqa: BLE001 — the action ran; only the follow-up is lost
+            logger.warning("workflow follow-up for %s not started: %s", run_id, exc)
+    return view
 
 
 def reject_action(cfg: Any, run_id: str) -> dict[str, Any]:
@@ -1260,7 +1273,13 @@ def reject_action(cfg: Any, run_id: str) -> dict[str, Any]:
     return view
 
 
-def resolve_item(cfg: Any, item: dict[str, Any], action: str) -> str:
+def resolve_item(
+    cfg: Any,
+    item: dict[str, Any],
+    action: str,
+    *,
+    follow_up: Optional[Callable[[Any, dict[str, Any]], Any]] = None,
+) -> str:
     """Inbox approve / reject on ``workflow_action`` and ``workflow_proposal`` items."""
     payload = item.get("payload") or {}
     if item.get("kind") == PROPOSAL_KIND:
@@ -1277,7 +1296,7 @@ def resolve_item(cfg: Any, item: dict[str, Any], action: str) -> str:
     run_id = str(payload.get("run_id") or item.get("source_ref") or "")
     try:
         if action == "approve":
-            view = approve_action(cfg, run_id)
+            view = approve_action(cfg, run_id, follow_up=follow_up)
             return (
                 f"Done: {view['summary']}" if view["status"] == "ok" else f"Failed: {view['error']}"
             )
@@ -1389,6 +1408,7 @@ def list_workflows(cfg: Any, store: Any = None) -> list[dict[str, Any]]:
                 "path": key,
                 "name": recipe.name,
                 "kind": recipe.kind,
+                "askable": recipe.is_askable,
                 "status": status,
                 "error": error,
                 "sha256": recipe.sha256,

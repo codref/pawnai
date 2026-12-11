@@ -419,7 +419,9 @@ def workflow_action(cfg: Any, run_id: str, verb: str) -> dict[str, Any]:
 
     try:
         if verb == "approve":
-            return wf.approve_action(cfg, run_id)
+            from pawn_server.core.browser.workflow_followup import continue_chat  # noqa: PLC0415
+
+            return wf.approve_action(cfg, run_id, follow_up=continue_chat)
         if verb == "reject":
             return wf.reject_action(cfg, run_id)
     except wf.ActionError as exc:

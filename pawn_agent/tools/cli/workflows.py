@@ -157,6 +157,11 @@ def _list(cfg: Any, ns: argparse.Namespace) -> int:
             f"- {w['slug']} [{w['status']}, {w['autonomy']}] {w['name']} on {', '.join(w['origins'])}\n"
             f"  params: {params or 'none'}\n  slots: {slots or 'none'}"
             + ("\n  run sends something" if w["acts"] else "")
+            + (
+                f"\n  ask it: page_agent_ask --workflow {w['slug']} --text '…'"
+                if w.get("askable")
+                else ""
+            )
         )
     print_out("\n".join(lines))
     return 0

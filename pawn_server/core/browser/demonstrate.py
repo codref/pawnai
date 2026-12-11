@@ -320,7 +320,9 @@ def draft(
 
 _PICK_FN = r"""(opts) => new Promise((resolve) => {
   const esc = (v) => CSS.escape(v);
-  const dynamic = (v) => /\d{3,}|[a-f0-9]{8,}|^:r|__|^ember|^react/i.test(v);
+  // Generated names: long numbers or hex, React/Ember ids, and CSS-in-JS atomic
+  // classes such as Fluent UI's Griffel output ("f18zxyen", "r1qnnbg5").
+  const dynamic = (v) => /\d{3,}|[a-f0-9]{8,}|^:r|__[a-z0-9_-]*\d|^ember|^react|^css-|^sc-/i.test(v) || /^(?=[a-z0-9]*\d)[a-z][a-z0-9]{4,8}$/.test(v);
   const ATTRS = ["data-tid", "data-testid", "data-test", "data-qa", "aria-label", "name", "placeholder", "role", "title"];
   const unique = (s) => { try { return document.querySelectorAll(s).length === 1; } catch (e) { return false; } };
   const count = (s) => { try { return document.querySelectorAll(s).length; } catch (e) { return 0; } };
@@ -352,11 +354,20 @@ _PICK_FN = r"""(opts) => new Promise((resolve) => {
     }
     return parts.join(" > ");
   };
-  const groupSel = (el) => {
-    const own = attrSel(el);
-    if (own) return own;
+  const classSel = (el) => {
     const cls = Array.from(el.classList).filter((c) => !dynamic(c)).slice(0, 2);
-    return el.tagName.toLowerCase() + cls.map((c) => "." + esc(c)).join("");
+    return cls.length ? el.tagName.toLowerCase() + cls.map((c) => "." + esc(c)).join("") : null;
+  };
+  const groupSel = (el) => {
+    const own = attrSel(el) || classSel(el);
+    if (own) return own;
+    // Only generated class names: name it by the nearest ancestor with a stable one.
+    let n = el.parentElement;
+    for (let i = 0; n && n !== document.body && i < 6; i += 1, n = n.parentElement) {
+      const up = attrSel(n) || classSel(n);
+      if (up && count(up) > 0) return up;
+    }
+    return el.tagName.toLowerCase();
   };
   const lift = (el) => {
     if (opts.role === "write") return el.closest("input, textarea, [contenteditable=''], [contenteditable='true'], [role='textbox']") || el;

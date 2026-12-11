@@ -248,7 +248,13 @@ slots:
 `kind` is part of the hash. It needs no `run` steps; params are only for the
 setup script. Make one with Watch me (pick **Another assistant (page agent)**
 in the editor, then *Mark the question box* and *Mark the answer*), or with
-`workflow_propose` and `kind: page_agent` in the spec.
+`workflow_propose` and `kind: page_agent` in the spec. A plain workflow
+(`kind: workflow`, e.g. a chat page recorded without picking the page agent
+kind) can be asked too when it has a write slot `input` and a read slot
+`answer` (`Recipe.is_askable`; `workflows_list` then shows *ask it*); its
+params are optional for `ask`. The picker skips generated class names
+(Fluent UI / CSS-in-JS atomic classes like `f18zxyen`) and names a reply by
+its nearest stable ancestor (`div.fui-ChatMessage__body`).
 
 `page_agent_ask --workflow SLUG --text '…'` (op `ask` of `browse_flow`):
 
@@ -266,8 +272,11 @@ in the editor, then *Mark the question box* and *Mark the answer*), or with
 Asking sends text to a third party, so it follows the [sending
 rules](#approval-and-sending): with `confirm` it becomes a **Send / Don't
 send** card showing the question, and after you approve, the card's
-*Result* shows the answer and `page_agent_ask --run ID` hands it to the
-agent. With `auto` (set by you on the workflow or on a skill listing it) it
+*Result* shows the answer and Pawn carries on in the chat by itself: the
+approval (card or Inbox) starts one more turn there with the result, or with a
+hint to `slot_read` the page after a plain send, and posts its answer
+(`pawn_server/core/browser/workflow_followup.py`; the open chat polls for it).
+`page_agent_ask --run ID` still reads an approved answer by hand. With `auto` (set by you on the workflow or on a skill listing it) it
 runs at once.
 
 The answer is page content. It reaches the model fenced as quoted text from

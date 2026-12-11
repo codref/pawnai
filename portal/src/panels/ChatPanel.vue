@@ -210,6 +210,42 @@ async function pollPulseCards(): Promise<void> {
   }
 }
 
+// After a workflow send is approved on its card, the server runs one more turn
+// in this chat and posts the answer; poll briefly until it lands.
+const FOLLOW_MS = 3_000;
+const FOLLOW_FOR_MS = 180_000;
+let followTimer: ReturnType<typeof setInterval> | null = null;
+
+function stopFollowUp(): void {
+  if (followTimer) clearInterval(followTimer);
+  followTimer = null;
+}
+
+function awaitFollowUp(runId: string): void {
+  stopFollowUp();
+  const until = Date.now() + FOLLOW_FOR_MS;
+  followTimer = setInterval(async () => {
+    if (Date.now() > until) return stopFollowUp();
+    if (streaming.value) return;
+    try {
+      const fresh = await api().chatMessagesSince(props.id, lastSeq());
+      const known = new Set(messages.value.map((m) => m.id).filter(Boolean));
+      const added = fresh.filter((m) => !known.has(m.id)).map(toUi);
+      if (!added.length || streaming.value) return;
+      const stick = nearBottom();
+      messages.value.push(...added);
+      chats.touched();
+      if (stick) void scrollToBottom();
+      const done = added.some(
+        (m) => (m.context as { workflow_follow_up?: { run_id?: string } }).workflow_follow_up?.run_id === runId,
+      );
+      if (done) stopFollowUp();
+    } catch {
+      /* offline: the next tick tries again */
+    }
+  }, FOLLOW_MS);
+}
+
 function startPulsePoll(): void {
   if (pollTimer || !chat.value?.pulse_count) return;
   pollTimer = setInterval(() => void pollPulseCards(), POLL_MS);
@@ -616,6 +652,7 @@ async function boardFromChat(): Promise<void> {
 onBeforeUnmount(() => {
   abort?.abort();
   if (pollTimer) clearInterval(pollTimer);
+  stopFollowUp();
   Object.values(imageUrls.value).forEach((u) => URL.revokeObjectURL(u));
 });
 </script>
@@ -793,7 +830,7 @@ onBeforeUnmount(() => {
               />
               <PulseCard v-for="e in turnPulses(m)" :key="e.id" :event="e" :chat-id="id" />
               <SkillProposalCard v-for="p in turnSkills(m)" :key="p.slug + p.sha256" :proposal="p" />
-              <WorkflowActionCard v-for="a in turnWorkflows(m)" :key="a.id" :action="a" />
+              <WorkflowActionCard v-for="a in turnWorkflows(m)" :key="a.id" :action="a" @approved="awaitFollowUp" />
               <div v-if="m.context.written_files?.length" class="q-mt-sm row items-center q-gutter-xs">
                 <span class="text-caption text-muted">Wrote</span>
                 <q-chip

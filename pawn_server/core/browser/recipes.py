@@ -116,6 +116,17 @@ class Recipe:
     def is_page_agent(self) -> bool:
         return self.kind == "page_agent"
 
+    @property
+    def is_askable(self) -> bool:
+        """``page_agent_ask`` works on it: a page agent, or any workflow with a
+        write slot ``input`` and a read slot ``answer`` (a recorded chat page)."""
+        if self.is_page_agent:
+            return True
+        if not self.is_workflow:
+            return False
+        inp, ans = self.slots.get("input") or {}, self.slots.get("answer") or {}
+        return inp.get("role") == "write" and ans.get("role") == "read"
+
 
 def slugify(name: str) -> str:
     slug = _SLUG_RE.sub("-", (name or "").lower()).strip("-")

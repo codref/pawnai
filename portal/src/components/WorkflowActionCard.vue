@@ -9,6 +9,8 @@ import { errorText, notifyError } from "@/lib/errors";
 import StatusBadge, { type StatusKind } from "@/components/StatusBadge.vue";
 
 const props = defineProps<{ action: WorkflowActionRef }>();
+// Approved and done: Pawn carries on in this chat (a follow-up turn).
+const emit = defineEmits<{ approved: [runId: string] }>();
 
 const live = ref<WorkflowAction | null>(null);
 const busy = ref(false);
@@ -54,6 +56,9 @@ async function resolve(verb: "approve" | "reject"): Promise<void> {
   busy.value = true;
   try {
     live.value = await api().resolveWorkflowAction(props.action.id, verb);
+    if (verb === "approve" && (live.value.status === "ok" || live.value.status === "error")) {
+      emit("approved", props.action.id);
+    }
     if (verb === "approve" && live.value.status === "error") {
       Notify.create({ message: `Failed: ${live.value.error ?? "unknown error"}`, position: "bottom-right" });
     }

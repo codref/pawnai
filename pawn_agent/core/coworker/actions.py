@@ -428,8 +428,10 @@ def _apply_sync(
         "workflow_proposal",
     }:
         from pawn_server.core.browser import workflows  # noqa: PLC0415
+        from pawn_server.core.browser.workflow_followup import continue_chat  # noqa: PLC0415
 
-        receipt = workflows.resolve_item(cfg, item, action)
+        # An approved send carries on in the chat that asked for it.
+        receipt = workflows.resolve_item(cfg, item, action, follow_up=continue_chat)
         fresh = itemdb.get_item(cfg.db_dsn, item["id"]) or item
         if sink is not None:
             sink.note(fresh, fresh.get("status") or "")
