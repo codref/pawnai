@@ -409,6 +409,17 @@ def build_router(get_cfg: Callable[..., Any], require_token: Callable[..., Any])
         spawn(_narrate, cfg, item_id, lang, voice)
         return {"queued": True, "lang": lang, "voice": voice}
 
+    @router.get("/{item_id}/media")
+    async def media_link(item_id: str, cfg: Any = Depends(cfg_dep)) -> dict:
+        """A signed, Range-served URL of the item's audio (``/v1/media/…``), so
+        players stream long tracks instead of downloading them whole."""
+        from pawn_server.core import media  # noqa: PLC0415
+
+        item = await _call(library.get_item, cfg.db_dsn, item_id)
+        if not item["audio_path"]:
+            raise HTTPException(404, "no audio yet")
+        return {"url": media.media_path(cfg, item_id)}
+
     @router.get("/{item_id}/audio")
     async def audio(item_id: str, cfg: Any = Depends(cfg_dep)) -> Response:
         item = await _call(library.get_item, cfg.db_dsn, item_id)

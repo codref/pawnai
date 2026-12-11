@@ -380,7 +380,7 @@ def _validate_browse_run(raw: dict[str, Any]) -> dict[str, Any]:
 
 
 _SLOT_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
-FLOW_OPS = ("run", "open", "write", "click", "read", "close")
+FLOW_OPS = ("run", "open", "write", "click", "read", "ask", "close")
 
 
 def _validate_browse_flow(raw: dict[str, Any]) -> dict[str, Any]:
@@ -389,11 +389,12 @@ def _validate_browse_flow(raw: dict[str, Any]) -> dict[str, Any]:
     ``run`` / ``open`` take ``workflow``, ``sha256``, ``params`` (strings) and
     ``dry_run``; ``write`` / ``click`` / ``read`` take a ``tab`` from ``open``
     and a ``slot`` name (never a selector: selectors come from the approved
-    note); ``close`` takes a ``tab``.
+    note); ``close`` takes a ``tab``. ``ask`` (page agents) takes ``text``,
+    ``params``, an optional ``tab`` to reuse, ``new_chat`` and ``wait_ms``.
     """
     allowed = {
         "op", "workflow", "sha256", "params", "dry_run", "tab", "slot", "text", "submit",
-        "mode", "after_count", "wait_ms", "timeout_s",
+        "mode", "after_count", "wait_ms", "timeout_s", "new_chat",
     }  # fmt: skip
     unknown = sorted(set(raw) - allowed)
     if unknown:
@@ -413,7 +414,7 @@ def _validate_browse_flow(raw: dict[str, Any]) -> dict[str, Any]:
         if not _SHA256_RE.match(sha):
             raise CommandError("sha256 must be the workflow's 64-character hash")
         clean.update({"workflow": workflow, "sha256": sha})
-    if op in ("run", "open"):
+    if op in ("run", "open", "ask"):
         params = raw.get("params") or {}
         if not isinstance(params, dict) or len(params) > 20:
             raise CommandError("params must be an object of at most 20 strings")
@@ -423,6 +424,20 @@ def _validate_browse_flow(raw: dict[str, Any]) -> dict[str, Any]:
                 raise CommandError(f"param {key!r} is not a short name with at most 4000 characters")
             clean_params[str(key)] = str(value)
         clean["params"] = clean_params
+        if op == "ask":
+            text = str(raw.get("text") or "")
+            if not text.strip() or len(text) > 4000:
+                raise CommandError("ask needs text (at most 4000 characters)")
+            clean["text"] = text
+            clean["new_chat"] = raw.get("new_chat") in (True, "true", "1", 1)
+            tab = str(raw.get("tab") or "").strip()
+            if len(tab) > 64:
+                raise CommandError("tab must be a tab id from an earlier open or ask")
+            if tab:
+                clean["tab"] = tab
+            if raw.get("wait_ms") not in (None, ""):
+                clean["wait_ms"] = _positive_int(str(raw["wait_ms"]), "wait_ms", 170000)
+            return clean
         clean["dry_run"] = raw.get("dry_run") in (True, "true", "1", 1)
         return clean
     tab = str(raw.get("tab") or "").strip()

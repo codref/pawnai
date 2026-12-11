@@ -6,7 +6,9 @@ Subcommands:
   console's query words (``tag:pqc site:schneier status:unread …``);
 * ``read``: one article's summary, the user's notes and the article text;
 * ``save``: save a web page to the library (read by Pawn's browser, then
-  tagged and summarised).
+  tagged and summarised), or a podcast episode link (Spotify, Apple, RSS):
+  resolved to the show's own feed and saved by a background job
+  (docs/plans/SOURCES.md).
 """
 
 from __future__ import annotations
@@ -84,6 +86,51 @@ def read(cfg: Any, item_id: str, *, max_chars: int) -> str:
     return "\n\n".join(parts)
 
 
+def save_source(
+    cfg: Any,
+    url: str,
+    *,
+    tags: list[str],
+    collection: str,
+    guid: str = "",
+    feed: str = "",
+    conversation: str = "",
+) -> str:
+    """A link a source resolver claims (a podcast episode): resolve now, save
+    in a background job (downloads can take minutes)."""
+    from pawn_server.cli.sources_commands import describe  # noqa: PLC0415
+    from pawn_server.core import sources  # noqa: PLC0415
+    from pawn_server.core.sources import job as source_job  # noqa: PLC0415
+
+    bundle = sources.resolve(url, cfg, guid=guid, feed_url=feed)
+    text = describe(bundle)
+    if bundle.unavailable:
+        return text
+    if not bundle.ready:
+        return (
+            text + "\n\nAsk the user which one, then call library_save again with the same "
+            "--url plus --guid and --feed of their pick."
+        )
+    if bundle.meta.get("saved_item_id"):
+        return text
+    jid = source_job.create_row(
+        cfg,
+        url=url,
+        title=bundle.title,
+        guid=guid,
+        feed_url=feed,
+        collection=collection,
+        tags=tags,
+        conversation=conversation or None,
+        origin={"kind": "agent"},
+    )
+    source_job.spawn_detached(cfg, jid)
+    return (
+        f"{text}\n\nSaving it to the library in the background (job {jid}); it shows on the "
+        "Podcasts shelf when the download ends."
+    )
+
+
 def save(cfg: Any, url: str, *, tags: list[str], collection: str) -> str:
     from pawn_server.core import library  # noqa: PLC0415
     from pawn_server.core import link_preview as lp  # noqa: PLC0415
@@ -117,6 +164,8 @@ def main(argv: list[str] | None = None) -> int:
     p_save.add_argument("--url", required=True)
     p_save.add_argument("--tags", default="", help="Comma separated tags to add")
     p_save.add_argument("--collection", default="")
+    p_save.add_argument("--guid", default="", help="Podcast: the picked candidate's guid")
+    p_save.add_argument("--feed", default="", help="Podcast: the picked candidate's feed")
     args = parser.parse_args(argv)
     try:
         cfg = load_agent_config(args.config)
@@ -125,8 +174,22 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "read":
             print_out(read(cfg, args.id, max_chars=args.max_chars))
         else:
+            from pawn_server.core import sources  # noqa: PLC0415
+
             tags = [t.strip() for t in args.tags.split(",") if t.strip()]
-            print_out(save(cfg, args.url, tags=tags, collection=args.collection))
+            if sources.claims(args.url, cfg):
+                print_out(
+                    save_source(
+                        cfg,
+                        args.url,
+                        tags=tags,
+                        collection=args.collection,
+                        guid=args.guid,
+                        feed=args.feed,
+                    )
+                )
+            else:
+                print_out(save(cfg, args.url, tags=tags, collection=args.collection))
         return 0
     except Exception as exc:
         return fail(str(exc))

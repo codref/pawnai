@@ -114,6 +114,8 @@ import {
   type LibraryBulkResult,
   type LibraryCounts,
   type LibraryItem,
+  type SourceBundle,
+  type SourceSaveResult,
   type LibraryListParams,
   type LibraryLanguages,
   type LibraryNote,
@@ -1487,7 +1489,9 @@ export class MockApi implements PortalApi {
       case "listen":
         return i.status !== "archived" && !!i.audio_path && i.kind !== "audio";
       case "music":
-        return i.status !== "archived" && i.kind === "audio";
+        return i.status !== "archived" && i.kind === "audio" && !i.podcast;
+      case "podcasts":
+        return i.status !== "archived" && !!i.podcast;
       case "archived":
         return i.status === "archived";
       default:
@@ -1766,6 +1770,144 @@ export class MockApi implements PortalApi {
         if (st === "done") Object.assign(item, { audio_path: `Pawn/Library/audio/${id}.mp3`, audio_seconds: 214 });
       }, 700 * (n + 1)),
     );
+  }
+
+  async sourceClaims(url: string): Promise<string | null> {
+    await sleep(20);
+    return /open\.spotify\.com\/(episode|show)\/|podcasts\.apple\.com\/|\/feed\/?$|\.rss$/.test(url) ? "podcast" : null;
+  }
+
+  private mockBundle(url: string): SourceBundle {
+    const show = url.includes("/show/");
+    const exclusive = url.includes("exclusive");
+    const base: SourceBundle = {
+      resolver: "podcast",
+      identity: exclusive || show ? "" : "podcast:mock506",
+      title: show ? "Mock Podcast" : "#506 – A long conversation about the future",
+      source_url: url,
+      canonical_url: show ? "" : "https://example.com/ep506",
+      primary: null,
+      companions: [],
+      meta: { show: "Mock Podcast", publisher: "Mock Host", platform: "spotify" },
+      alternatives: [url],
+      destinations: ["library_audio"],
+      unavailable: "",
+      candidates: [],
+      ready: false,
+    };
+    if (exclusive) {
+      return { ...base, unavailable: "No public feed carries this episode, so it can't be saved. It may only exist on Spotify." };
+    }
+    if (show) {
+      return {
+        ...base,
+        meta: { ...base.meta, is_show: true, feed_url: "https://example.com/feed" },
+        candidates: [506, 505, 504].map((n) => ({
+          guid: `g${n}`,
+          title: `#${n} – Episode ${n}`,
+          published: `2026-12-0${n - 500}T22:00:00Z`,
+          duration_s: 9000 + n,
+          feed_url: "https://example.com/feed",
+          show: "Mock Podcast",
+        })),
+      };
+    }
+    const saved = [...this.library.values()].find((i) => i.url === "podcast:mock506");
+    return {
+      ...base,
+      primary: { role: "audio", url: "https://example.com/ep506.mp3", text: "", mime: "audio/mpeg", size: 164441264, format: "" },
+      companions: [
+        { role: "notes", url: "", text: "Show notes with (00:00) - Introduction", mime: "", size: null, format: "markdown" },
+        { role: "transcript", url: "https://example.com/ep506-transcript", text: "", mime: "", size: null, format: "page" },
+      ],
+      meta: {
+        ...base.meta,
+        feed_url: "https://example.com/feed",
+        published: "2026-12-01T22:43:29Z",
+        duration_s: 13681,
+        episode_no: 506,
+        chapters: [
+          { start_s: 0, title: "Introduction" },
+          { start_s: 146, title: "Sponsors" },
+          { start_s: 635, title: "The main topic" },
+        ],
+        ...(saved ? { saved_item_id: saved.id } : {}),
+      },
+      ready: true,
+    };
+  }
+
+  async resolveSource(url: string, pick?: { guid: string; feed_url: string }): Promise<SourceBundle> {
+    await sleep(400);
+    const bundle = this.mockBundle(url);
+    if (pick && bundle.candidates.length) {
+      const c = bundle.candidates.find((x) => x.guid === pick.guid);
+      return { ...this.mockBundle("https://open.spotify.com/episode/mock"), title: c?.title ?? bundle.title };
+    }
+    return bundle;
+  }
+
+  async saveSource(url: string, opts: { guid?: string; feed_url?: string; collection?: string; tags?: string[] } = {}): Promise<SourceSaveResult> {
+    const bundle = await this.resolveSource(url, opts.guid && opts.feed_url ? { guid: opts.guid, feed_url: opts.feed_url } : undefined);
+    if (bundle.unavailable) throw new Error(bundle.unavailable);
+    if (!bundle.ready) return { job: null, bundle };
+    if (bundle.meta.saved_item_id) return { job: null, item: this.library.get(bundle.meta.saved_item_id), created: false };
+    const id = `pod${this.library.size + 1}`;
+    const base = mockLibraryItem(id, bundle.title, "Mock Podcast", "podcast:mock506", opts.tags ?? [], "unread", {
+      collection: opts.collection,
+      audio: true,
+    });
+    const item: LibraryNote = {
+      ...base,
+      kind: "audio",
+      author: "Mock Host",
+      audio_path: `Pawn/Library/podcasts/${id}.mp3`,
+      audio_seconds: 13681,
+      podcast: {
+        show: "Mock Podcast",
+        feed_url: "https://example.com/feed",
+        guid: "g506",
+        page: "https://example.com/ep506",
+        chapters: bundle.meta.chapters ?? [],
+        alternatives: [url],
+        transcript: { status: "found", source: "https://example.com/ep506-transcript", format: "page" },
+      },
+    };
+    const now = new Date().toISOString();
+    const job: Job = {
+      id: `src-${id}`,
+      kind: "source_save",
+      status: "running",
+      title: `Save: ${bundle.title}`,
+      instruction: `Save: ${bundle.title}`,
+      conversation: `source:${id}`,
+      approved: false,
+      payload: { url, progress: { step: "resolving" } },
+      created_at: now,
+      updated_at: now,
+    };
+    this.emitJob(job);
+    const total = bundle.primary?.size ?? 0;
+    const steps: Record<string, unknown>[] = [
+      { step: "downloading", done: 0, total },
+      { step: "downloading", done: Math.round(total * 0.4), total },
+      { step: "downloading", done: Math.round(total * 0.85), total },
+      { step: "extras" },
+      { step: "storing", bytes: total },
+    ];
+    steps.forEach((progress, n) =>
+      setTimeout(() => this.emitJob({ ...job, payload: { url, progress } }), 500 * (n + 1)),
+    );
+    setTimeout(() => {
+      this.library.set(id, item);
+      this.emitJob({
+        ...job,
+        status: "done",
+        result: `Saved [[${item.note_path.replace(/\.md$/, "")}|${item.title}]]`,
+        payload: { url, item_id: id, note_path: item.note_path, created: true },
+      });
+    }, 500 * (steps.length + 1));
+    return { bundle, job };
   }
 
   async libraryAudioUrl(): Promise<string> {

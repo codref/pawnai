@@ -5,6 +5,11 @@ vault, tagged and summarised, searchable by meaning, narrated on request, and
 used by the night shift. This doc covers the reader, the library, Ask, Listen,
 the Library console and the night job.
 
+A link to a podcast episode (Spotify, Apple Podcasts, Pocket Casts,
+Overcast, a feed) saves the episode itself: see [Podcasts](#podcasts). It is
+the first of the source resolvers planned in
+[plans/SOURCES.md](plans/SOURCES.md).
+
 ## Reader
 
 A plain click on a web link in the portal opens the link preview
@@ -136,7 +141,8 @@ you upload to keep and listen to, such as music, podcasts or a talk.
 - A short vault note (`pawn: library`, `kind: audio`) keeps tags, collection
   and `## Notes` working as for articles. Enrich and link checks skip audio
   items; there is nothing to narrate.
-- Shelves: **Music** = audio items; **Listen** = narrated articles. The query
+- Shelves: **Music** = uploaded audio items; **Podcasts** = episodes saved
+  from feeds (below); **Listen** = narrated articles. The query
   language takes `kind:audio` / `kind:article`; free words also match artist,
   album, collection and file name.
 - Renaming: edit the title in the inspector (or press F2), and for a track
@@ -147,6 +153,73 @@ you upload to keep and listen to, such as music, podcasts or a talk.
   `PATCH /{id}` takes `title`, `artist`, `album`, `filename`, and
   `rename_files: false` to change the title only. Narration audio
   (`audio/{id}.mp3`) keeps its name.
+- Players get a signed, Range-served link (`GET /{id}/media` →
+  `/v1/media/{id}?exp=&sig=`), so a three-hour episode starts at once.
+
+## Podcasts
+
+Open a podcast link in the portal (or ask Pawn to save it) and the episode
+goes to the library with its show notes, chapters and transcript. Pawn never
+touches Spotify's own stream: it finds the show's **public RSS feed** and
+downloads the publisher's MP3 from it (`pawn_server/core/sources/`, plan in
+[plans/SOURCES.md](plans/SOURCES.md)).
+
+1. **Identify** the episode on its platform. Spotify: the episode page's
+   meta tags (title, show, release date, length, show notes), or the Web API
+   when `sources.spotify` has an app. Spotify sends that metadata only to
+   non-browser clients, hence Pawn's own User-Agent (`sources.user_agent`).
+   Apple Podcasts: the iTunes lookup gives the feed and the episode's `guid`;
+   older episodes fall back to the episode page. Pocket Casts / Overcast: the
+   feed or Apple link on their page. A feed URL: its episodes.
+2. **Find the feed**: an RSS link in the show notes first, then iTunes
+   search ranked by name and publisher (copies that borrow the name, like
+   "Fridman Podcast", rank below the real one), then Podcast Index when
+   `sources.podcast_index` has a key. A feed counts only if the episode is in
+   it.
+3. **Match the episode**: `guid` when known, else title (episode numbers
+   must agree) plus release date within ±36 h plus length within 5%. When
+   unsure, up to three candidates come back to pick from; a show link lists
+   its ten latest episodes.
+
+No feed carries it → "can't be saved, it may only exist on Spotify". Shows
+that are Spotify-only (exclusives, paid audiobooks) stay that way; there is
+no DRM workaround.
+
+Saving is a background job (`source_save`): the MP3 streams to disk
+(`{state_dir}/sources/tmp`, capped by `sources.max_download_mb`) and is
+uploaded under `{library.dir}/podcasts/{id}.mp3`, which backups skip unless
+`backup.include.podcast_audio` (the feed can give it again). The item is a
+`kind: audio` item with `media_meta.podcast` (show, feed, guid, chapters,
+transcript status, alternatives); `url` is `podcast:{hash(feed, guid)}`, so a
+second save of the same episode returns the first. The note gets managed
+sections `shownotes`, `chapters` and `transcript` after `## Notes`; that text
+feeds search, Ask, `library_read` and enrich (tags, summary).
+
+Transcripts, first hit wins: a `<podcast:transcript>` file (VTT, SRT,
+Podcasting 2.0 JSON, HTML) or a transcript page linked from the show notes,
+read with the reader and kept only when it is on the show's own site and long
+enough (2,000+ words for episodes of an hour or more). Chapters: the feed's
+`psc:chapters` or `<podcast:chapters>` JSON, else timestamp lines in the show
+notes (`(1:00:17) - Leaving OpenAI`).
+
+- Portal: **Add from link** in the Library toolbar (key `a`; it offers a
+  link on the clipboard) takes a podcast link or any page: a page is saved as
+  an article, a podcast link shows the source card. The same card
+  (`SourceCard.vue`) sits above the reader when you open a podcast link in
+  the link preview: **Save episode** (into the open collection), the
+  candidates to pick from, or why it can't be saved. While saving it follows
+  the job (`downloading 64 of 157 MB` → chapters and transcript → stored,
+  `lib/sources.ts`) and ends on "In your library". The Library's Podcasts
+  shelf; the inspector lists chapters (click to play from there), the
+  transcript source and the other places the episode lives.
+- API: `GET /v1/portal/sources/claims?url=`, `POST /v1/portal/sources/resolve`
+  (`{url, guid?, feed_url?}` → bundle, no download), `POST
+  /v1/portal/sources/save` (202 with the job; 409 with candidates to pick).
+- Agent: `library_save --url` routes podcast links here and starts the job;
+  with candidates it asks, then calls again with `--guid` and `--feed`.
+  `media_play --shelf podcasts`.
+- CLI: `pawn-server sources resolve URL [--json]`, `pawn-server sources save
+  URL [--collection] [--tags] [--background] [--guid --feed]`.
 
 ## Voice playback
 
@@ -330,6 +403,18 @@ library:
   check_interval_days: 7
   media_url_ttl_s: 43200     # signed /v1/media links for players and assistants
   max_upload_mb: 300         # audio uploads
+
+sources:                     # podcast links (see Podcasts)
+  enabled: true
+  max_download_mb: 1024      # one episode download
+  user_agent: ""             # empty: Pawn's own (Spotify hides metadata from browser UAs)
+  timeout_s: 20
+  podcast_index: {key: "", secret: ""}             # optional feed search
+  spotify: {client_id: "", client_secret: ""}      # optional; page metadata otherwise
+
+backup:
+  include:
+    podcast_audio: false     # episodes under {library.dir}/podcasts/
 ```
 
 The live fields are in Settings → Library, and `library.model` is under
@@ -345,5 +430,10 @@ Models.
 - `tests/test_media.py`: audio uploads, signed URLs and Range, the
   resolver, narrate-then-play, device routes (resolve, progress, library
   browsing) and the media CliTool;
+- `tests/test_sources_podcast.py`: the podcast resolver (Spotify, Apple,
+  show and feed links, look-alike feeds, date/number matching, candidates,
+  Spotify-only shows), transcripts and chapters, saving into the library,
+  the download cap, backups, the API and the job;
 - reader and fallback cases in `tests/test_link_preview.py`;
-- portal: `src/lib/library.test.ts`, `src/lib/reader.test.ts`.
+- portal: `src/lib/library.test.ts`, `src/lib/reader.test.ts`,
+  `src/lib/sources.test.ts` (save progress).

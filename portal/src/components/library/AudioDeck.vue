@@ -2,7 +2,8 @@
 // The "audio deck" for a library narration (docs/LIBRARY.md#listen): play,
 // ±15 s, speed chips, a mono time readout and level bars. While a narration is
 // being made it shows a segmented progress bar (writing → speaking n/m).
-// The mp3 is fetched with the portal token and played from a blob URL.
+// The audio streams from a signed /v1/media link (Range), so long episodes
+// start at once.
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { api } from "@/api";
 import { errorText } from "@/lib/errors";
@@ -108,7 +109,18 @@ function seek(ev: MouseEvent): void {
   el.currentTime = ((ev.clientX - r.left) / r.width) * dur.value;
 }
 
-defineExpose({ toggle, skip });
+/** Jump to `seconds` and play (chapters), loading the audio first if needed. */
+async function seekTo(seconds: number): Promise<void> {
+  if (!props.hasAudio) return;
+  if (!src.value || audio.value?.paused) await toggle();
+  const el = audio.value;
+  if (!el) return;
+  const go = () => (el.currentTime = Math.max(0, seconds));
+  if (el.readyState >= 1) go();
+  else el.addEventListener("loadedmetadata", go, { once: true });
+}
+
+defineExpose({ toggle, skip, seekTo });
 </script>
 
 <template>

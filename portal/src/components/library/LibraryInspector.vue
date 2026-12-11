@@ -8,7 +8,8 @@ import { Notify } from "quasar";
 import { api, type LibraryNote, type LibraryPatch } from "@/api";
 import { errorText } from "@/lib/errors";
 import { ageLabel } from "@/lib/library";
-import { openPreview } from "@/lib/linkPreview";
+import { stamp } from "@/lib/sources";
+import { hostOf, openPreview } from "@/lib/linkPreview";
 import { askAboutPage } from "@/lib/pageChat";
 import { openFile } from "@/router";
 import { useLibraryStore } from "@/stores/library";
@@ -75,6 +76,8 @@ watch(
 );
 
 const isTrack = computed(() => item.value?.kind === "audio");
+const podcast = computed(() => item.value?.podcast ?? null);
+const deck = ref<InstanceType<typeof AudioDeck> | null>(null);
 const fileExt = computed(() => {
   const path = item.value?.audio_path ?? "";
   return path.includes(".") ? path.slice(path.lastIndexOf(".") + 1) : "";
@@ -222,7 +225,14 @@ function ask(): void {
             <q-tooltip>Rename (F2)</q-tooltip>
           </q-btn>
         </div>
-        <div v-if="isTrack" class="insp__meta age">
+        <div v-if="podcast" class="insp__meta age">
+          <span>{{ podcast.show }}</span>
+          <span v-if="item.published"> · {{ item.published.slice(0, 10) }}</span>
+          <span v-if="item.audio_seconds"> · {{ duration(item.audio_seconds) }}</span>
+          <span> · saved {{ ageLabel(item.saved_at) }} ago</span>
+          <a v-if="podcast.page" :href="podcast.page" target="_blank" rel="noopener noreferrer" class="insp__url ellipsis">{{ podcast.page }}</a>
+        </div>
+        <div v-else-if="isTrack" class="insp__meta age">
           <span v-if="item.artist">{{ item.artist }}</span>
           <span v-if="item.album"> · {{ item.album }}</span>
           <span v-if="item.audio_seconds"> · {{ duration(item.audio_seconds) }}</span>
@@ -336,12 +346,38 @@ function ask(): void {
 
         <div class="sub-label insp__label">Listen</div>
         <AudioDeck
+          ref="deck"
           :item-id="item.id"
           :has-audio="!!item.audio_path"
           :status="item.narration_status"
           :seconds="item.audio_seconds"
           @narrate="(lang, voice) => run('narrate', lang, voice)"
         />
+
+        <template v-if="podcast">
+          <template v-if="podcast.chapters?.length">
+            <div class="sub-label insp__label">Chapters</div>
+            <ol class="insp__chapters">
+              <li v-for="c in podcast.chapters" :key="c.start_s">
+                <button type="button" class="insp__chapter" @click="deck?.seekTo(c.start_s)">
+                  <span class="insp__stamp">{{ stamp(c.start_s) }}</span> {{ c.title }}
+                </button>
+              </li>
+            </ol>
+          </template>
+          <div class="sub-label insp__label">Transcript</div>
+          <div class="insp__meta age">
+            <template v-if="podcast.transcript?.status === 'found'">
+              In the note, from
+              <a :href="podcast.transcript.source" target="_blank" rel="noopener noreferrer">{{ hostOf(podcast.transcript.source ?? "") }}</a>
+            </template>
+            <template v-else>None published for this episode.</template>
+          </div>
+          <div v-if="podcast.alternatives?.length" class="insp__meta age">
+            Also on:
+            <a v-for="a in podcast.alternatives" :key="a" :href="a" target="_blank" rel="noopener noreferrer" class="insp__alt">{{ hostOf(a) }}</a>
+          </div>
+        </template>
 
         <template v-if="item.summary">
           <div class="sub-label insp__label">Summary</div>
@@ -358,11 +394,12 @@ function ask(): void {
         </template>
 
         <div class="insp__actions">
-          <q-btn flat dense no-caps size="sm" icon="refresh" label="Re-read" :loading="busy === 'reread'" @click="run('reread')">
+          <q-btn v-if="!podcast" flat dense no-caps size="sm" icon="refresh" label="Re-read" :loading="busy === 'reread'" @click="run('reread')">
             <q-tooltip>Read the page again and refresh the article (tags and notes stay)</q-tooltip>
           </q-btn>
           <q-btn flat dense no-caps size="sm" icon="sell" label="Re-tag" :loading="busy === 'enrich'" @click="run('enrich')" />
           <ListenButton
+            v-if="!podcast"
             icon="graphic_eq"
             :label="item.audio_path ? 'Re-narrate' : 'Narrate'"
             :loading="busy === 'narrate'"
@@ -576,6 +613,38 @@ function ask(): void {
   margin: 0 0 6px;
   color: var(--pawn-hot, var(--q-secondary));
   font-size: 12px;
+}
+.insp__chapters {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.insp__chapter {
+  display: block;
+  width: 100%;
+  padding: 2px 4px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 4px;
+}
+.insp__stamp {
+  display: inline-block;
+  min-width: 4.2em;
+  font-size: 0.72rem;
+  color: var(--pawn-muted);
+  font-variant-numeric: tabular-nums;
+}
+.insp__chapter:hover {
+  background: var(--pawn-hover, rgba(127, 127, 127, 0.12));
+}
+.insp__alt + .insp__alt::before {
+  content: " · ";
 }
 .insp__points {
   margin: 0;

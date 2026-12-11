@@ -15,6 +15,7 @@ import { initialMode, readerPrefs, stepSize, type ReaderMode } from "@/lib/reade
 import { pageChat } from "@/lib/pageChat";
 import ReaderView from "./ReaderView.vue";
 import ReaderActions from "./ReaderActions.vue";
+import SourceCard from "./SourceCard.vue";
 import ChatPanel from "@/panels/ChatPanel.vue";
 
 const props = defineProps<{ url: string }>();
@@ -221,6 +222,7 @@ defineExpose({ setMode, retry, ask });
         @ask="ask()"
       />
     </div>
+    <SourceCard :url="url" />
     <div ref="bodyEl" class="lp-split">
       <div class="lp-pane">
         <ReaderView

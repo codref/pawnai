@@ -78,6 +78,10 @@ from pawn_server.cli.sessions_commands import sessions_app  # noqa: E402
 
 app.add_typer(sessions_app, name="sessions")
 
+from pawn_server.cli.sources_commands import sources_app  # noqa: E402
+
+app.add_typer(sources_app, name="sources")
+
 
 def _pulse_cfg(config: Optional[str]) -> Any:
     from pawn_agent.utils.config import load_config  # noqa: PLC0415

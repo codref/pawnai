@@ -428,7 +428,10 @@ recipe's origins, runs the script, closes the tab, and returns `output`.
 `browse_flow` (workflows, [SKILLS.md](SKILLS.md#browser-workflows)): `op`
 `run|open` with `workflow`, `sha256`, `params` (≤ 20 strings) and `dry_run`;
 `write|click|read` with a `tab` from `open` and a `slot` name (`write`: `text`,
-`submit`; `read`: `mode`, `after_count`, `wait_ms`); `close` with a `tab`.
+`submit`; `read`: `mode`, `after_count`, `wait_ms`); `ask` (page agents,
+[SKILLS.md](SKILLS.md#page-agents)) with `text`, `params`, an optional `tab`
+to reuse, `new_chat` and `wait_ms`, answering `{tab, opened, read: {text,
+count, started, stable, timed_out}}`; `close` with a `tab`.
 There is no selector argument: selectors come from the approved note. Same
 approval checks as `browse_run`; extra code `bad_slot`. Only offered when
 `browse.server.act` is on.

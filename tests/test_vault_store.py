@@ -69,6 +69,10 @@ class FakeS3Client:
         }
         return {"ETag": f'"{etag}"'}
 
+    def upload_file(self, Filename: str, Bucket: str, Key: str, ExtraArgs=None) -> None:
+        with open(Filename, "rb") as fh:
+            self.put_object(Bucket=Bucket, Key=Key, Body=fh.read())
+
     def delete_object(self, *, Bucket: str, Key: str) -> None:
         self.objects.pop(Key, None)
 

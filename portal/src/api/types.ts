@@ -1159,6 +1159,9 @@ export interface SkillProposalRef {
 
 export type WorkflowStatus = "approved" | "needs_approval" | "changed" | "invalid";
 
+/** `page_agent`: the page is another assistant, asked with page_agent_ask. */
+export type WorkflowKind = "workflow" | "page_agent";
+
 export interface WorkflowParam {
   name: string;
   description: string;
@@ -1181,6 +1184,7 @@ export interface WorkflowRow {
   slug: string;
   path: string;
   name?: string;
+  kind?: WorkflowKind;
   status: WorkflowStatus;
   error?: string;
   sha256?: string;
@@ -1233,6 +1237,7 @@ export interface WorkflowBody {
   slots: Record<string, WorkflowSlot>;
   run: WorkflowStep[];
   steps: string;
+  kind?: WorkflowKind;
   runs_on?: string;
   /** Approve the saved hash (you just reviewed it). */
   approve?: boolean;
@@ -2671,6 +2676,7 @@ export type LibraryShelf =
   | "stale"
   | "listen"
   | "music"
+  | "podcasts"
   | "archived";
 
 /** A narration voice: `engine:name` (`kokoro:if_sara`, `xtts:davide`, `xtts:@Ana Florence`). */
@@ -2729,6 +2735,8 @@ export interface LibraryItem {
   artist?: string;
   album?: string;
   track?: number | null;
+  /** Set on episodes saved from a podcast feed (docs/plans/SOURCES.md). */
+  podcast?: LibraryPodcast | null;
   /** Resume position (seconds) from the last assistant/portal playback. */
   play_position_s?: number | null;
   played_at?: string | null;
@@ -2740,6 +2748,82 @@ export interface LibraryItem {
   read_at: string | null;
   triaged_at: string | null;
   duplicate_of?: string;
+}
+
+export interface LibraryChapter {
+  start_s: number;
+  title: string;
+}
+
+/** `media_meta.podcast` of an episode saved from a feed. */
+export interface LibraryPodcast {
+  show: string;
+  publisher?: string;
+  feed_url: string;
+  guid: string;
+  page?: string;
+  episode_no?: number | null;
+  chapters?: LibraryChapter[];
+  alternatives?: string[];
+  transcript?: { status: "found" | "none"; source?: string; format?: string };
+  enclosure?: string;
+}
+
+// ── Sources (docs/plans/SOURCES.md) ────────────────────────────────────────
+
+export interface SourceAsset {
+  role: string;
+  url: string;
+  text: string;
+  mime: string;
+  size: number | null;
+  format: string;
+}
+
+export interface SourceCandidate {
+  guid: string;
+  title: string;
+  published: string;
+  duration_s: number | null;
+  feed_url: string;
+  show: string;
+  match?: { score: number; title: number; date_ok: boolean | null; duration_ok: boolean | null };
+}
+
+/** What a link points to (POST /v1/portal/sources/resolve). */
+export interface SourceBundle {
+  resolver: string;
+  identity: string;
+  title: string;
+  source_url: string;
+  canonical_url: string;
+  primary: SourceAsset | null;
+  companions: SourceAsset[];
+  meta: {
+    show?: string;
+    publisher?: string;
+    feed_url?: string;
+    published?: string;
+    duration_s?: number | null;
+    episode_no?: number | null;
+    chapters?: LibraryChapter[];
+    platform?: string;
+    is_show?: boolean;
+    saved_item_id?: string;
+    [key: string]: unknown;
+  };
+  alternatives: string[];
+  destinations: string[];
+  unavailable: string;
+  candidates: SourceCandidate[];
+  ready: boolean;
+}
+
+export interface SourceSaveResult {
+  job: Job | null;
+  item?: LibraryItem;
+  created?: boolean;
+  bundle?: SourceBundle;
 }
 
 export interface LibraryNote extends LibraryItem {
@@ -2883,8 +2967,17 @@ export interface PortalApi {
   /** Add an audio file (music, podcast) as a library `audio` item. */
   libraryUpload(file: File, opts?: { collection?: string; tags?: string[] }): Promise<{ item: LibraryItem; created: boolean }>;
   libraryLanguages(): Promise<LibraryLanguages>;
-  /** URL of the narration mp3 (with auth handled by the client). */
+  /** Playable URL of the item's audio (a signed, Range-served link). */
   libraryAudioUrl(id: string): Promise<string>;
+
+  /** Which source resolver handles a link (null: the reader). */
+  sourceClaims(url: string): Promise<string | null>;
+  resolveSource(url: string, pick?: { guid: string; feed_url: string }): Promise<SourceBundle>;
+  /** Save in the background; 409 → `bundle` with candidates to pick from. */
+  saveSource(
+    url: string,
+    opts?: { guid?: string; feed_url?: string; collection?: string; tags?: string[] },
+  ): Promise<SourceSaveResult>;
 
   forkChat(chatId: string, messageId: string, title?: string): Promise<Fork>;
 

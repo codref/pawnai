@@ -285,8 +285,8 @@ def normalize_target(target: Any) -> dict[str, Any]:
     if kind and kind not in library.KINDS:
         raise MediaError(f"kind must be one of {', '.join(library.KINDS)}")
     shelf = str(clean.get("shelf") or "")
-    if shelf and shelf not in ("listen", "music", "unread", "all"):
-        raise MediaError("shelf must be listen, music, unread or all")
+    if shelf and shelf not in ("listen", "music", "podcasts", "unread", "all"):
+        raise MediaError("shelf must be listen, music, podcasts, unread or all")
     return clean
 
 
@@ -344,7 +344,7 @@ def resolve(
                 views = _views(cfg, shelf="all", q="status:unread", sort="saved", desc=True)
             else:
                 views = _views(cfg, shelf=shelf, sort="saved", desc=True)
-            name = {"listen": "Listen", "music": "Music"}.get(shelf, shelf)
+            name = {"listen": "Listen", "music": "Music", "podcasts": "Podcasts"}.get(shelf, shelf)
     if kind and not tg.get("latest"):
         views = [v for v in views if v["kind"] == kind]
     views = [v for v in views if v.get("status") != "archived" or tg.get("item_id")]
@@ -481,7 +481,9 @@ def library_overview(cfg: Any) -> dict[str, Any]:
         "collections": collections,
         "shelves": {
             "listen": _tally([v for v in ready if v.get("kind") != "audio"]),
-            "music": _tally([v for v in ready if v.get("kind") == "audio"]),
+            "music": _tally(
+                [v for v in ready if v.get("kind") == "audio" and not v.get("podcast")]
+            ),
         },
         "resume": [entry(cfg, v) for v in started[:_RESUME_MAX]],
     }

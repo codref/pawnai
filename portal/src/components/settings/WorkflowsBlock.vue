@@ -124,6 +124,7 @@ function stepText(step: Record<string, unknown>): string {
             <span class="text-weight-medium">{{ w.name ?? w.slug }}</span>
             <span class="mono text-caption text-muted">{{ w.slug }}</span>
             <q-icon v-if="w.acts" name="send" size="14px" class="text-muted"><q-tooltip>Its run sends something</q-tooltip></q-icon>
+            <q-icon v-if="w.kind === 'page_agent'" name="forum" size="14px" class="text-muted"><q-tooltip>Page agent: another assistant Pawn asks with page_agent_ask</q-tooltip></q-icon>
           </div>
           <div class="text-caption text-muted ellipsis">
             {{ w.error || (w.origins ?? []).join(", ") }}

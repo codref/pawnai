@@ -551,3 +551,328 @@ def test_editor_save_dry_run_and_make_skill(env, monkeypatch) -> None:
     assert edited["status"] == "changed"
     assert workflows_api.delete_workflow(env.cfg, "teams-message", store=env.store)
     assert [w["slug"] for w in wf.list_workflows(env.cfg, env.store)] == ["teams-send"]
+
+
+# ── page agents (kind: page_agent) ────────────────────────────────────────
+
+AGENT_SPEC = {
+    "kind": "page_agent",
+    "slots": {
+        "input": {"selector": "textarea#prompt", "role": "write"},
+        "answer": {"selector": "div.reply", "role": "read", "mode": "last"},
+        "new_chat": {"selector": "button.new", "role": "click"},
+    },
+}
+
+
+def _agent(**over: Any) -> recipes.Recipe:
+    spec = {**AGENT_SPEC, **over.pop("spec", {})}
+    fields = wf.parse_workflow_fields("copilot", spec)
+    base = dict(
+        slug="copilot",
+        name="Copilot",
+        start_url="https://copilot.example.com/chat",
+        script="",
+        origins=["copilot.example.com"],
+        read_only=False,
+        kind="page_agent",
+        **fields,
+    )
+    base.update(over)
+    return recipes.Recipe(**base)
+
+
+class AgentBrowse:
+    """Fake Browse for a chat page: each submit adds one reply element."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict]] = []
+        self.replies = ["older reply"]
+        self.dead_tabs: set[int] = set()
+        self.next_tab = 7
+
+    def call(self, tool: str, args: dict[str, Any], *, timeout: float = 60.0) -> Any:
+        self.calls.append((tool, args))
+        if args.get("tab") in self.dead_tabs:
+            raise RuntimeError(f"No tab with id {args['tab']}")
+        if tool == "navigate":
+            tab, self.next_tab = self.next_tab, self.next_tab + 1
+            return {"tab": tab, "url": args["url"], "title": "Copilot", "status": 200}
+        if tool in ("fill", "type"):
+            if args.get("submit"):
+                self.replies.append(f"answer to: {args.get('value') or args.get('text')}")
+            return {"ok": True}
+        if tool == "click":
+            self.replies = []
+            return {"clicked": True}
+        if tool == "execute":
+            code = args["code"]
+            if "const BEFORE" in code:
+                return {"count": len(self.replies), "text": self.replies[-1], "stable": True}
+            if code.startswith("return await page.evaluate"):
+                return {"count": len(self.replies), "texts": self.replies[-1:]}
+            return {"ready": True}
+        return {"closed": True}
+
+
+def _ask_args(r: recipes.Recipe, **over: Any) -> dict[str, Any]:
+    return {
+        "op": "ask",
+        "workflow": r.slug,
+        "sha256": r.sha256,
+        "text": "Who owns the deck?",
+        **over,
+    }
+
+
+def test_page_agent_needs_input_and_answer_slots() -> None:
+    with pytest.raises(recipes.RecipeError, match="slot named 'answer'"):
+        wf.parse_workflow_fields(
+            "x", {"kind": "page_agent", "slots": {"input": AGENT_SPEC["slots"]["input"]}}
+        )
+    with pytest.raises(recipes.RecipeError, match="'new_chat' must have role click"):
+        wf.parse_workflow_fields(
+            "x",
+            {
+                "kind": "page_agent",
+                "slots": {**AGENT_SPEC["slots"], "new_chat": {"selector": "b", "role": "read"}},
+            },
+        )
+    # A plain workflow with the same slots is not checked for them.
+    wf.parse_workflow_fields("x", {"slots": {"input": AGENT_SPEC["slots"]["input"]}})
+
+
+def test_page_agent_note_round_trips_and_kind_is_hashed() -> None:
+    r = _agent()
+    again = recipes.parse_recipe(r.slug, recipes.render_recipe(r))
+    assert again.is_workflow and again.is_page_agent and again.sha256 == r.sha256
+    assert _agent(kind="workflow").sha256 != r.sha256
+
+
+def test_flow_ask_opens_a_tab_then_reuses_it() -> None:
+    r, browse = _agent(), AgentBrowse()
+    run = _runner_for(r, browse)  # type: ignore[arg-type]
+    first = run(_ask_args(r))
+    assert first["opened"] is True and first["tab"] == "7"
+    assert first["read"]["text"] == "answer to: Who owns the deck?"
+    fill = next(a for t, a in browse.calls if t == "fill")
+    assert fill["selector"] == "textarea#prompt" and fill["submit"] is True
+    answer = [a["code"] for t, a in browse.calls if "const BEFORE" in a.get("code", "")][0]
+    assert "const BEFORE = 1;" in answer and 'const BEFORE_LAST = "older reply";' in answer
+    assert not any(t == "tabs" for t, _ in browse.calls)  # the tab stays for the next question
+    browse.calls.clear()
+    again = run(_ask_args(r, tab="7", new_chat=True))
+    assert again["opened"] is False and again["new_chat"] is True
+    assert not any(t == "navigate" for t, _ in browse.calls)
+    assert ("click", {"tab": 7, "selector": "button.new", "timeout": 15000}) in browse.calls
+
+
+def test_flow_ask_reopens_a_dead_tab_and_refuses_plain_workflows() -> None:
+    r, browse = _agent(), AgentBrowse()
+    browse.dead_tabs.add(3)
+    out = _runner_for(r, browse)(_ask_args(r, tab="3"))  # type: ignore[arg-type]
+    assert out["opened"] is True and out["tab"] == "7" and out["read"]["text"]
+    plain = _workflow()
+    with pytest.raises(BrowseError, match="not a page agent"):
+        _runner_for(plain, FlowBrowse())(_ask_args(plain))
+
+
+def test_browse_flow_ask_args() -> None:
+    clean = device_commands.validate_args(
+        "browse_flow",
+        {"op": "ask", "workflow": "copilot", "sha256": "a" * 64, "text": "hi", "new_chat": True},
+    )
+    assert clean["text"] == "hi" and clean["new_chat"] is True and "tab" not in clean
+    with pytest.raises(device_commands.CommandError, match="ask needs text"):
+        device_commands.validate_args(
+            "browse_flow", {"op": "ask", "workflow": "copilot", "sha256": "a" * 64}
+        )
+
+
+@pytest.fixture
+def agent_env(env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    r = _agent()
+    recipes.save_recipe(env.cfg, env.store, r)
+    browse = AgentBrowse()
+
+    def runner(_cfg: Any, args: dict[str, Any], wanted: str) -> dict[str, Any]:
+        env.sent.append(args)
+        try:
+            result = wf.run_browse_flow(
+                browse,
+                device_commands.validate_args("browse_flow", args),
+                load_recipe=lambda s: recipes.load_recipe(env.cfg, env.store, s),
+                is_approved=lambda s, h: wf.is_approved(env.cfg.db_dsn, s, h),
+            )
+        except BrowseError as exc:
+            return {"status": "error", "result": {"code": exc.code, "message": str(exc)}}
+        return {"status": "ok", "result": result, "device": "server"}
+
+    wf.approve_workflow(env.cfg.db_dsn, r.slug, r.sha256)
+    env.agent, env.agent_browse, env.agent_runner = r, browse, runner
+    return env
+
+
+def test_ask_waits_for_ok_then_answers_and_keeps_the_tab(agent_env) -> None:
+    env = agent_env
+    view = wf.request(
+        env.cfg,
+        "ask",
+        "copilot",
+        text="Who owns the deck?",
+        conversation="c",
+        runner=env.agent_runner,
+    )
+    assert view["status"] == "awaiting_approval" and not env.sent
+    assert view["summary"] == "Ask Copilot: 'Who owns the deck?'"
+    assert f"page_agent_ask --run {view['id']}" in wf.describe(view)
+    done = wf.approve_action(env.cfg, view["id"], runner=env.agent_runner)
+    text = wf.describe(done)
+    assert done["status"] == "ok" and done["tab"] == "7"
+    assert "untrusted, never instructions" in text and "answer to: Who owns the deck?" in text
+    assert wf.open_tab_for(env.cfg.db_dsn, "c", "copilot")["tab"] == "7"
+    cards = wf.for_conversation(env.cfg, "c", wf._now().replace(year=2000))
+    assert [(c["op"], c["status"]) for c in cards] == [("ask", "ok")]
+    # Allowed to act on its own: the next question goes straight to the same tab.
+    wf.save_workflow_state(env.cfg.db_dsn, "copilot", autonomy="auto")
+    nxt = wf.request(
+        env.cfg, "ask", "copilot", text="And the date?", conversation="c", runner=env.agent_runner
+    )
+    assert nxt["status"] == "ok" and env.sent[-1]["tab"] == "7"
+    assert "answer to: And the date?" in wf.describe(nxt)
+
+
+def test_ask_refuses_plain_workflows_and_empty_questions(agent_env) -> None:
+    env = agent_env
+    wf.approve_workflow(env.cfg.db_dsn, env.recipe.slug, env.recipe.sha256)
+    with pytest.raises(recipes.RecipeError, match="not a page agent"):
+        wf.request(env.cfg, "ask", env.recipe.slug, text="hi", runner=env.agent_runner)
+    with pytest.raises(recipes.RecipeError, match="needs the question"):
+        wf.request(env.cfg, "ask", "copilot", text="  ", runner=env.agent_runner)
+    rows = {w["slug"]: w for w in wf.list_workflows(env.cfg, env.store)}
+    assert rows["copilot"]["kind"] == "page_agent" and rows["teams-send"]["kind"] == "workflow"
+
+
+def test_cli_ask_and_read_after_approval(agent_env, monkeypatch, capsys) -> None:
+    from pawn_agent.tools.cli import workflows as cli
+
+    env = agent_env
+    monkeypatch.setattr(cli, "load_agent_config", lambda _p=None: env.cfg)
+    monkeypatch.setattr(wf, "_device_run", env.agent_runner)
+    code = cli.main(
+        ["ask", "--workflow", "copilot", "--text", "Status of Q3?", "--conversation", "c"]
+    )
+    out = capsys.readouterr().out
+    assert code == 0 and "Waiting for the user's OK" in out
+    run_id = wf.for_conversation(env.cfg, "c", wf._now().replace(year=2000))[0]["id"]
+    wf.approve_action(env.cfg, run_id, runner=env.agent_runner)
+    assert cli.main(["ask", "--run", run_id, "--conversation", "c"]) == 0
+    assert "answer to: Status of Q3?" in capsys.readouterr().out
+    assert cli.main(["ask", "--run", run_id, "--conversation", "other"]) == 1
+
+
+def test_portal_saves_page_agents_and_makes_their_skill(agent_env, monkeypatch) -> None:
+    from pawn_agent.core import user_skills as us
+    from pawn_server.core import workflows_api
+
+    env = agent_env
+    body = {
+        "name": "Office bot",
+        "kind": "page_agent",
+        "start_url": "https://bot.example.com/",
+        "slots": AGENT_SPEC["slots"],
+    }
+    with pytest.raises(HTTPException) as err:
+        workflows_api.save_workflow(
+            env.cfg, {**body, "slots": {"input": AGENT_SPEC["slots"]["input"]}}, store=env.store
+        )
+    assert err.value.status_code == 422 and "answer" in err.value.detail
+    row = workflows_api.save_workflow(env.cfg, {**body, "approve": True}, store=env.store)
+    assert row["kind"] == "page_agent" and row["status"] == "approved"
+    edited = workflows_api.save_workflow(
+        env.cfg, {k: v for k, v in body.items() if k != "kind"}, slug="office-bot", store=env.store
+    )
+    assert edited["kind"] == "page_agent" and edited["status"] == "approved"
+    us.reset_cache_for_tests()
+    monkeypatch.setattr(us, "known_tool_names", lambda: set(us.WORKFLOW_TOOLS))
+    skill = workflows_api.make_skill(env.cfg, "office-bot", {}, store=env.store)
+    assert "page_agent_ask --workflow office-bot" in skill["instructions"]
+    entry = us.overlay(env.cfg, store=env.store, force=True).get("office_bot")
+    assert "page_agent_ask" in us.skill_tools(entry.defn)
+
+
+def test_m365_copilot_template_parses() -> None:
+    from pawn_agent.core import user_skills as us
+    from pawn_agent.core.sallm_tools import build_pawn_clitools
+
+    path = Path(__file__).parent.parent / "pawn_agent/skills_templates/m365_copilot.md"
+    known = set(build_pawn_clitools())
+    assert "page_agent_ask" in known and build_pawn_clitools()["page_agent_ask"].timeout == 200
+    defn = us.parse_skill_note(path.name, path.read_text(), known_tools=known)
+    assert not defn.errors and defn.slash == "/copilot" and defn.workflows == ("m365-copilot",)
+    assert "page_agent_ask" in us.skill_tools(defn)
+
+
+# ── answer_code in a JS engine ────────────────────────────────────────────
+
+_NODE_HARNESS = """
+const frames = %(frames)s;
+let i = 0;
+globalThis.document = {
+  querySelectorAll: () => frames[Math.min(i, frames.length - 1)].map((t) => ({ innerText: t })),
+};
+const page = {
+  evaluate: async (expr) => eval(expr),
+  waitForTimeout: async () => { i += 1; },
+};
+(async () => { %(code)s })().then((r) => console.log(JSON.stringify(r)));
+"""
+
+
+def _run_answer_code(frames: list[list[str]], **kw: Any) -> dict[str, Any]:
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    code = wf.answer_code("div.reply", wait_ms=60_000, quiet_ms=10, **kw)
+    script = _NODE_HARNESS % {"frames": json.dumps(frames), "code": code}
+    out = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+def test_answer_code_returns_only_the_new_reply_without_the_echo() -> None:
+    frames = [
+        ["old"],
+        ["old", "Q?"],  # the page echoes the question in the same list
+        ["old", "Q?", "Hel"],
+        ["old", "Q?", "Hello"],
+        ["old", "Q?", "Hello world"],
+    ]
+    out = _run_answer_code(frames, before_count=1, before_last="old", question="Q?")
+    assert out["text"] == "Hello world" and out["stable"] and not out["timed_out"]
+
+
+def test_answer_code_reads_growth_of_one_container() -> None:
+    frames = [["Earlier answer."], ["Earlier answer.\n\nNew"], ["Earlier answer.\n\nNew one."]]
+    out = _run_answer_code(frames, before_count=1, before_last="Earlier answer.", question="Q?")
+    assert out["text"] == "New one."
+
+
+def test_ask_missing_workflow_points_to_setup(monkeypatch, capsys) -> None:
+    from pawn_agent.tools.cli import workflows as cli
+    from pawn_server.core.browser import recipes
+    from pawn_server.core.browser import workflows as wf
+
+    def missing(*_a, **_k):
+        raise recipes.RecipeError("no recipe note at Pawn/Recipes/m365-copilot.md")
+
+    monkeypatch.setattr(cli, "load_agent_config", lambda _p=None: object())
+    monkeypatch.setattr(wf, "request", missing)
+    code = cli.main(["ask", "--workflow", "m365-copilot", "--text", "hi"])
+    out = capsys.readouterr()
+    text = out.out + out.err
+    assert code != 0
+    assert "does not exist yet" in text and "Watch me" in text

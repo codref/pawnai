@@ -29,7 +29,7 @@ from pawn_core.vault import VaultNotFound, dump_frontmatter, normalize_vault_key
 logger = logging.getLogger(__name__)
 
 STATUSES = ("unread", "read", "archived")
-SECTIONS = ("summary", "listen", "article")
+SECTIONS = ("summary", "listen", "article", "shownotes", "transcript")
 SHELVES = (
     "all",
     "intake",
@@ -39,6 +39,7 @@ SHELVES = (
     "stale",
     "listen",
     "music",
+    "podcasts",
     "archived",
 )
 KINDS = ("article", "audio")
@@ -188,9 +189,22 @@ def _audio_header(item: LibraryItem) -> str:
     """Heading and track facts at the top of an audio item's note."""
     meta = item.media_meta or {}
     lines = [f"# {item.title}", ""]
-    for label, key in (("Artist", "artist"), ("Album", "album"), ("Track", "track")):
-        if meta.get(key):
-            lines.append(f"- {label}: {meta[key]}")
+    pod = meta.get("podcast") or {}
+    if pod:
+        if pod.get("show"):
+            lines.append(f"- Show: {pod['show']}")
+        if item.published:
+            lines.append(f"- Published: {item.published[:10]}")
+        if pod.get("page"):
+            lines.append(f"- Episode page: {pod['page']}")
+        if pod.get("feed_url"):
+            lines.append(f"- Feed: {pod['feed_url']}")
+        for alt in pod.get("alternatives") or []:
+            lines.append(f"- Also on: {alt}")
+    else:
+        for label, key in (("Artist", "artist"), ("Album", "album"), ("Track", "track")):
+            if meta.get(key):
+                lines.append(f"- {label}: {meta[key]}")
     if item.audio_path:
         lines.append(f"- File: `{item.audio_path}`")
     return "\n".join(lines)
@@ -229,6 +243,11 @@ def _frontmatter(item: LibraryItem, base: Optional[dict[str, Any]] = None) -> di
     )
     if item.kind == "audio":
         meta["kind"] = "audio"
+        pod = (item.media_meta or {}).get("podcast") or {}
+        if pod:
+            meta["podcast"] = pod.get("show") or ""
+            meta["feed"] = pod.get("feed_url") or ""
+            meta["guid"] = pod.get("guid") or ""
         for key in ("artist", "album"):
             value = (item.media_meta or {}).get(key)
             if value:
@@ -264,8 +283,11 @@ def write_note(
     store: Any = None,
     article_md: Optional[str] = None,
     listen: Optional[str] = None,
+    sections: Optional[dict[str, str]] = None,
 ) -> None:
-    """Bring the note in line with the row (frontmatter + managed sections)."""
+    """Bring the note in line with the row (frontmatter + managed sections;
+    ``sections`` sets others by name, e.g. a podcast's ``shownotes`` and
+    ``transcript``, placed after ``## Notes``)."""
     store = store or _store(cfg)
     try:
         text = store.read(item.note_path)
@@ -282,6 +304,8 @@ def write_note(
         body = set_section(
             body, "listen", f"## Listen\n\n{listen.strip()}" if listen.strip() else ""
         )
+    for name, content in (sections or {}).items():
+        body = set_section(body, name, content)
     store.write(item.note_path, dump_frontmatter(_frontmatter(item, meta), body))
     _after_write(cfg, [item.note_path])
 
@@ -341,6 +365,7 @@ def item_view(row: LibraryItem) -> dict[str, Any]:
         "artist": str((row.media_meta or {}).get("artist") or ""),
         "album": str((row.media_meta or {}).get("album") or ""),
         "track": (row.media_meta or {}).get("track"),
+        "podcast": (row.media_meta or {}).get("podcast") or None,
         "play_position_s": row.play_position_s,
         "played_at": iso(row.played_at),
         "check_status": row.check_status or "",
@@ -404,6 +429,11 @@ def read_note(cfg: Any, item_id: str, *, store: Any = None) -> dict[str, Any]:
     if m:
         notes = m.group(1).strip()
     listen = re.sub(r"^## Listen\s*\n+", "", get_section(body, "listen").lstrip())
+    if not article.strip() and view.get("kind") == "audio":
+        # A podcast's text: show notes, then the transcript.
+        article = "\n\n".join(
+            t for t in (get_section(body, "shownotes"), get_section(body, "transcript")) if t
+        )
     return {**view, "markdown": article.strip(), "notes": notes, "narration": listen.strip()}
 
 
@@ -520,6 +550,10 @@ def _duplicate_ids(rows: list[LibraryItem]) -> dict[str, str]:
     return out
 
 
+def _is_podcast(r: LibraryItem) -> bool:
+    return r.kind == "audio" and bool((r.media_meta or {}).get("podcast"))
+
+
 def _in_shelf(r: LibraryItem, shelf: str, dupes: dict[str, str], stale_before: datetime) -> bool:
     if shelf in ("", "all"):
         return r.status != "archived"
@@ -536,7 +570,9 @@ def _in_shelf(r: LibraryItem, shelf: str, dupes: dict[str, str], stale_before: d
     if shelf == "listen":
         return r.status != "archived" and bool(r.audio_path) and r.kind != "audio"
     if shelf == "music":
-        return r.status != "archived" and r.kind == "audio"
+        return r.status != "archived" and r.kind == "audio" and not _is_podcast(r)
+    if shelf == "podcasts":
+        return r.status != "archived" and _is_podcast(r)
     if shelf == "archived":
         return r.status == "archived"
     return True
@@ -941,7 +977,8 @@ def rename_files(cfg: Any, row: LibraryItem, store: Any, *, filename: str = "") 
     old_media = row.audio_path or ""
     if row.kind == "audio" and old_media and "." in old_media:
         ext = old_media.rsplit(".", 1)[-1].lower()
-        mbase = f"{library_dir(cfg)}/media/{_media_stem(row, filename)}"
+        mdir = old_media.rsplit("/", 1)[0] if "/" in old_media else f"{library_dir(cfg)}/media"
+        mbase = f"{mdir}/{_media_stem(row, filename)}"
         if not _same_name(f"{mbase}.{ext}", old_media):
             new_media = _free_key(store, mbase, ext, old_media)
             try:
@@ -1359,7 +1396,7 @@ def enrich(
 
     store = store or _store(cfg)
     note = read_note(cfg, item_id, store=store)
-    if note.get("kind") == "audio":
+    if note.get("kind") == "audio" and not note.get("markdown"):
         with _get_session(cfg.db_dsn) as db:
             row = _get(db, item_id)
             row.enrich_status = "done"
@@ -1584,16 +1621,28 @@ def check_links(
 
 
 def probe_audio(data: bytes, filename: str = "") -> dict[str, Any]:
-    """Title/artist/album/track/duration of an audio file. Uses mutagen when
-    installed, else ``ffprobe``; missing fields stay empty."""
+    """Title/artist/album/track/duration of an audio file held in memory."""
     import io  # noqa: PLC0415
+
+    return _probe(io.BytesIO(data), filename, data=data)
+
+
+def probe_audio_file(path: str, filename: str = "") -> dict[str, Any]:
+    """:func:`probe_audio` for a file on disk (large downloads)."""
+    return _probe(path, filename or path, path=path)
+
+
+def _probe(
+    source: Any, filename: str, *, data: Optional[bytes] = None, path: str = ""
+) -> dict[str, Any]:
+    """Uses mutagen when installed, else ``ffprobe``; missing fields stay empty."""
     import os  # noqa: PLC0415
 
     out: dict[str, Any] = {}
     try:
         import mutagen  # type: ignore[import-not-found]  # noqa: PLC0415
 
-        tagged = mutagen.File(io.BytesIO(data), easy=True)
+        tagged = mutagen.File(source, easy=True)
         if tagged is not None:
             info = getattr(tagged, "info", None)
             if info is not None and getattr(info, "length", None):
@@ -1617,8 +1666,12 @@ def probe_audio(data: bytes, filename: str = "") -> dict[str, Any]:
         if shutil.which("ffprobe"):
             suffix = os.path.splitext(filename)[1] or ".bin"
             with tempfile.NamedTemporaryFile(suffix=suffix) as fh:
-                fh.write(data)
-                fh.flush()
+                if path:
+                    target = path
+                else:
+                    fh.write(data or b"")
+                    fh.flush()
+                    target = fh.name
                 try:
                     proc = subprocess.run(
                         [
@@ -1628,7 +1681,7 @@ def probe_audio(data: bytes, filename: str = "") -> dict[str, Any]:
                             "-print_format",
                             "json",
                             "-show_format",
-                            fh.name,
+                            target,
                         ],
                         capture_output=True,
                         timeout=30,
@@ -1668,36 +1721,140 @@ def add_audio_item(
     """Store an uploaded track in the vault and index it as an ``audio`` item.
 
     The same bytes uploaded twice give the same item (``created`` False)."""
-    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
-    if ext not in AUDIO_TYPES:
-        raise LibraryError(
-            f"unsupported audio file {filename!r} (use {', '.join(sorted(AUDIO_TYPES))})"
-        )
+    ext = _audio_ext(filename)
     if not data:
         raise LibraryError("empty upload")
     digest = hashlib.sha256(data).hexdigest()
     url = f"pawn-media:{digest[:32]}"
     store = store or _store(cfg)
+    found = find_exact_url(cfg, url)
+    if found is not None:
+        return found, False
+    info = probe(data, filename)
+    return _insert_audio(
+        cfg,
+        store,
+        lambda key: store.write_bytes(key, data, content_type=AUDIO_TYPES[ext]),
+        filename=filename,
+        ext=ext,
+        size=len(data),
+        digest=digest,
+        url=url,
+        info=info,
+        title=title,
+        collection=collection,
+        tags=tags,
+    )
+
+
+def add_audio_file(
+    cfg: Any,
+    path: str,
+    filename: str,
+    *,
+    url: str,
+    digest: str,
+    title: str = "",
+    collection: str = "",
+    tags: Optional[Iterable[str]] = None,
+    folder: str = "media",
+    fields: Optional[dict[str, Any]] = None,
+    media_meta: Optional[dict[str, Any]] = None,
+    sections: Optional[dict[str, str]] = None,
+    log: str = "",
+    store: Any = None,
+    probe: Callable[[str, str], dict[str, Any]] = probe_audio_file,
+) -> tuple[dict[str, Any], bool]:
+    """Index an audio file already on disk (a download) as an ``audio`` item,
+    uploading it without reading it into memory. ``url`` is the item's
+    identity (a re-save of the same ``url`` returns the existing item);
+    ``folder`` is the media folder under the library dir (``podcasts`` for
+    feed episodes, which backups skip by default); ``fields`` set item
+    columns (``source_url``, ``site``, ``author``, ``published``, ``image``,
+    ``origin``, ``enrich_status``); ``sections`` are managed note sections."""
+    import os  # noqa: PLC0415
+
+    ext = _audio_ext(filename)
+    size = os.path.getsize(path)
+    if not size:
+        raise LibraryError("empty download")
+    store = store or _store(cfg)
+    found = find_exact_url(cfg, url)
+    if found is not None:
+        return found, False
+    info = probe(path, filename)
+    return _insert_audio(
+        cfg,
+        store,
+        lambda key: store.write_file(key, path, content_type=AUDIO_TYPES[ext]),
+        filename=filename,
+        ext=ext,
+        size=size,
+        digest=digest,
+        url=url,
+        info=info,
+        title=title,
+        collection=collection,
+        tags=tags,
+        folder=folder,
+        fields=fields,
+        media_meta=media_meta,
+        sections=sections,
+        log=log,
+    )
+
+
+def _audio_ext(filename: str) -> str:
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    if ext not in AUDIO_TYPES:
+        raise LibraryError(
+            f"unsupported audio file {filename!r} (use {', '.join(sorted(AUDIO_TYPES))})"
+        )
+    return ext
+
+
+def find_exact_url(cfg: Any, url: str) -> Optional[dict[str, Any]]:
     with _get_session(cfg.db_dsn) as db:
         row = db.query(LibraryItem).filter(LibraryItem.url == url).one_or_none()
-        if row is not None:
-            return item_view(row), False
-    info = probe(data, filename)
+        return item_view(row) if row is not None else None
+
+
+def _insert_audio(
+    cfg: Any,
+    store: Any,
+    upload: Callable[[str], Any],
+    *,
+    filename: str,
+    ext: str,
+    size: int,
+    digest: str,
+    url: str,
+    info: dict[str, Any],
+    title: str = "",
+    collection: str = "",
+    tags: Optional[Iterable[str]] = None,
+    folder: str = "media",
+    fields: Optional[dict[str, Any]] = None,
+    media_meta: Optional[dict[str, Any]] = None,
+    sections: Optional[dict[str, str]] = None,
+    log: str = "",
+) -> tuple[dict[str, Any], bool]:
     stem = filename.rsplit("/", 1)[-1].rsplit(".", 1)[0].replace("_", " ").strip()
     name = (title or str(info.get("title") or "") or stem or "Untitled").strip()[:300]
     now = _now()
     item_id = uuid.uuid4().hex[:12]
-    key = media_key(cfg, item_id, ext)
-    store.write_bytes(key, data, content_type=AUDIO_TYPES[ext])
+    key = f"{library_dir(cfg)}/{folder}/{item_id}.{ext}"
+    upload(key)
     track = info.get("track")
+    extra = dict(fields or {})
     with _get_session(cfg.db_dsn) as db:
         row = LibraryItem(
             id=item_id,
             url=url,
-            source_url=url,
+            source_url=extra.pop("source_url", None) or url,
             title=name,
-            site=str(info.get("album") or "") or None,
-            author=str(info.get("artist") or "") or None,
+            site=extra.pop("site", None) or str(info.get("album") or "") or None,
+            author=extra.pop("author", None) or str(info.get("artist") or "") or None,
             note_path=_note_key(cfg, name, now, store),
             status="unread",
             kind="audio",
@@ -1706,8 +1863,8 @@ def add_audio_item(
             position=float(track) if isinstance(track, int) else 0.0,
             saved_at=now,
             updated_at=now,
-            origin={"upload": filename},
-            enrich_status="done",
+            origin=extra.pop("origin", None) or {"upload": filename},
+            enrich_status=extra.pop("enrich_status", None) or "done",
             narration_status="done",
             audio_path=key,
             audio_seconds=round(float(info["seconds"]), 1) if info.get("seconds") else None,
@@ -1717,17 +1874,22 @@ def add_audio_item(
                 "track": track,
                 "mime": AUDIO_TYPES[ext],
                 "filename": filename,
-                "bytes": len(data),
+                "bytes": size,
+                **(media_meta or {}),
             },
             content_hash=digest[:32],
             word_count=0,
         )
+        for col, value in extra.items():
+            setattr(row, col, value)
+        if row.audio_seconds is None and (media_meta or {}).get("seconds"):
+            row.audio_seconds = float(media_meta["seconds"])  # type: ignore[index]
         db.add(row)
         if row.collection:
             _ensure_collection(db, row.collection)
-        _log(row, f"[upload] {filename} · {len(data) // 1024} kB")
+        _log(row, log or f"[upload] {filename} · {size // 1024} kB")
         db.flush()
-        write_note(cfg, row, store=store)
+        write_note(cfg, row, store=store, sections=sections)
         return item_view(row), True
 
 

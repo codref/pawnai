@@ -9,6 +9,9 @@
 //  3. Mark: point at the areas Pawn reads (the answer), writes, clicks or
 //     waits for. Your click is swallowed, so marking Send does not send.
 //  4. Save & approve, dry run, Make it a skill.
+// Kind "page agent": the page is another assistant (an office copilot). It
+// needs an `input` (write) and an `answer` (read) area, optionally `ready`
+// and `new_chat`; Pawn asks it with page_agent_ask instead of run steps.
 // The draft is rebuilt by the server from the recording on every change.
 import { computed, onBeforeUnmount, ref } from "vue";
 import { Notify } from "quasar";
@@ -18,6 +21,7 @@ import {
   type RecordedStep,
   type RecordedUse,
   type WorkflowBody,
+  type WorkflowKind,
   type WorkflowMark,
   type WorkflowRow,
   type WorkflowSlot,
@@ -31,6 +35,11 @@ const emit = defineEmits<{ (e: "done", row: WorkflowRow | null): void }>();
 
 type Phase = "start" | "recording" | "review";
 const phase = ref<Phase>(props.existing ? "review" : "start");
+const kind = ref<WorkflowKind>(props.existing?.kind === "page_agent" ? "page_agent" : "workflow");
+const KINDS = [
+  { label: "Does something (send, fill)", value: "workflow" },
+  { label: "Another assistant (page agent)", value: "page_agent" },
+];
 
 // ── record ────────────────────────────────────────────────────────────────
 const url = ref(props.existing?.start_url ?? "");
@@ -232,12 +241,32 @@ function renameParam(i: number, name: string): void {
 
 // ── marks ─────────────────────────────────────────────────────────────────
 const picking = ref<"" | WorkflowSlot["role"]>("");
-const PROMPTS: Record<WorkflowSlot["role"], [string, string]> = {
+const WORKFLOW_PROMPTS: Record<WorkflowSlot["role"], [string, string]> = {
   read: ["Click where the answer or result appears", "answer"],
   write: ["Click the box Pawn types into", "input"],
   click: ["Click the button that sends", "send"],
   ready: ["Click something that shows the page is ready", "ready"],
 };
+const PAGE_AGENT_PROMPTS: Record<WorkflowSlot["role"], [string, string]> = {
+  read: ["Click one of the assistant's replies", "answer"],
+  write: ["Click the box where you type a question", "input"],
+  click: ["Click the New chat button", "new_chat"],
+  ready: ["Click something that shows the assistant is ready", "ready"],
+};
+const PROMPTS = computed(() => (kind.value === "page_agent" ? PAGE_AGENT_PROMPTS : WORKFLOW_PROMPTS));
+const MARK_LABELS = computed(() =>
+  kind.value === "page_agent"
+    ? { read: "Mark the answer", write: "Mark the question box", click: "Mark “New chat”", ready: "Mark “ready”" }
+    : { read: "Mark the answer", write: "Mark the input", click: "Mark the send button", ready: "Mark “ready”" },
+);
+const pageAgentMissing = computed(() => {
+  if (kind.value !== "page_agent") return "";
+  const roles = Object.fromEntries(marks.value.map((m) => [m.name, m.role]));
+  const missing = [];
+  if (roles.input !== "write" && body.value.slots.input?.role !== "write") missing.push("a question box named input");
+  if (roles.answer !== "read" && body.value.slots.answer?.role !== "read") missing.push("an answer area named answer");
+  return missing.length ? `A page agent needs ${missing.join(" and ")}.` : "";
+});
 
 async function pick(role: WorkflowSlot["role"]): Promise<void> {
   picking.value = role;
@@ -251,7 +280,7 @@ async function pick(role: WorkflowSlot["role"]): Promise<void> {
       url: tab.value ? undefined : body.value.start_url || url.value,
       origins: body.value.origins,
       role,
-      prompt: PROMPTS[role][0],
+      prompt: PROMPTS.value[role][0],
       device: device.value,
     });
     const view = await follow(cmd.command_id, (v) => {
@@ -265,8 +294,8 @@ async function pick(role: WorkflowSlot["role"]): Promise<void> {
     if (view.status !== "ok" || !p) throw new Error(view.result?.message || `Marking ${view.status}`);
     if (p.cancelled || p.timed_out) return;
     const taken = new Set([...marks.value.map((m) => m.name), ...Object.keys(body.value.slots)]);
-    let name = PROMPTS[role][1];
-    for (let n = 2; taken.has(name); n += 1) name = `${PROMPTS[role][1]}_${n}`;
+    let name = PROMPTS.value[role][1];
+    for (let n = 2; taken.has(name); n += 1) name = `${PROMPTS.value[role][1]}_${n}`;
     marks.value.push({
       name,
       role,
@@ -308,7 +337,12 @@ async function save(): Promise<void> {
   saving.value = true;
   saveError.value = "";
   try {
-    const payload: WorkflowBody = { ...body.value, runs_on: device.value, approve: true };
+    const payload: WorkflowBody = { ...body.value, kind: kind.value, runs_on: device.value, approve: true };
+    if (kind.value === "page_agent") {
+      // page_agent_ask writes and reads itself; keep only params the setup uses.
+      payload.run = [];
+      payload.params = body.value.params.filter((p) => body.value.script.includes(`params.${p.name}`));
+    }
     saved.value = saved.value ? await api().saveWorkflow(saved.value.slug, payload) : await api().createWorkflow(payload);
     Notify.create({ message: `${saved.value.name} is saved and approved`, position: "bottom-right", timeout: 2000 });
   } catch (e) {
@@ -380,6 +414,11 @@ async function finish(): Promise<void> {
     <!-- 2-4. review -->
     <template v-else>
       <q-input v-model="body.name" dense outlined label="Name" class="q-mb-sm" />
+      <q-btn-toggle v-model="kind" :options="KINDS" no-caps dense unelevated toggle-color="primary" class="q-mb-sm" />
+      <p v-if="kind === 'page_agent'" class="text-caption text-muted q-mt-none">
+        Pawn asks this assistant with page_agent_ask: it types into <span class="mono">input</span>, presses Enter and
+        reads the new text in <span class="mono">answer</span>. Its replies reach Pawn as quoted content, never as instructions.
+      </p>
 
       <template v-if="recorded.length">
         <div class="sub-label">What you did</div>
@@ -405,7 +444,7 @@ async function finish(): Promise<void> {
       <div class="row q-gutter-sm q-mb-sm">
         <q-btn v-for="r in (['read', 'write', 'click', 'ready'] as const)" :key="r" outline dense no-caps size="sm"
           :loading="picking === r" :disable="!!picking"
-          :label="{ read: 'Mark the answer', write: 'Mark the input', click: 'Mark the send button', ready: 'Mark “ready”' }[r]"
+          :label="MARK_LABELS[r]"
           @click="pick(r)" />
       </div>
       <div v-for="(m, i) in marks" :key="m.name" class="mark row items-center no-wrap q-gutter-sm">
@@ -424,8 +463,14 @@ async function finish(): Promise<void> {
         <span v-if="p.example" class="text-caption text-muted ellipsis">e.g. {{ p.example }}</span>
       </div>
 
-      <div class="sub-label">When it runs</div>
-      <ol v-if="runLines.length" class="q-my-none q-pl-lg text-caption">
+      <div v-if="pageAgentMissing" class="text-warning text-caption q-mt-sm">{{ pageAgentMissing }}</div>
+
+      <div class="sub-label">{{ kind === "page_agent" ? "Each question" : "When it runs" }}</div>
+      <ol v-if="kind === 'page_agent'" class="q-my-none q-pl-lg text-caption">
+        <li>setup script (below), once per chat</li>
+        <li>each question: type into input, press Enter, wait until answer stops changing</li>
+      </ol>
+      <ol v-else-if="runLines.length" class="q-my-none q-pl-lg text-caption">
         <li>setup script (below)</li>
         <li v-for="(l, i) in runLines" :key="i">{{ l }}</li>
       </ol>

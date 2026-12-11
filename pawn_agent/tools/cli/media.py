@@ -108,7 +108,7 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--collection", default="")
         p.add_argument("--query", default="")
         p.add_argument("--latest", action="store_true")
-        p.add_argument("--shelf", default="", choices=["", "listen", "music", "unread", "all"])
+        p.add_argument("--shelf", default="", choices=["", "listen", "music", "podcasts", "unread", "all"])
         p.add_argument("--kind", default="", choices=["", "article", "audio"])
         p.add_argument("--shuffle", action="store_true")
         p.add_argument("--limit", type=int, default=0)

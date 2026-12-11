@@ -36,7 +36,11 @@ onMounted(async () => {
 
 const params = computed(() => {
   const p = (live.value?.args?.params ?? {}) as Record<string, string>;
-  return Object.entries(p);
+  const out = Object.entries(p);
+  // page_agent_ask: the question that would be sent to the other assistant.
+  const q = live.value?.op === "ask" ? live.value?.args?.text : undefined;
+  if (typeof q === "string" && q) out.unshift(["question", q]);
+  return out;
 });
 
 const readText = computed(() => {

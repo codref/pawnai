@@ -18,6 +18,7 @@ const SHELVES: { id: LibraryShelf; icon: string }[] = [
   { id: "stale", icon: "hourglass_bottom" },
   { id: "listen", icon: "headphones" },
   { id: "music", icon: "library_music" },
+  { id: "podcasts", icon: "podcasts" },
   { id: "archived", icon: "inventory_2" },
 ];
 

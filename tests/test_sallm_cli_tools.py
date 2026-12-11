@@ -91,6 +91,7 @@ def test_build_pawn_clitools_names() -> None:
         "slot_click",
         "slot_read",
         "workflow_close",
+        "page_agent_ask",
         "recipe_propose",
         "recipe_run",
         "pulse_propose",

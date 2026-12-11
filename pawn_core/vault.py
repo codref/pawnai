@@ -389,6 +389,31 @@ class VaultStore:
             raise VaultError(f"write failed for {k!r}: {exc}") from exc
         return VaultStat(key=k, etag=_strip_etag(resp.get("ETag")), size=len(data))
 
+    def write_file(
+        self,
+        key: str,
+        path: str,
+        *,
+        content_type: str = "application/octet-stream",
+    ) -> VaultStat:
+        """Upload the local file at *path* to *key* (multipart for large files,
+        never held in memory). Only allowed under the agent root."""
+        import os  # noqa: PLC0415
+
+        k = normalize_vault_key(key)
+        if not k or is_obsidian_meta(k) or not is_under_agent_root(k, self.agent_root):
+            raise VaultWriteDenied(f"binary writes are only allowed under {self.agent_root}/")
+        self._assert_plain_layout()
+        self._ensure_folder_markers(k)
+        try:
+            self._client.upload_file(
+                path, self.bucket, self._full_key(k), ExtraArgs={"ContentType": content_type}
+            )
+        except (ClientError, OSError) as exc:
+            raise VaultError(f"write failed for {k!r}: {exc}") from exc
+        st = self.stat(k)
+        return st if st is not None else VaultStat(key=k, etag="", size=os.path.getsize(path))
+
     def write_if_unchanged(
         self,
         key: str,

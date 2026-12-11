@@ -22,6 +22,7 @@ import LibraryInspector from "@/components/library/LibraryInspector.vue";
 import DuplicateResolver from "@/components/library/DuplicateResolver.vue";
 import TagHygiene from "@/components/library/TagHygiene.vue";
 import ListenButton from "@/components/library/ListenButton.vue";
+import AddFromLink from "@/components/library/AddFromLink.vue";
 
 const props = defineProps<{ tabId: string }>();
 const lib = useLibraryStore();
@@ -155,6 +156,14 @@ async function uploadAudio(ev: Event): Promise<void> {
   }
 }
 
+// "Add from link": podcast episodes (source card) or any page as an article.
+const addLinkOpen = ref(false);
+
+async function onLinkAdded(item: LibraryItem): Promise<void> {
+  await lib.refresh();
+  lib.focusId = item.id;
+}
+
 const inspector = ref<InstanceType<typeof LibraryInspector> | null>(null);
 
 function renameFocused(): void {
@@ -174,6 +183,7 @@ e            archive       r         read / unread
 l            narrate       delete    delete (asks)
 F2           rename (note and file follow)
 /            filter        esc       clear selection
+a            add from link (podcast episode or page)
 ?            this help</pre>`,
   });
 }
@@ -229,6 +239,8 @@ function onKey(ev: KeyboardEvent): void {
       return handled(() => queryInput.value?.focus());
     case "?":
       return handled(showHelp);
+    case "a":
+      return handled(() => (addLinkOpen.value = true));
     case "Escape":
       return handled(() => (lib.selected = new Set()));
   }
@@ -275,6 +287,9 @@ function onKey(ev: KeyboardEvent): void {
       <q-btn flat dense round size="sm" icon="travel_explore" @click="checkLinks">
         <q-tooltip>Check links ({{ lib.selected.size ? "selection" : "all" }}): marks dead, moved and changed pages</q-tooltip>
       </q-btn>
+      <q-btn flat dense round size="sm" icon="add_link" @click="addLinkOpen = true">
+        <q-tooltip>Add from link: a podcast episode (Spotify, Apple, RSS…) or any web page (a)</q-tooltip>
+      </q-btn>
       <q-btn flat dense round size="sm" icon="upload" :loading="uploading" @click="uploadInput?.click()">
         <q-tooltip>Add audio (music, podcasts){{ lib.view.collection ? ` to ${lib.view.collection}` : "" }}</q-tooltip>
       </q-btn>
@@ -282,6 +297,8 @@ function onKey(ev: KeyboardEvent): void {
       <q-btn flat dense round size="sm" icon="refresh" :loading="lib.loading" @click="lib.refresh()" />
       <q-btn flat dense round size="sm" icon="keyboard" @click="showHelp"><q-tooltip>Keys (?)</q-tooltip></q-btn>
     </header>
+
+    <AddFromLink v-model="addLinkOpen" :collection="lib.view.collection || undefined" @added="onLinkAdded" />
 
     <div v-if="lib.selected.size" class="libp__bulk">
       <span class="libp__bulk-count">{{ lib.selected.size }} SELECTED</span>

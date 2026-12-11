@@ -323,7 +323,7 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
             "script": found.script,
             # Workflows (browse_flow) hash these too.
             **(
-                {"kind": "workflow", "params": found.params, "slots": found.slots, "run": found.run}
+                {"kind": found.kind, "params": found.params, "slots": found.slots, "run": found.run}
                 if found.is_workflow
                 else {}
             ),

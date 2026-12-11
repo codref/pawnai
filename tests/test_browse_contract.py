@@ -44,6 +44,16 @@ def test_contract_hash_vector() -> None:
     assert data["forbidden_in_script"] == list(recipes.FORBIDDEN)
 
 
+def test_contract_workflow_hash_vector() -> None:
+    vec = json.loads((CONTRACT / "hash.json").read_text())["workflow_vector"]
+    recipe = recipes.Recipe(
+        slug="x", name="x", start_url=vec["start_url"], script=vec["script"],
+        origins=vec["origins"], read_only=vec["read_only"], kind=vec["kind"],
+        params=vec["params"], slots=vec["slots"], run=vec["run"],
+    )  # fmt: skip
+    assert recipe.is_workflow and recipe.sha256 == vec["sha256"]
+
+
 @pytest.fixture
 def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     dsn = f"sqlite:///{tmp_path / 'r.db'}"

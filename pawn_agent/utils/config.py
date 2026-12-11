@@ -468,6 +468,40 @@ class LibraryConfig(BaseModel):
     max_upload_mb: int = 300
 
 
+class PodcastIndexConfig(BaseModel):
+    """``sources.podcast_index:`` — optional Podcast Index API credentials."""
+
+    key: str = ""
+    secret: str = ""
+
+
+class SpotifyApiConfig(BaseModel):
+    """``sources.spotify:`` — optional Spotify Web API app (client credentials).
+    Without it the episode page's metadata is read instead."""
+
+    client_id: str = ""
+    client_secret: str = ""
+
+
+class SourcesConfig(BaseModel):
+    """``sources:`` — save what a link points to (docs/plans/SOURCES.md).
+
+    A resolver finds the open copy behind a link (a podcast episode's RSS
+    enclosure for a Spotify or Apple link) and saves it with its companions
+    (show notes, chapters, transcript) into the library."""
+
+    enabled: bool = True
+    # Largest file one save downloads (MB). Episodes of 3–4 h are ~200 MB.
+    max_download_mb: int = 1024
+    # User-Agent for feed and page requests; empty uses Pawn's own (a browser UA
+    # gets Spotify's JS shell without the episode's metadata).
+    user_agent: str = ""
+    # Seconds for one metadata request (pages, feeds, search APIs).
+    timeout_s: float = 20.0
+    podcast_index: PodcastIndexConfig = Field(default_factory=PodcastIndexConfig)
+    spotify: SpotifyApiConfig = Field(default_factory=SpotifyApiConfig)
+
+
 class XttsConfig(BaseModel):
     """``tts.xtts:`` — XTTS-v2 (coqui-tts), run in a short-lived worker per job."""
 
@@ -672,6 +706,9 @@ class BrowseConfig(BaseModel):
     default_device: str = "server"
     # Browser round trip budget (must stay under sallm's 60 s tool timeout).
     command_timeout_s: float = 40.0
+    # Budget for one page_agent_ask (write a question to a web assistant and
+    # wait for its answer). That tool has its own longer tool timeout; at most 175.
+    page_agent_timeout_s: float = 150.0
     # Page text returned to the model when the tool does not say otherwise.
     max_chars: int = 12000
     # Research jobs (``/research``, ``/v1/jobs`` kind research): page budget
@@ -727,6 +764,9 @@ class BackupIncludeConfig(BaseModel):
 
     db: bool = True
     vault: bool = True  # vault S3 bucket (notes, library, library media)
+    # Podcast episodes saved from feeds (``{library.dir}/podcasts/``): large and
+    # re-downloadable from the feed, so left out unless asked for.
+    podcast_audio: bool = False
     audio: bool = True  # top-level ``s3:`` bucket (session audio, screenshots)
     state: bool = True  # ``agent.sallm.state_dir`` (chat memory, overrides, voices, wake)
     matrix_store: bool = True  # Matrix E2EE keys (``matrix_bot.store_path``)
@@ -1061,6 +1101,7 @@ class AgentConfig(PawnConfig):
     tasknotes: TaskNotesConfig = Field(default_factory=TaskNotesConfig)
     capture: CaptureConfig = Field(default_factory=CaptureConfig)
     library: LibraryConfig = Field(default_factory=LibraryConfig)
+    sources: SourcesConfig = Field(default_factory=SourcesConfig)
     tts: TtsConfig = Field(default_factory=TtsConfig)
     planner: PlannerConfig = Field(default_factory=PlannerConfig)
     portal: PortalConfig = Field(default_factory=PortalConfig)

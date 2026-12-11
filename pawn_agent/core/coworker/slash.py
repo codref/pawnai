@@ -346,6 +346,26 @@ def _skills_listing(ov: Any) -> str:
     return "\n".join(lines)
 
 
+_NOT_LIVE = {
+    "needs_approval": "waits for your approval",
+    "changed": "changed since you approved it and waits for your approval again",
+    "disabled": "is turned off",
+}
+
+
+def _skill_not_live(entry: Any, word: str) -> str:
+    """Why ``/word`` did not run: its skill exists but is not live."""
+    title = entry.defn.title or entry.defn.slug
+    if entry.status == "invalid":
+        why = "has errors: " + "; ".join(entry.defn.errors)
+    else:
+        why = _NOT_LIVE.get(entry.status, f"is {entry.status}")
+    return (
+        f"{word} did not run: the skill {title} {why}. "
+        "Open it in Settings → Skills (portal), then send your message again."
+    )
+
+
 async def resolve_skill_command(
     cfg: AgentConfig, text: str, *, store: Any = None
 ) -> Optional[ChatResolution]:
@@ -367,6 +387,9 @@ async def resolve_skill_command(
         return ChatResolution("reply", _skills_listing(ov))
     entry = ov.by_command(word)
     if entry is None:
+        idle = ov.by_any_command(word)
+        if idle is not None:
+            return ChatResolution("reply", _skill_not_live(idle, word))
         return None
     request = rest.strip() or (
         f"Start the {entry.defn.title} skill. Ask me briefly for what you need."

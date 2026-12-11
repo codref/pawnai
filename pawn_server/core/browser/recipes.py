@@ -74,6 +74,11 @@ FORBIDDEN = (
 )
 MAX_SCRIPT_CHARS = 20_000
 
+#: Recipe kinds that act (pawn_server/core/browser/workflows.py). A
+#: ``page_agent`` is a workflow whose page is another assistant: it has an
+#: ``input`` and an ``answer`` slot and is driven by ``page_agent_ask``.
+WORKFLOW_KINDS = ("workflow", "page_agent")
+
 
 class RecipeError(ValueError):
     pass
@@ -105,7 +110,11 @@ class Recipe:
 
     @property
     def is_workflow(self) -> bool:
-        return self.kind == "workflow"
+        return self.kind in WORKFLOW_KINDS
+
+    @property
+    def is_page_agent(self) -> bool:
+        return self.kind == "page_agent"
 
 
 def slugify(name: str) -> str:
@@ -134,7 +143,7 @@ def recipe_hash(recipe: Recipe) -> str:
     if recipe.is_workflow:
         payload.update(
             {
-                "kind": "workflow",
+                "kind": recipe.kind,
                 "params": recipe.params,
                 "slots": recipe.slots,
                 "run": recipe.run,
@@ -192,7 +201,7 @@ def parse_recipe(slug: str, text: str) -> Recipe:
     schema = meta.get("schema")
     kind = str(meta.get("kind") or "recipe")
     workflow: dict[str, Any] = {}
-    if kind == "workflow":
+    if kind in WORKFLOW_KINDS:
         from pawn_server.core.browser.workflows import parse_workflow_fields  # noqa: PLC0415
 
         workflow = parse_workflow_fields(slug, meta)
@@ -227,7 +236,7 @@ def render_recipe(recipe: Recipe) -> str:
     if recipe.schema:
         meta["schema"] = recipe.schema
     if recipe.is_workflow:
-        meta["kind"] = "workflow"
+        meta["kind"] = recipe.kind
         meta["params"] = recipe.params
         meta["slots"] = recipe.slots
         meta["run"] = recipe.run

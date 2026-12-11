@@ -90,6 +90,8 @@ import {
   type LibraryBulkResult,
   type LibraryCounts,
   type LibraryItem,
+  type SourceBundle,
+  type SourceSaveResult,
   type LibraryListParams,
   type LibraryLanguages,
   type LibraryNote,
@@ -536,8 +538,38 @@ export class HttpApi implements PortalApi {
   }
 
   async libraryAudioUrl(id: string): Promise<string> {
-    const resp = await this.raw("GET", `/v1/portal/library/${encodeURIComponent(id)}/audio`);
-    return URL.createObjectURL(await resp.blob());
+    // A signed /v1/media link the <audio> element streams with Range, so a
+    // three-hour episode starts at once instead of downloading whole.
+    const got = await this.json<{ url: string }>("GET", `/v1/portal/library/${encodeURIComponent(id)}/media`);
+    return `${this.base}${got.url}`;
+  }
+
+  async sourceClaims(url: string): Promise<string | null> {
+    const got = await this.json<{ resolver: string | null }>("GET", `/v1/portal/sources/claims${qs({ url })}`);
+    return got.resolver;
+  }
+
+  async resolveSource(url: string, pick?: { guid: string; feed_url: string }): Promise<SourceBundle> {
+    const got = await this.json<{ bundle: SourceBundle }>("POST", "/v1/portal/sources/resolve", { url, ...(pick ?? {}) });
+    return got.bundle;
+  }
+
+  async saveSource(
+    url: string,
+    opts: { guid?: string; feed_url?: string; collection?: string; tags?: string[] } = {},
+  ): Promise<SourceSaveResult> {
+    const resp = await fetch(`${this.base}/v1/portal/sources/save`, {
+      method: "POST",
+      headers: this.headers(true),
+      body: JSON.stringify({ url, ...opts }),
+    });
+    if (resp.status === 401) this.onUnauthorized();
+    if (resp.status === 409) {
+      const body = (await resp.json()) as { bundle: SourceBundle };
+      return { job: null, bundle: body.bundle };
+    }
+    if (!resp.ok) throw new HttpError(resp.status, await errorDetail(resp));
+    return (await resp.json()) as SourceSaveResult;
   }
 
   forkChat(chatId: string, messageId: string, title?: string): Promise<Fork> {

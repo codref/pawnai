@@ -1033,6 +1033,11 @@ from pawn_server.core.library_api import build_router as _build_library_router  
 
 app.include_router(_build_library_router(_get_cfg, _require_token))
 
+# Sources: save what a link points to (podcast episodes) — docs/plans/SOURCES.md.
+from pawn_server.core.sources_api import build_router as _build_sources_router  # noqa: E402
+
+app.include_router(_build_sources_router(_get_cfg, _require_token))
+
 # Quick drops timeline (/v1/portal/drops) — docs/PORTAL.md "Drops".
 from pawn_server.core.drops_api import build_router as _build_drops_router  # noqa: E402
 

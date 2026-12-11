@@ -3,7 +3,7 @@
 Every job is accepted immediately and runs as an asyncio task in the server
 process. Rows live in ``vault_tasks`` (``kind`` = ``ask`` | ``push_note`` |
 ``upload`` | ``capture_enrich`` | ``session_reprocess`` | ``meeting_prep`` |
-``research``).
+``research`` | ``source_save``).
 ``ask`` jobs also
 get a ``Pawn/Tasks/{id}.md`` note on S3 so devices that are offline or on
 mobile see status and result through Sync Engine, and the vault watcher can
@@ -53,6 +53,7 @@ JOB_KINDS = (
     "meeting_prep",
     "research",
     "board_shift",
+    "source_save",
 )
 TERMINAL_STATUSES = frozenset({"review", "done", "blocked"})
 # Finished enough to remove from the Jobs UI (running jobs must cancel first).
@@ -826,6 +827,44 @@ async def create_research_job(
         },
     )
     _spawn(effective_id, _run_research(cfg, effective_id, registry))
+    row = get_vault_task(cfg.db_dsn, effective_id)
+    assert row is not None
+    return row
+
+
+# ── source_save ────────────────────────────────────────────────────────────
+
+
+async def create_source_save_job(
+    cfg: Any,
+    *,
+    url: str,
+    title: str = "",
+    guid: str = "",
+    feed_url: str = "",
+    collection: str = "",
+    tags: Optional[Sequence[str]] = None,
+    conversation: Optional[str] = None,
+    origin: Optional[dict] = None,
+) -> VaultTask:
+    """Save what ``url`` points to (a podcast episode) in a worker thread
+    (docs/plans/SOURCES.md)."""
+    from pawn_server.core.sources import job as source_job  # noqa: PLC0415
+
+    if not (url or "").strip():
+        raise JobError("url is required", status_code=422)
+    effective_id = source_job.create_row(
+        cfg,
+        url=url.strip(),
+        title=title,
+        guid=guid,
+        feed_url=feed_url,
+        collection=collection,
+        tags=list(tags or []),
+        conversation=conversation,
+        origin=origin,
+    )
+    _spawn(effective_id, asyncio.to_thread(source_job.run, cfg, effective_id))
     row = get_vault_task(cfg.db_dsn, effective_id)
     assert row is not None
     return row

@@ -81,7 +81,20 @@ def bucket_sources(cfg: Any) -> list[BucketSource]:
     include = cfg.backup.include
     vault = cfg.vault.s3
     if include.vault and vault.bucket:
-        out.append(BucketSource("vault", vault.bucket, vault.prefix or "", s3_client(vault)))
+        vault_excludes: tuple[str, ...] = ()
+        if not getattr(include, "podcast_audio", False):
+            # Podcast episodes are large and the feed can give them again.
+            try:
+                from pawn_server.core.library import library_dir  # noqa: PLC0415
+
+                vault_excludes = (library_dir(cfg).strip("/") + "/podcasts/",)
+            except Exception:  # noqa: BLE001 - no library config
+                pass
+        out.append(
+            BucketSource(
+                "vault", vault.bucket, vault.prefix or "", s3_client(vault), vault_excludes
+            )
+        )
     audio = getattr(cfg, "s3", None)
     if include.audio and audio is not None and audio.bucket:
         if not (vault.bucket == audio.bucket and (vault.prefix or "") == (audio.prefix or "")):

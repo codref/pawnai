@@ -182,6 +182,12 @@ them, don't redesign them.
   `write` / `click` / `read` on a slot by **name** (selectors only from the
   note; reads use the fixed `slot_read_code` script), `close`. A `write` with
   `submit` or a `click` sends: show your own confirmation as for `browse_act`.
+- `ask` (page agents, `kind: page_agent`, pawnai `docs/SKILLS.md#page-agents`):
+  port `_ask` in `workflows.py`. Reuse `tab` when `answer_state_code` still runs
+  in it, else open a fresh tab with the setup script (`opened: true`, keep it);
+  click `new_chat` when asked, wait for `ready`, take the baseline, write
+  `text` into `input` with submit, then run the fixed `answer_code` script and
+  answer `{tab, opened, new_chat?, read}`. It sends: confirm it like a submit.
 - `browse_demonstrate` (`_validate_browse_demonstrate`): `record` opens a
   kept tab (`keepOpen: true`) at `url`, POSTs
   `{"phase": "recording", "tab", "url"}` to

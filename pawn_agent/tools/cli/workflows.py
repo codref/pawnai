@@ -12,6 +12,10 @@ Registered as CliTools whose argv fixes the first positional COMMAND and
   (unless they set the workflow or its skill to act on its own).
 - ``workflow_open`` / ``slot_write`` / ``slot_click`` / ``slot_read`` /
   ``workflow_close``: keep a tab open in this chat and work its named slots.
+- ``page_agent_ask`` (ask): one question to a page agent (``kind:
+  page_agent``, another assistant on a web page) in the tab this chat keeps
+  for it; returns only the new answer, quoted as untrusted content.
+  ``--run ID`` reads the answer of an ask the user approved later.
 """
 
 from __future__ import annotations
@@ -62,6 +66,9 @@ def _propose(cfg: Any, ns: argparse.Namespace) -> int:
         h.strip() for h in (ns.allow or "").split(",") if h.strip() and h.strip() != host
     ]
     slug = recipes.slugify(ns.name)
+    kind = str(spec.get("kind") or "workflow")
+    if kind not in recipes.WORKFLOW_KINDS:
+        return fail("kind in the spec must be workflow or page_agent")
     try:
         fields = workflows.parse_workflow_fields(slug, spec)
         recipe = recipes.Recipe(
@@ -73,7 +80,7 @@ def _propose(cfg: Any, ns: argparse.Namespace) -> int:
             read_only=False,
             runs_on=ns.device or "",
             steps=ns.steps or "",
-            kind="workflow",
+            kind=kind,
             **fields,
         )
         recipes.check_script(recipe.script)
@@ -108,12 +115,31 @@ def _propose(cfg: Any, ns: argparse.Namespace) -> int:
     return 0
 
 
+_SETUP_HINT = (
+    "The user records workflows in the portal: Settings → Skills → Workflows "
+    "(Watch me), then approves them"
+)
+
+
+def _recipe_fail(exc: Exception, slug: str) -> int:
+    msg = str(exc)
+    if msg.startswith("no recipe note"):
+        return fail(
+            f"workflow {slug} does not exist yet. {_SETUP_HINT}. Tell the user "
+            "that and stop; do not reach the answer another way."
+        )
+    return fail(msg)
+
+
 def _list(cfg: Any, ns: argparse.Namespace) -> int:
     from pawn_server.core.browser import workflows  # noqa: PLC0415
 
     rows = workflows.list_workflows(cfg)
     if not rows:
-        print_out("No workflows yet. Make one with workflow_propose.")
+        print_out(
+            "No workflows yet. " + _SETUP_HINT + " (workflow_propose makes one, where "
+            "this skill has it.)"
+        )
         return 0
     lines = []
     for w in rows:
@@ -163,15 +189,52 @@ def _act(cfg: Any, ns: argparse.Namespace, op: str) -> int:
             conversation=ns.conversation or "",
         )
     except (recipes.RecipeError, ValueError) as exc:
-        return fail(str(exc))
+        return _recipe_fail(exc, ns.workflow)
     print_out(workflows.describe(view, max_chars=int(ns.max_chars or 4000)))
+    return 0 if view["status"] in ("ok", "awaiting_approval") else 1
+
+
+def _ask(cfg: Any, ns: argparse.Namespace) -> int:
+    from pawn_server.core.browser import recipes, workflows  # noqa: PLC0415
+
+    if ns.run:
+        view = workflows.get_run(cfg.db_dsn, ns.run)
+        if view is None or view["op"] != "ask":
+            return fail(f"no page agent question {ns.run}")
+        if ns.conversation and view.get("conversation") not in (None, ns.conversation):
+            return fail(f"question {ns.run} belongs to another chat")
+        print_out(workflows.describe(view, max_chars=int(ns.max_chars or 8000)))
+        return 0 if view["status"] in ("ok", "awaiting_approval", "running") else 1
+    if not ns.workflow:
+        return fail("page_agent_ask needs --workflow SLUG (workflows_list shows page agents)")
+    text = ns.text
+    if ns.text_file:
+        from pawn_agent.tools.cli._content import read_content_file  # noqa: PLC0415
+
+        text = read_content_file(ns.text_file)
+    try:
+        view = workflows.request(
+            cfg,
+            "ask",
+            ns.workflow,
+            params=_params(ns.param),
+            text=text or "",
+            new_chat=bool(ns.new_chat),
+            wait_ms=int(ns.wait_ms or 0),
+            device=ns.device or "",
+            conversation=ns.conversation or "",
+        )
+    except (recipes.RecipeError, ValueError) as exc:
+        return _recipe_fail(exc, ns.workflow)
+    print_out(workflows.describe(view, max_chars=int(ns.max_chars or 8000)))
     return 0 if view["status"] in ("ok", "awaiting_approval") else 1
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="workflows", description=__doc__)
     parser.add_argument(
-        "command", choices=["propose", "list", "run", "open", "write", "click", "read", "close"]
+        "command",
+        choices=["propose", "list", "run", "open", "write", "click", "read", "close", "ask"],
     )
     parser.add_argument("--workflow", default="", help="Workflow slug")
     parser.add_argument("--param", action="append", default=[], help="name=value (repeat)")
@@ -187,7 +250,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--dry-run", action="store_true", help="run/open: setup only, nothing written"
     )
-    parser.add_argument("--max-chars", default="", help="read: most characters to show")
+    parser.add_argument("--max-chars", default="", help="read/ask: most characters to show")
+    parser.add_argument(
+        "--new-chat", action="store_true", help="ask: start a fresh thread (new_chat slot)"
+    )
+    parser.add_argument("--run", default="", help="ask: read the answer of an approved question")
     parser.add_argument("--device", default="", help="server | my-browser | a device name")
     # propose
     parser.add_argument("--name", default="", help="propose: workflow name")
@@ -207,6 +274,8 @@ def main(argv: list[str] | None = None) -> int:
             return _propose(cfg, ns)
         if ns.command == "list":
             return _list(cfg, ns)
+        if ns.command == "ask":
+            return _ask(cfg, ns)
         return _act(cfg, ns, ns.command)
     except Exception as exc:  # noqa: BLE001
         return fail(str(exc))

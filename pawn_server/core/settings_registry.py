@@ -786,6 +786,14 @@ FIELDS: list[SettingField] = [
         min=0,
     ),
     SettingField(
+        "sources.max_download_mb",
+        "Largest episode download (MB)",
+        "library",
+        "int",
+        "Saving a podcast episode stops past this size (a 4 h episode is about 200 MB).",
+        min=1,
+    ),
+    SettingField(
         "library.dir",
         "Library folder",
         "library",
@@ -1061,6 +1069,14 @@ FIELDS: list[SettingField] = [
         "backup",
         "bool",
         "Notes, library articles and library media.",
+    ),
+    SettingField(
+        "backup.include.podcast_audio",
+        "Include podcast episodes",
+        "backup",
+        "bool",
+        "Episodes saved from podcast feeds (library podcasts/ folder). Large, and the "
+        "feed can give them again, so off by default.",
     ),
     SettingField(
         "backup.include.audio",

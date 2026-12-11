@@ -130,5 +130,6 @@ export const SHELF_LABELS: Record<LibraryShelf, string> = {
   stale: "Stale",
   listen: "Listen queue",
   music: "Music",
+  podcasts: "Podcasts",
   archived: "Archived",
 };

@@ -272,6 +272,20 @@ def test_slash_pins_skill(states) -> None:
     assert asyncio.run(resolve_skill_command(_cfg(), "/nothing here", store=store)) is None
 
 
+def test_slash_for_unapproved_skill_says_why(states) -> None:
+    store = MemStore({KEY: NOTE})
+    _active_overlay(states, store)
+    states["teams_message"] = us.SkillState(
+        slug="teams_message", enabled=True, sha256_approved="stale"
+    )
+    us.overlay(_cfg(), store=store, force=True)
+    res = asyncio.run(
+        resolve_skill_command(_cfg(), "/teams tell Marco the deck is ready", store=store)
+    )
+    assert res.mode == "reply" and not res.skill
+    assert "waits for your approval" in res.text and "/teams" in res.text
+
+
 def test_skills_listing_and_builtins_win(states) -> None:
     store = MemStore({KEY: NOTE})
     _active_overlay(states, store)
@@ -521,6 +535,22 @@ def test_skill_builder_registered_with_its_tools() -> None:
     tools = build_pawn_clitools()
     assert set(reg.get("skill_builder").tools) <= set(tools)
     assert "skill_propose" in CONVERSATION_TOOLS
+    # Web-page skills are built on workflows, so the builder can make one.
+    assert {"workflows_list", "workflow_propose", "browser_open"} <= set(
+        reg.get("skill_builder").tools
+    )
+    assert "page_agent" in reg.get("skill_builder").prompt
+
+
+def test_user_skill_prompt_keeps_to_its_route() -> None:
+    from pawn_agent.core.user_skills import parse_skill_note, skill_prompt
+
+    defn = parse_skill_note(
+        "Pawn/Skills/copilot.md",
+        "---\npawn: skill\ndescription: Ask Copilot\nworkflows: [m365-copilot]\n---\nAsk it.\n",
+    )
+    text = skill_prompt(defn)
+    assert "Never reach the answer another way" in text
 
 
 def test_skill_cli_propose_and_list(states, items, monkeypatch, tmp_path, capsys) -> None:
