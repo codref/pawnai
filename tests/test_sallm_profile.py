@@ -108,16 +108,21 @@ def test_glm_openrouter_think_override_clamps_none() -> None:
     ]
 
 
-def test_bundled_large_profile_is_10x_defaults() -> None:
+def test_bundled_large_profile_fits_32k_context() -> None:
     path = bundled_profiles_dir() / "large.yaml"
     compiled = load_compiled_profile(path)
-    base = ModelProfile()
-    assert compiled.budgets["max_output_tokens"] == base.max_output_tokens * 10
-    assert compiled.budgets["prompt_budget"] == base.prompt_budget * 10
-    assert compiled.budgets["recent_history_tokens"] == base.recent_history_tokens * 10
-    overlay = compiled.apply_budgets(base)
-    assert overlay.max_output_tokens == 10_240
-    assert overlay.prompt_budget == 40_960
+    overlay = compiled.apply_budgets(ModelProfile())
+    assert overlay.max_output_tokens == 8_192
+    assert overlay.prompt_budget == 22_528
+    # Ollama runs with OLLAMA_CONTEXT_LENGTH=32768; keep ~2k spare because
+    # sallm's chars/4 token estimate undercounts.
+    assert overlay.prompt_budget + overlay.max_output_tokens <= 32_768 - 2_048
+    assert (
+        overlay.recent_history_tokens + overlay.retrieval_tokens
+        < overlay.prompt_budget
+    )
+    assert overlay.history_step_tokens == 3_000
+    assert overlay.helper_model is None
 
 
 def test_deepseek_v4_1_flash_profile_fits_the_model() -> None:
@@ -155,7 +160,7 @@ def test_resolve_profile_path_missing() -> None:
 def test_load_profile_from_config_default_name() -> None:
     compiled = load_profile_from_config("large.yaml")
     assert compiled is not None
-    assert compiled.budgets["max_output_tokens"] == 10_240
+    assert compiled.budgets["max_output_tokens"] == 8_192
 
 
 def test_load_json_profile(tmp_path: Path) -> None:

@@ -15,14 +15,26 @@ demonstrations:
   converse: ""
   rewriter: ""
 budgets:
-  prompt_budget: 40960
-  max_output_tokens: 10240
-  recent_history_tokens: 18000
-  retrieval_tokens: 8000
+  # Sized for Ollama's 32k context (OLLAMA_CONTEXT_LENGTH=32768, see
+  # sallm-server/deploy/ollama-m0-tuning.conf). Prompt + output stays below
+  # 32,768 with ~2k spare, because sallm estimates tokens as chars/4 and
+  # undercounts Italian and code. Was 40,960 + 10,240, which overflowed 32k.
+  prompt_budget: 22528
+  max_output_tokens: 8192
+  recent_history_tokens: 11000
+  retrieval_tokens: 6000
+  # History is dropped from the front in blocks of this size, so the prompt
+  # start stays the same between drops and Ollama reuses its cache.
+  history_step_tokens: 3000
+  # Controller/HyDE on a separate model. Not needed with OLLAMA_NUM_PARALLEL=2
+  # (87% vs 90% cache reuse, measured), and the small models tested route
+  # skills worse than the main model: qwen3.5:0.8b poorly, gemma4:e2b-it-qat
+  # acceptably but prefers `converse`. Must use pawn's provider prefix.
+  # helper_model: openai/gemma4:e2b-it-qat
   control_max_tokens: 2560
   extract_max_tokens: 3840
   instruction_tokens: 4000
   demo_tokens: 4000
 metadata:
-  note: "Pawn large profile — 10× sallm ModelProfile defaults for long replies."
-  version: large-10x-v1
+  note: "Pawn large profile — long replies, sized for a 32k context."
+  version: large-32k-v2
