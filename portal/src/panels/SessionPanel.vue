@@ -53,6 +53,8 @@ const items = ref<InboxItem[]>([]);
 const analysisMd = ref("");
 const audioFiles = ref<PlayableFile[]>([]);
 const error = ref("");
+// False until the first reload settles, so an empty pane reads "Loading…".
+const loaded = ref(false);
 const section = ref<"transcript" | "summary" | "items">("transcript");
 const find = ref("");
 const speakerFilter = ref("");
@@ -223,36 +225,48 @@ async function purgeThis(): Promise<void> {
 
 async function reload(): Promise<void> {
   error.value = "";
-  try {
-    const [next, spoken, page] = await Promise.all([
-      api().getSession(props.id),
-      api().sessionTranscript(props.id).catch((e: unknown) => {
-        if (e && typeof e === "object" && "status" in e && (e as { status: number }).status === 404) return null;
-        throw e;
-      }),
-      api().listItems({ source_ref: props.id, limit: 100 }),
-    ]);
-    detail.value = next;
-    transcript.value = spoken;
-    items.value = page.items;
-    analysisMd.value = "";
-    if (next.analysis_path) {
-      try {
-        analysisMd.value = (await api().readFile(next.analysis_path)).content;
-      } catch {
-        analysisMd.value = "";
-      }
-    }
-    // Re-sign the audio only when the recording's file list changed (first
-    // load, reprocess, a new chunk). A plain detail refresh keeps playing.
-    const layout = (spoken?.files ?? []).map((f) => `${f.index}:${f.audio_file}`).join("|");
-    if (layout !== audioLayout || !audioFiles.value.length) {
-      audioLayout = layout;
-      await reloadAudio();
-    }
-  } catch (e) {
+  // Each part renders as soon as it arrives: the transcript must not wait
+  // for the (slower) detail, and nothing waits for the analysis note.
+  const fail = (e: unknown) => {
     error.value = errorText(e);
-  }
+  };
+  const spokenTask = api()
+    .sessionTranscript(props.id)
+    .catch((e: unknown) => {
+      if (e && typeof e === "object" && "status" in e && (e as { status: number }).status === 404) return null;
+      throw e;
+    })
+    .then(async (spoken) => {
+      transcript.value = spoken;
+      // Re-sign the audio only when the recording's file list changed (first
+      // load, reprocess, a new chunk). A plain detail refresh keeps playing.
+      const layout = (spoken?.files ?? []).map((f) => `${f.index}:${f.audio_file}`).join("|");
+      if (layout !== audioLayout || !audioFiles.value.length) {
+        audioLayout = layout;
+        await reloadAudio();
+      }
+    }, fail);
+  const detailTask = api()
+    .getSession(props.id)
+    .then(async (next) => {
+      detail.value = next;
+      let md = "";
+      if (next.analysis_path) {
+        try {
+          md = (await api().readFile(next.analysis_path)).content;
+        } catch {
+          md = "";
+        }
+      }
+      analysisMd.value = md;
+    }, fail);
+  const itemsTask = api()
+    .listItems({ source_ref: props.id, limit: 100 })
+    .then((page) => {
+      items.value = page.items;
+    }, fail);
+  await Promise.all([spokenTask, detailTask, itemsTask]);
+  loaded.value = true;
 }
 
 let audioLayout = "";
@@ -699,7 +713,7 @@ onBeforeUnmount(() => {
             class="col pawn-scroll q-pa-sm"
             @scroll="onTranscriptScroll"
           >
-            <div v-if="!transcript" class="text-muted">No transcript yet.</div>
+            <div v-if="!transcript" class="text-muted">{{ loaded ? "No transcript yet." : "Loading…" }}</div>
             <div v-else-if="!visibleTurns.length" class="text-muted">No matching turns.</div>
             <div v-for="turn in visibleTurns" :key="turn.id" class="turn row no-wrap">
               <div class="meta column items-end">

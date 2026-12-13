@@ -11,6 +11,7 @@ import hashlib
 import logging
 import re
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 from urllib.parse import urlsplit, urlunsplit
@@ -64,6 +65,8 @@ _PREP_RUNNING = frozenset({"queued", "running"})
 _RANGE_MAX_DAYS = 14
 _EVENT_CACHE: dict[str, tuple[str, dict[str, Any]]] = {}
 _EVENT_CACHE_LOCK = threading.Lock()
+# Parallel S3 reads when the cache is cold (botocore keeps 10 connections).
+_READ_WORKERS = 8
 _LOCAL_DT_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2})(?::\d{2})?)?$")
 
 
@@ -822,13 +825,50 @@ def _name_day(key: str) -> str:
     return match.group(1) if match else ""
 
 
+def _is_cached(key: str, etag: Optional[str]) -> bool:
+    if not etag:
+        return False
+    with _EVENT_CACHE_LOCK:
+        hit = _EVENT_CACHE.get(key)
+    return hit is not None and hit[0] == etag
+
+
+def _read_events(
+    store: Any, listed: list[tuple[str, Optional[str]]]
+) -> list[Optional[dict[str, Any]]]:
+    """Parse every listed note in order; uncached notes are read in parallel.
+
+    A cold cache (after a restart) used to cost one sequential S3 GET per
+    event note on every session page and list.
+    """
+    misses = [i for i, (key, etag) in enumerate(listed) if not _is_cached(key, etag)]
+    results: list[Optional[dict[str, Any]]] = [None] * len(listed)
+    if len(misses) > 1:
+        with ThreadPoolExecutor(max_workers=min(_READ_WORKERS, len(misses))) as pool:
+            fetched = pool.map(lambda i: _read_event(store, *listed[i]), misses)
+            for i, ev in zip(misses, fetched):
+                results[i] = ev
+        done = set(misses)
+    else:
+        done = set()
+    for i, (key, etag) in enumerate(listed):
+        if i not in done:
+            results[i] = _read_event(store, key, etag)
+    return results
+
+
 def _load_events(cfg: Any, store: Any) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
-    for key, etag in _list_event_meta(cfg, store):
-        ev = _read_event(store, key, etag)
-        if ev is not None:
-            out.append(ev)
-    return out
+    listed = _list_event_meta(cfg, store)
+    return [ev for ev in _read_events(store, listed) if ev is not None]
+
+
+def warm_event_cache(cfg: Any) -> int:
+    """Read every event note once so the first portal page is not cold."""
+    try:
+        return len(_load_events(cfg, vault_store_from_config(cfg)))
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("event cache warm-up failed: %s", exc)
+        return 0
 
 
 def find_event_by_id(cfg: Any, event_id: str, *, store: Any = None) -> dict[str, Any]:
@@ -1563,8 +1603,7 @@ def list_events(
             kept.append((key, etag))
         listed = kept
     out: list[dict[str, Any]] = []
-    for key, etag in listed:
-        ev = _read_event(store, key, etag)
+    for ev in _read_events(store, listed):
         if ev is None:
             continue
         day = ev.get("day") or day_from_local(ev.get("start") or "")

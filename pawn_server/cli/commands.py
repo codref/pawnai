@@ -1596,6 +1596,11 @@ def serve(
         )
         server = _Server(uv_config)
 
+        # Session pages and lists look up linked planner events; read the
+        # event notes once now so the first portal load is not cold.
+        from pawn_server.core.planner import warm_event_cache  # noqa: PLC0415
+
+        warm_task = asyncio.create_task(asyncio.to_thread(warm_event_cache, cfg))
         # Portal full-text file index: background reconcile next to the API.
         from pawn_server.core.file_index import run_index_loop  # noqa: PLC0415
 
@@ -1617,7 +1622,7 @@ def serve(
         from pawn_agent.core.session_lifecycle import run_session_trash_loop  # noqa: PLC0415
 
         trash_task = asyncio.create_task(run_session_trash_loop(cfg))
-        background = [index_task, drops_task, media_task, effects_task, trash_task]
+        background = [warm_task, index_task, drops_task, media_task, effects_task, trash_task]
         # Backups: full archives on backup.cron (docs/BACKUP.md).
         if with_backup:
             from pawn_server.core.backup.loop import run_backup_loop  # noqa: PLC0415

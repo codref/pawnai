@@ -237,6 +237,34 @@ def test_event_cache_invalidates_on_vault_event(env: SimpleNamespace) -> None:
     assert fresh[0]["title"] == "Refreshed"
 
 
+def test_cold_event_cache_reads_notes_in_parallel(env: SimpleNamespace) -> None:
+    """A cold cache reads every note once (in a pool) and keeps listing order."""
+    import threading
+
+    for hour in range(8, 14):
+        upsert_event(
+            env.cfg, title=f"Meet {hour}", start=f"2026-11-27T{hour:02d}:00", store=env.store
+        )
+    clear_event_cache()
+    reads: list[str] = []
+    threads: set[int] = set()
+    original = env.store.read
+
+    def _read(key: str) -> str:
+        reads.append(key)
+        threads.add(threading.get_ident())
+        return original(key)
+
+    env.store.read = _read  # type: ignore[method-assign]
+    events = list_events(env.cfg, store=env.store)
+    assert [e["title"] for e in events] == [f"Meet {h}" for h in range(8, 14)]
+    assert sorted(reads) == sorted(set(reads)) and len(reads) == 6
+    assert threading.get_ident() not in threads
+    reads.clear()
+    assert len(list_events(env.cfg, store=env.store)) == 6
+    assert reads == []
+
+
 def test_plan_section_and_prep_job_status(env: SimpleNamespace) -> None:
     ev = upsert_event(
         env.cfg,
