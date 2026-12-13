@@ -1028,6 +1028,11 @@ from pawn_server.core.browser_api import build_router as _build_browser_router  
 
 app.include_router(_build_browser_router(_get_cfg, _require_token))
 
+# Browser extension: package download, installs, version check — docs/BROWSER_CAPTURE.md.
+from pawn_server.core.extension_api import build_router as _build_extension_router  # noqa: E402
+
+app.include_router(_build_extension_router(_get_cfg, _require_token))
+
 # Library: saved articles, tags, collections, narrations — docs/LIBRARY.md.
 from pawn_server.core.library_api import build_router as _build_library_router  # noqa: E402
 
