@@ -60,13 +60,19 @@ import {
   type SchedulerDiagnostics,
   type ConfigDiagnostics,
   type StorageHealth,
+  type AnalyticsCall,
+  type AnalyticsCallsQuery,
+  type AnalyticsPayload,
+  type AnalyticsRange,
   type BackupsPayload,
   type ExtensionOverview,
   type AnnotationListParams,
   type AnnotationPatch,
   type Chat,
   type ChatCreate,
+  type ChatArchiveState,
   type ChatDetail,
+  type ChatResource,
   type ChatListParams,
   type ChatPatch,
   type ChatStreamHandlers,
@@ -352,8 +358,19 @@ export class HttpApi implements PortalApi {
     return this.json<Chat>("POST", "/v1/portal/chats", body);
   }
 
-  getChat(id: string): Promise<ChatDetail> {
-    return this.json<ChatDetail>("GET", `/v1/portal/chats/${encodeURIComponent(id)}`);
+  getChat(id: string, opts: { includeArchived?: boolean } = {}): Promise<ChatDetail> {
+    return this.json<ChatDetail>(
+      "GET",
+      `/v1/portal/chats/${encodeURIComponent(id)}${opts.includeArchived ? "?include_archived=true" : ""}`,
+    );
+  }
+
+  archiveChatMessages(id: string, before: string): Promise<ChatArchiveState & { archived: number }> {
+    return this.json("POST", `/v1/portal/chats/${encodeURIComponent(id)}/archive`, { before });
+  }
+
+  unarchiveChatMessages(id: string): Promise<ChatArchiveState & { restored: number }> {
+    return this.json("POST", `/v1/portal/chats/${encodeURIComponent(id)}/unarchive`, {});
   }
 
   patchChat(id: string, body: ChatPatch): Promise<Chat> {
@@ -815,6 +832,18 @@ export class HttpApi implements PortalApi {
 
   settingsStorage(refresh = false): Promise<StorageHealth> {
     return this.json<StorageHealth>("GET", `/v1/portal/settings/storage${refresh ? "?refresh=true" : ""}`);
+  }
+
+  settingsAnalytics(range: AnalyticsRange, refresh = false): Promise<AnalyticsPayload> {
+    const q = new URLSearchParams({ range });
+    if (refresh) q.set("refresh", "true");
+    return this.json<AnalyticsPayload>("GET", `/v1/portal/settings/analytics?${q}`);
+  }
+
+  settingsAnalyticsCalls(q: AnalyticsCallsQuery): Promise<{ kind: "llm" | "tool"; items: AnalyticsCall[] }> {
+    const params = new URLSearchParams();
+    for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== null && v !== "") params.set(k, String(v));
+    return this.json("GET", `/v1/portal/settings/analytics/calls?${params}`);
   }
 
   settingsBackups(): Promise<BackupsPayload> {
@@ -1436,6 +1465,14 @@ export class HttpApi implements PortalApi {
 
   emergenceCouncil(id: string): Promise<{ started: string }> {
     return this.json("POST", `/v1/emergence/subjects/${encodeURIComponent(id)}/council`);
+  }
+
+  async chatResources(id: string): Promise<ChatResource[]> {
+    const body = await this.json<{ data: ChatResource[] }>(
+      "GET",
+      `/v1/portal/chats/${encodeURIComponent(id)}/resources`,
+    );
+    return body.data;
   }
 
   async chatMessagesSince(id: string, afterSeq: number): Promise<Message[]> {

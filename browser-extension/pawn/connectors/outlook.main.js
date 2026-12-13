@@ -22,6 +22,10 @@
   if (window[KEY]) return;
 
   const MAX_LISTS = 80;
+  // Pages walked each way at most (the server keeps ranges near today too):
+  // a wrong year must not page Outlook for minutes.
+  const MAX_WEEKS_BACK = 10;
+  const MAX_WEEKS_AHEAD = 27;
   const state = {
     lists: [], // {seq, at, events: [...]}
     details: new Map(), // id -> event
@@ -291,8 +295,12 @@
       }
       const week0 = mondayOf(new Date());
       const offsetOf = (d) => Math.floor((mondayOf(d) - week0) / (7 * 86400000) + 0.01);
-      const lo = Math.min(0, offsetOf(from));
-      const hi = Math.max(0, offsetOf(to));
+      const lo = Math.max(-MAX_WEEKS_BACK, Math.min(0, offsetOf(from)));
+      const hi = Math.min(MAX_WEEKS_AHEAD, Math.max(0, offsetOf(to)));
+      if (offsetOf(to) < -MAX_WEEKS_BACK || offsetOf(from) > MAX_WEEKS_AHEAD) {
+        throw new Error(`range ${args.from} … ${args.to} is too far from this week (wrong year?)`);
+      }
+      if (lo > offsetOf(from) || hi < offsetOf(to)) warnings.push("range clipped to the weeks near today");
       const covered = new Set();
       const coverWeek = (k) => {
         for (let i = 0; i < 7; i++) covered.add(isoDay(addDays(week0, 7 * k + i)));

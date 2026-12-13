@@ -409,6 +409,51 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
 
         return await asyncio.to_thread(config_payload, cfg)
 
+    @router.get("/analytics")
+    async def settings_analytics(
+        range: str = "7d", refresh: bool = False, cfg: Any = Depends(get_cfg)
+    ) -> dict:
+        from pawn_server.core.analytics import RANGES, cached_payload  # noqa: PLC0415
+
+        if range not in RANGES:
+            raise HTTPException(422, f"range must be one of {', '.join(RANGES)}")
+        return await asyncio.to_thread(cached_payload, cfg, range, refresh=refresh)
+
+    @router.get("/analytics/calls")
+    async def settings_analytics_calls(
+        kind: str = "llm",
+        range: str = "7d",
+        model: Optional[str] = None,
+        source: Optional[str] = None,
+        purpose: Optional[str] = None,
+        tool: Optional[str] = None,
+        run_id: Optional[str] = None,
+        conversation: Optional[str] = None,
+        failed: bool = False,
+        limit: int = 100,
+        cfg: Any = Depends(get_cfg),
+    ) -> dict:
+        from pawn_server.core.analytics import RANGES, calls_payload  # noqa: PLC0415
+
+        if kind not in ("llm", "tool"):
+            raise HTTPException(422, "kind must be llm or tool")
+        if range not in RANGES:
+            raise HTTPException(422, f"range must be one of {', '.join(RANGES)}")
+        return await asyncio.to_thread(
+            calls_payload,
+            cfg,
+            kind=kind,
+            range_key=range,
+            model=model,
+            source=source,
+            purpose=purpose,
+            tool=tool,
+            run_id=run_id,
+            conversation=conversation,
+            failed=failed,
+            limit=limit,
+        )
+
     @router.get("/storage")
     async def settings_storage(refresh: bool = False, cfg: Any = Depends(get_cfg)) -> dict:
         from pawn_server.core.storage_health import storage_payload  # noqa: PLC0415

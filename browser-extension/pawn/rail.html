@@ -12,33 +12,86 @@
       <span class="mark" aria-hidden="true">♟</span>
       <span class="brand">PAWN<em>//</em>COMPANION</span>
       <span id="status" class="status is-off" title="Server"></span>
-      <button id="btn-settings" class="icon" title="Settings" aria-expanded="false">⚙</button>
+      <button id="btn-theme" class="icon" title="Theme" aria-label="Switch theme">◐</button>
+      <button id="btn-settings" class="icon" title="Setup, activity and metrics" aria-expanded="false" aria-controls="overlay">⚙</button>
     </header>
 
-    <section id="settings" class="settings" hidden>
-      <label>Server URL <input id="server-url" type="url" placeholder="http://127.0.0.1:8000" /></label>
-      <label>API token <input id="api-token" type="password" placeholder="api.token from pawnai.yaml" /></label>
-      <label>Portal URL <input id="portal-url" type="url" placeholder="(server)/portal/" /></label>
-      <label class="check"><input id="popover" type="checkbox" /> Show the bar when I select text</label>
-      <label class="check"><input id="quiet-here" type="checkbox" /> …but not on <span id="quiet-host">this site</span></label>
-      <div id="lend-row">
-        <label class="check"><input id="lend" type="checkbox" /> Lend this browser to Pawn (Outlook calendar, Copilot)</label>
-        <p id="lend-status" class="hint"></p>
+    <div id="overlay" class="overlay" hidden>
+      <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="ov-title">
+        <header class="ov-top">
+          <span class="mark" aria-hidden="true">⚙</span>
+          <span id="ov-title" class="brand">SETUP</span>
+          <div class="seg" role="radiogroup" aria-label="Theme" title="Theme">
+            <button type="button" data-theme-pick="auto" role="radio" aria-checked="false" title="Follow the system">Auto</button>
+            <button type="button" data-theme-pick="light" role="radio" aria-checked="false" title="Light">☀</button>
+            <button type="button" data-theme-pick="dark" role="radio" aria-checked="false" title="Dark">☾</button>
+          </div>
+          <button id="ov-close" class="icon" title="Close (Esc)" aria-label="Close">✕</button>
+        </header>
+        <h2 class="tabs ov-tabs" role="tablist">
+          <button id="ovtab-setup" class="tab on" role="tab" aria-selected="true" aria-controls="ov-setup">SETUP</button>
+          <button id="ovtab-activity" class="tab" role="tab" aria-selected="false" aria-controls="ov-activity">ACTIVITY <span id="activity-count" class="count"></span></button>
+          <button id="ovtab-metrics" class="tab" role="tab" aria-selected="false" aria-controls="ov-metrics">METRICS</button>
+        </h2>
+
+        <section id="ov-setup" class="ov-pane settings" role="tabpanel">
+          <fieldset>
+            <legend>Server</legend>
+            <label>Server URL <input id="server-url" type="url" placeholder="http://127.0.0.1:8000" /></label>
+            <label>API token <input id="api-token" type="password" placeholder="api.token from pawnai.yaml" /></label>
+            <label>Portal URL <input id="portal-url" type="url" placeholder="(server)/portal/" /></label>
+          </fieldset>
+          <fieldset>
+            <legend>Selection bar</legend>
+            <label class="check"><input id="popover" type="checkbox" /> Show the bar when I select text</label>
+            <label class="check"><input id="quiet-here" type="checkbox" /> …but not on <span id="quiet-host">this site</span></label>
+          </fieldset>
+          <fieldset id="lend-row">
+            <legend>Connectors</legend>
+            <label class="check"><input id="lend" type="checkbox" /> Lend this browser to Pawn (Outlook calendar, Copilot)</label>
+            <p id="lend-status" class="hint"></p>
+          </fieldset>
+          <div class="row">
+            <button id="btn-save-settings" class="go">Save</button>
+            <span id="settings-msg" class="hint"></span>
+          </div>
+          <p id="version" class="hint mono"></p>
+        </section>
+
+        <section id="ov-activity" class="ov-pane activity" role="tabpanel" hidden>
+          <div class="toolbar">
+            <input id="activity-q" class="search" type="search" placeholder="Filter lines…" />
+            <select id="activity-level" title="Level">
+              <option value="all">All</option>
+              <option value="warn">Warn + error</option>
+              <option value="error">Errors</option>
+            </select>
+          </div>
+          <div class="toolbar">
+            <label class="check"><input id="activity-newest" type="checkbox" checked /> Newest first</label>
+            <span id="activity-shown" class="hint mono"></span>
+            <span class="spacer"></span>
+            <button type="button" id="activity-copy">Copy</button>
+            <button type="button" id="activity-clear">Clear</button>
+          </div>
+          <ol id="activity-list" class="activity-list"></ol>
+        </section>
+
+        <section id="ov-metrics" class="ov-pane metrics" role="tabpanel" hidden>
+          <div class="toolbar">
+            <span id="metrics-at" class="hint mono"></span>
+            <span class="spacer"></span>
+            <button type="button" id="metrics-refresh">Refresh</button>
+          </div>
+          <div id="metrics" class="cards"></div>
+          <div class="card wide">
+            <h3>Activity · last 24 h</h3>
+            <div id="spark" class="spark" aria-label="Activity per hour, last 24 hours"></div>
+            <div class="spark-axis mono"><span>-24h</span><span>-12h</span><span>now</span></div>
+          </div>
+        </section>
       </div>
-      <div class="row">
-        <button id="btn-save-settings" class="go">Save</button>
-        <span id="settings-msg" class="hint"></span>
-      </div>
-      <p id="version" class="hint mono"></p>
-      <details id="activity" class="activity">
-        <summary>Activity <span id="activity-count" class="hint"></span></summary>
-        <div class="row">
-          <button type="button" id="activity-copy">Copy</button>
-          <button type="button" id="activity-clear">Clear</button>
-        </div>
-        <ol id="activity-list" class="activity-list"></ol>
-      </details>
-    </section>
+    </div>
 
     <p id="notice" class="notice" hidden></p>
 

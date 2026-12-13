@@ -3,6 +3,9 @@
 Vault writes happen in a tool subprocess, so the parent only sees stdout.
 Success lines from ``note_write``, ``note_append``, ``task_update``, and
 ``session_analyze --save`` are stable; this module parses those.
+
+The write journal (``pawn_agent/core/run_writes.py``) is now the primary
+source and covers every tool; this parse is the fallback when it is off.
 """
 
 from __future__ import annotations

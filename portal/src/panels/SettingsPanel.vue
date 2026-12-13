@@ -17,6 +17,7 @@ import SegmentedControl from "@/components/SegmentedControl.vue";
 import SchedulerActivity from "@/components/settings/SchedulerActivity.vue";
 import ConfigView from "@/components/settings/ConfigView.vue";
 import StorageHealth from "@/components/settings/StorageHealth.vue";
+import AnalyticsView from "@/components/settings/AnalyticsView.vue";
 import BackupsView from "@/components/settings/BackupsView.vue";
 import SkillsView from "@/components/settings/SkillsView.vue";
 import ExtensionView from "@/components/settings/ExtensionView.vue";
@@ -44,9 +45,9 @@ const body = ref<HTMLElement | null>(null);
 const flashPath = ref("");
 
 /** Pages that are not a settings_registry group. */
-const LOCAL_PAGES = new Set(["appearance", "skills", "status", "storage", "backups", "activity", "config"]);
+const LOCAL_PAGES = new Set(["appearance", "skills", "status", "analytics", "storage", "backups", "activity", "config"]);
 /** Diagnostics pages rendered by a child component with a refresh(). */
-const DIAG_PAGES = new Set(["extension", "skills", "storage", "backups", "activity", "config"]);
+const DIAG_PAGES = new Set(["extension", "skills", "analytics", "storage", "backups", "activity", "config"]);
 
 watch(group, (g) => {
   saveString("settings.group", g);
@@ -83,6 +84,7 @@ const GROUP_HINTS: Record<string, string> = {
   browser: "Trail, the browsing history from the browser companion: on/off, retention, never-record list.",
   speech: "Narration voices, XTTS-v2 (cloned voices, licence) and Kokoro.",
   status: "Server version, database migration and queues.",
+  analytics: "Tokens, models, tool calls, agent runs, jobs and browser activity over time.",
   activity: "Schedules, fires, the coworker crons and background runs.",
   config: "The running configuration, credentials masked.",
   storage: "Health checks and what the database, S3 buckets and server disk hold.",
@@ -104,6 +106,7 @@ const navSections = computed<{ title: string; entries: NavEntry[] }[]>(() => [
           title: "Diagnostics",
           entries: [
             { id: "status", label: "Status" },
+            { id: "analytics", label: "Usage & analytics" },
             { id: "storage", label: "Storage & health" },
             { id: "backups", label: "Backups" },
             { id: "extension", label: "Browser extension" },
@@ -373,7 +376,10 @@ async function save(f: SettingField, accepted = false): Promise<void> {
   try {
     const payload = await api().patchSettings({ [f.path]: coerce(f, drafts.value[f.path]) });
     merge(payload, otherDirty(f.path));
-    if (f.path === "agent.default") void chats.loadModels();
+    if (f.path === "agent.default") {
+      chats.setModel(String(drafts.value[f.path] ?? ""));
+      void chats.loadModels();
+    }
   } catch (e) {
     const errs = fieldErrors(e);
     if (errs) errors.value = { ...errors.value, ...errs };
@@ -386,10 +392,14 @@ async function save(f: SettingField, accepted = false): Promise<void> {
 async function reset(f: SettingField): Promise<void> {
   busy(f.path, true);
   try {
-    merge(await api().resetSetting(f.path), otherDirty(f.path));
+    const payload = await api().resetSetting(f.path);
+    merge(payload, otherDirty(f.path));
     const { [f.path]: _drop, ...rest } = errors.value;
     errors.value = rest;
-    if (f.path === "agent.default") void chats.loadModels();
+    if (f.path === "agent.default") {
+      chats.setModel(payload.catalog.background);
+      void chats.loadModels();
+    }
   } catch (e) {
     notifyError(e, `Could not reset ${f.label}`);
   } finally {
@@ -666,6 +676,11 @@ onMounted(load);
               ref="diagRef"
               @loading="(on: boolean) => (diagLoading = on)"
               @open-setting="openSetting"
+            />
+            <AnalyticsView
+              v-else-if="view === 'analytics'"
+              ref="diagRef"
+              @loading="(on: boolean) => (diagLoading = on)"
             />
             <StorageHealth
               v-else-if="view === 'storage'"

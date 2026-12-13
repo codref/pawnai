@@ -1445,6 +1445,10 @@ def serve(
 
     cfg = load_config(config)
 
+    from pawn_agent.core.usage import install as install_usage  # noqa: PLC0415
+
+    install_usage(cfg, source="background")
+
     # Configure logging from pawnai.yaml before uvicorn starts.
     # We also pin pawn_* package loggers explicitly so that uvicorn's
     # dictConfig (which resets the root logger to WARNING) does not silence them.

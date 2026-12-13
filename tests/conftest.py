@@ -35,6 +35,13 @@ def _clear_module_caches():
 
 
 @pytest.fixture(autouse=True)
+def _no_usage_ledger(monkeypatch):
+    """The usage ledger (pawn_agent/core/usage.py) stays off unless a test
+    turns it on: no hook on sallm, no flusher writing to a test DB."""
+    monkeypatch.setenv("PAWN_USAGE_DISABLED", "1")
+
+
+@pytest.fixture(autouse=True)
 def _speech_in_process(monkeypatch):
     """Tests run the speech engines in-process: a models.speech_server read
     from a real pawnai.yaml (ModelsConfig exports it) must not send them to

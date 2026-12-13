@@ -47,12 +47,23 @@ is kept.
   the portal Library.
 - **Recent**: notes from every page, newest first, with search. Click one to
   open its page (or switch to the tab that has it) and jump to the passage.
-- **Settings** (⚙): server URL, API token, portal URL (default
-  `{server}/portal/`), whether the bar shows on selection, a per-site switch to
-  keep it quiet, and **Lend this browser to Pawn** (Chrome only, see below).
+- **Setup overlay** (⚙; opens by itself until an API token is set; Esc or ✕
+  closes it). It covers the whole rail and has three tabs:
+  - **Setup**: server URL, API token, portal URL (default `{server}/portal/`),
+    whether the bar shows on selection, a per-site switch to keep it quiet,
+    and **Lend this browser to Pawn** (Chrome only, see below).
+  - **Activity**: the full-height activity log (`pawnLog`) with a text filter,
+    a level filter (all / warn + error / errors), order, Copy and Clear.
+  - **Metrics**: cards for the connection (timed round trip), the extension
+    build vs the server's, lending (device state, last op), the Trail recorder
+    (queue, last sync, dwell, denylist) and the last 24 h of activity, plus an
+    hourly bar chart; refreshed every 10 s while open.
 
 The UI follows the portal's cyberpunk skin (cyan rules, hot-pink state, mono
-labels); it goes light with the system theme.
+labels). The theme switch in the overlay header picks **Auto** (follow the
+system), **Light** or **Dark**; ◐ in the rail header flips light/dark. The
+choice is `pawnTheme` in `chrome.storage.local` (`theme.css` keys off
+`<html data-theme>`). The in-page selection bar stays dark.
 
 ## Where notes live
 
@@ -128,7 +139,7 @@ device so Pawn can read your Outlook calendar and ask Microsoft 365 Copilot in
 your own signed-in session. The page scripts (`connectors/*.main.js`) are
 manifest content scripts in the MAIN world at `document_start`, and
 `connectors/device.js` runs in the service worker. Chrome / Edge only. See
-[CONNECTORS.md](CONNECTORS.md). Settings → **Activity** in the rail lists what
+[CONNECTORS.md](CONNECTORS.md). ⚙ → **Activity** in the rail lists what
 the extension did for Pawn (also in the portal's Browser extension page); see
 [CONNECTORS.md](CONNECTORS.md#activity-log).
 
@@ -144,7 +155,7 @@ online or not, and **Reload** asks an install to call `chrome.runtime.reload()`
 on its next report, after you unpacked the new files over its folder (or, when
 it is loaded straight from the checkout, right away). "Latest" compares file
 hashes (same rule in `extension_dist.files_hash` and `device.js`), so an edit
-without a version bump still shows. The rail's settings line says when the
+without a version bump still shows. The rail's Setup tab (and Metrics) say when the
 server has a newer build. Installs live in `{state_dir}/extension/installs.json`;
 logic in `pawn_server/core/extension_dist.py` (its `_TOP_FILES` must list the
 rail's top-level files), routes in `extension_api.py` (`/v1/portal/extension*`),

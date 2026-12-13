@@ -66,6 +66,8 @@ class CatalogEntry:
     reasoning: Optional[str] = None
     route: Optional[str] = None
     vision: bool = False
+    price_input: Optional[float] = None
+    price_output: Optional[float] = None
 
     def selection(self) -> ModelSelection:
         return ModelSelection(
@@ -305,8 +307,11 @@ def public_catalog(cfg: Any) -> dict[str, Any]:
     entries = catalog_entries(cfg)
     default_id = default_selection(cfg).catalog_id
     background = get_background_model(cfg) or default_id
+    # The Settings / ``/model`` choice is the default for clients too; the
+    # yaml ``agent.default`` only seeds it.
     return {
-        "default": default_id,
+        "default": background,
+        "configured_default": default_id,
         "background": background,
         "models": [_public_model(entry) for entry in entries],
     }
@@ -532,6 +537,8 @@ def _catalog_from_providers(cfg: Any, providers: dict[str, Any]) -> list[Catalog
                     ),
                     route=_choice(getattr(provider, "route", None), _ROUTES, "route"),
                     vision=bool(getattr(item, "vision", False)),
+                    price_input=getattr(item, "price_input", None),
+                    price_output=getattr(item, "price_output", None),
                 )
             )
     if not entries:

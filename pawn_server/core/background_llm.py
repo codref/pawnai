@@ -56,12 +56,16 @@ def complete_text(cfg: Any, messages: list[dict], *, session: str, vision: bool 
     headers = completion_headers(selection, session)
     if headers:
         extra["extra_headers"] = headers
-    result = complete(
-        model=selection.litellm_model,
-        messages=messages,
-        api_base=selection.api_base,
-        **extra,
-    )
+    from pawn_agent.core.usage import ensure_installed, usage_scope  # noqa: PLC0415
+
+    ensure_installed(cfg)
+    with usage_scope(purpose=session, model=selection.catalog_id):
+        result = complete(
+            model=selection.litellm_model,
+            messages=messages,
+            api_base=selection.api_base,
+            **extra,
+        )
     return str(result.get("content") or "")
 
 

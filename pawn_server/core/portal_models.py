@@ -78,6 +78,8 @@ class PortalMessage(Base):
     run_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     model: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # Set by "/archive <date>": hidden from the chat view, still searchable.
+    archived_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
 
 class PortalClip(Base):

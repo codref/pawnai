@@ -10,6 +10,7 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from datetime import date
 from typing import Any
 
 import pytest
@@ -113,6 +114,8 @@ def _runner(result: dict[str, Any], calls: list | None = None):
 
 # ── Validation ────────────────────────────────────────────────────────────────
 
+TODAY = date(2026, 12, 13)
+
 
 def test_validate_call_accepts_and_cleans() -> None:
     clean = validate_call(
@@ -120,7 +123,8 @@ def test_validate_call_accepts_and_cleans() -> None:
             "connector": "Outlook",
             "op": "calendar.range",
             "args": {"from": "2026-12-14", "to": "2026-12-20"},
-        }
+        },
+        today=TODAY,
     )
     assert clean == {
         "connector": "outlook",
@@ -159,7 +163,29 @@ def test_validate_call_accepts_and_cleans() -> None:
 )
 def test_validate_call_rejects(raw: dict[str, Any]) -> None:
     with pytest.raises(ConnectorError):
-        validate_call(raw)
+        validate_call(raw, today=TODAY)
+
+
+def test_validate_call_keeps_ranges_near_today() -> None:
+    # A wrong year would have the extension page Outlook back a year, week by week.
+    with pytest.raises(ConnectorError, match="today is 2026-12-13"):
+        validate_call(
+            {
+                "connector": "outlook",
+                "op": "calendar.range",
+                "args": {"from": "2025-12-14", "to": "2025-12-14"},
+            },
+            today=TODAY,
+        )
+    clipped = validate_call(
+        {
+            "connector": "outlook",
+            "op": "calendar.range",
+            "args": {"from": "2026-10-01", "to": "2026-10-20"},
+        },
+        today=TODAY,
+    )
+    assert clipped["args"] == {"from": "2026-10-12", "to": "2026-10-20"}
 
 
 def test_device_command_tool_uses_connector_validation() -> None:

@@ -317,6 +317,9 @@ class SallmChatSession:
             return str(result or "")
 
         self.last_vault_paths = vault_paths_from_steps(result.get("steps"))
+        from pawn_agent.core.usage import record_tool_calls  # noqa: PLC0415
+
+        record_tool_calls(result, skill=pin_skill)
         metrics = result.get("metrics")
         if isinstance(metrics, dict):
             self.last_metrics = dict(metrics)

@@ -1,12 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import type { Annotation, Board, Chat, ChatSort, Clip, FileHit, FolderNode, SearchResults, TagNode } from "@/api";
+import { computed, onMounted, ref, watch } from "vue";
+import type { Board, Chat, ChatSort, Clip, FileHit, FolderNode, TagNode } from "@/api";
 import { api } from "@/api";
-import { useAnnotationsStore } from "@/stores/annotations";
 import { useChatsStore, type ChatView } from "@/stores/chats";
-import { useFilesStore } from "@/stores/files";
 import { useTabsStore } from "@/stores/tabs";
-import { closeRef, openChat, openClip, openFile, openSession } from "@/router";
+import { closeRef, openChat, openClip } from "@/router";
 import { confirmAction, promptText } from "@/lib/dialogs";
 import { DND_BOARD, DND_CHAT, DND_FILE, DND_FOLDER, draggedKeys, hasType, leftElement } from "@/lib/dnd";
 import { SIDEBAR_TYPES, kindShown, mergeItems, type SidebarKind } from "@/lib/sidebarTypes";
@@ -15,11 +13,11 @@ import type { SegmentOption } from "@/lib/segment";
 import { useComposerStore } from "@/stores/composer";
 import { notifyError } from "@/lib/errors";
 import { loadJson, saveJson } from "@/lib/storage";
-import { fullTime, relativeTime } from "@/lib/time";
-import { colorOf } from "@/lib/highlights";
-import { openPreview } from "@/lib/linkPreview";
+import { relativeTime } from "@/lib/time";
+import { clipTarget, fileHitIcon, openFileHit as openHit } from "@/lib/searchHits";
+import { useSearchStore } from "@/stores/search";
 import type { TreeItem } from "@/lib/tree";
-import { vTarget, type Target } from "@/lib/targets";
+import { vTarget } from "@/lib/targets";
 import { useBoardsStore } from "@/stores/boards";
 import { useStylesStore } from "@/stores/styles";
 import { headerAccent, headerBackground, swatchVar } from "@/lib/palette";
@@ -33,7 +31,6 @@ import SelectionBar from "./SelectionBar.vue";
 import TreeList from "./TreeList.vue";
 
 const chats = useChatsStore();
-const files = useFilesStore();
 const tabs = useTabsStore();
 const boards = useBoardsStore();
 const styles = useStylesStore();
@@ -80,115 +77,11 @@ function openNewBoard(folderId: string | null = null, tags: string[] = []): void
 }
 onMounted(() => void boards.refresh());
 
-// ── search ───────────────────────────────────────────────────────────────
-const query = ref("");
-const results = ref<SearchResults | null>(null);
-const searching = ref(false);
-let searchTimer: ReturnType<typeof setTimeout> | undefined;
-let searchSeq = 0;
-
-watch(query, (raw) => {
-  // Quasar's `clearable` sets the model to null, not "".
-  const q = raw ?? "";
-  clearTimeout(searchTimer);
-  if (!q.trim()) {
-    searchSeq++; // drop any in-flight search so it can't repopulate results
-    results.value = null;
-    searching.value = false;
-    return;
-  }
-  searchTimer = setTimeout(async () => {
-    const seq = ++searchSeq;
-    searching.value = true;
-    try {
-      const res = await api().search(q.trim());
-      if (seq === searchSeq) results.value = res;
-    } catch (e) {
-      notifyError(e, "Search failed");
-    } finally {
-      if (seq === searchSeq) searching.value = false;
-    }
-  }, 250);
-});
-// Ctrl/Cmd+K focuses search from anywhere.
-const searchInput = ref<{ focus: () => void; select?: () => void } | null>(null);
-function onGlobalKey(ev: KeyboardEvent): void {
-  if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.key.toLowerCase() === "k") {
-    ev.preventDefault();
-    searchInput.value?.focus();
-    searchInput.value?.select?.();
-  }
-}
-onMounted(() => window.addEventListener("keydown", onGlobalKey));
-onBeforeUnmount(() => {
-  clearTimeout(searchTimer);
-  window.removeEventListener("keydown", onGlobalKey);
-});
-
+// ── search lives in the header (components/GlobalSearch.vue) ────────────
+const search = useSearchStore();
 function searchTag(path: string): void {
-  query.value = `#${path} `;
-  searchInput.value?.focus();
+  search.searchTag(path);
 }
-
-const FILE_ICONS: Record<string, string> = {
-  markdown: ICONS.markdown,
-  pdf: ICONS.pdf,
-  docx: ICONS.doc,
-  image: ICONS.image,
-  audio: "audiotrack",
-};
-function fileHitIcon(kind: string): string {
-  return FILE_ICONS[kind] ?? "insert_drive_file";
-}
-
-function dirOf(key: string): string {
-  const i = key.lastIndexOf("/");
-  return i > 0 ? key.slice(0, i) : "";
-}
-
-function openHit(hit: FileHit, pin = false): void {
-  files.markSeen(hit.key);
-  openFile(hit.key, { pin });
-}
-
-/** Open what an annotation is on and scroll to its highlight. */
-function openAnnotation(a: Annotation): void {
-  const annotations = useAnnotationsStore();
-  if (a.target_kind === "file") openFile(a.target_ref);
-  else if (a.target_kind === "clip") openClip(a.target_ref);
-  else if (a.target_kind === "web") {
-    // A note dropped from the browser companion: open the page in the reader,
-    // which paints its notes; the focus request below scrolls to this one.
-    openPreview(a.target_ref);
-  } else if (a.target_kind === "message" && a.context?.chat_id) {
-    openChat(a.context.chat_id);
-    chats.requestFocus(a.context.chat_id, a.target_ref);
-  } else if (a.side_chat_id) {
-    openChat(a.side_chat_id);
-    return;
-  } else {
-    notifyError(new Error("Its target is gone"), "Cannot open annotation");
-    return;
-  }
-  annotations.requestFocus(a.id);
-}
-
-function annotationWhere(a: Annotation): string {
-  const label = a.context?.label || a.target_ref.split("/").pop() || a.target_ref;
-  const kind = a.target_kind === "message" ? "chat" : a.target_kind;
-  return `${kind} · ${label}`;
-}
-
-const resultCount = computed(() =>
-  results.value
-    ? results.value.chats.length +
-      results.value.messages.length +
-      (results.value.files?.length ?? 0) +
-      results.value.clips.length +
-      results.value.annotations.length +
-      (results.value.sessions?.length ?? 0)
-    : 0,
-);
 
 // ── create ───────────────────────────────────────────────────────────────
 async function newChat(opts: { folder_id?: string | null; tags?: string[] } = {}): Promise<void> {
@@ -326,7 +219,7 @@ function findFolder(nodes: FolderNode[], id: string): FolderNode | null {
 const picked = ref<string[]>([]);
 const pickable = (node: TreeNode): boolean => node.kind === "chat" || node.kind === "folder" || node.kind === "board";
 watch(
-  () => [chats.view, results.value] as const,
+  () => chats.view,
   () => (picked.value = []),
 );
 
@@ -450,7 +343,7 @@ async function dropInto(ev: DragEvent, targetId: string | null): Promise<void> {
 // folders to the root.
 const rootOver = ref(false);
 function onRootDragOver(ev: DragEvent): void {
-  if (ev.defaultPrevented || chats.view !== "folders" || results.value || !acceptsChatDrag(ev)) {
+  if (ev.defaultPrevented || chats.view !== "folders" || !acceptsChatDrag(ev)) {
     rootOver.value = false;
     return;
   }
@@ -574,59 +467,12 @@ watch(archivedOpen, (open) => {
 function openClipRow(clip: Clip, pin = false): void {
   openClip(clip.id, { pin });
 }
-
-function clipTarget(c: Clip): Target {
-  return {
-    kind: "clip",
-    ref: c.id,
-    label: c.title || "Clip",
-    text: c.content_md,
-    local: [
-      ...(c.vault_key
-        ? [{ label: "Open saved note", icon: "description", run: () => openFile(c.vault_key!, { pin: true }) }]
-        : []),
-      ...(c.chat_id ? [{ label: "Open source chat", icon: "forum", run: () => openChat(c.chat_id!) }] : []),
-      { label: "Delete clip…", icon: "delete", danger: true, run: () => deleteClip(c) },
-    ],
-  };
-}
-
-async function deleteClip(c: Clip): Promise<void> {
-  const ok = await confirmAction("Delete clip", `Delete “${c.title || "Clip"}”? A note saved to the scratchpad stays.`);
-  if (!ok) return;
-  try {
-    await api().deleteClip(c.id);
-    closeRef("clip", c.id);
-    await chats.refreshClips();
-  } catch (e) {
-    notifyError(e, "Could not delete clip");
-  }
-}
 </script>
 
 <template>
   <div class="column no-wrap full-height chat-sidebar sidebar-root">
     <div class="q-pa-sm border-b">
-      <q-input
-        ref="searchInput"
-        v-model="query"
-        dense
-        outlined
-        clearable
-        placeholder="Search everything"
-        debounce="0"
-        class="search-box"
-      >
-        <template #prepend><q-icon name="search" /></template>
-        <template #append>
-          <q-spinner v-if="searching" size="16px" />
-          <span v-else-if="!query" class="kbd">Ctrl K</span>
-        </template>
-      </q-input>
-      <div v-if="query" class="text-caption text-muted q-mt-xs q-px-xs">
-        Chats, messages, files (incl. PDFs, docs, images), clips. Filter with <code>#tag</code>.
-      </div>
-      <div v-else class="row no-wrap items-center q-gutter-x-xs q-mt-xs">
+      <div class="row no-wrap items-center q-gutter-x-xs">
         <q-btn-dropdown
           split
           class="col new-btn"
@@ -657,7 +503,7 @@ async function deleteClip(c: Clip): Promise<void> {
     </div>
 
     <!-- Docked pins: the chip's flyout kept open, above the scrolling tree. -->
-    <div v-if="pinsDocked && !query" class="border-b pinned-dock">
+    <div v-if="pinsDocked" class="border-b pinned-dock">
       <div class="row items-center no-wrap q-px-sm">
         <div class="section-label col q-px-none pinned-dock-head" @click="pinsOpen = !pinsOpen">
           <q-icon :name="pinsOpen ? 'expand_more' : 'chevron_right'" size="14px" />
@@ -677,100 +523,6 @@ async function deleteClip(c: Clip): Promise<void> {
       @dragleave="onRootDragLeave"
       @drop="onRootDrop"
     >
-      <!-- Search results replace the views while a query is typed. -->
-      <div v-if="results" class="q-pa-xs search-results">
-        <div v-if="results.tags?.length" class="q-px-sm q-py-xs">
-          <span v-for="t in results.tags" :key="t" class="tag-chip">#{{ t }}</span>
-        </div>
-        <div v-if="!resultCount" class="text-caption text-muted q-pa-md text-center">Nothing matches.</div>
-
-        <template v-if="results.chats.length">
-          <div class="section-label">Chats</div>
-          <ChatRow v-for="c in results.chats" :key="c.id" :chat="c" dense />
-        </template>
-
-        <template v-if="results.files?.length">
-          <div class="section-label">Files</div>
-          <div
-            v-for="f in results.files"
-            :key="f.key"
-            class="hit"
-            :class="{ active: tabs.active?.kind === 'file' && tabs.active.ref === f.key }"
-            @click="openHit(f)"
-            @dblclick="openHit(f, true)"
-          >
-            <q-icon :name="fileHitIcon(f.kind)" class="text-muted hit-icon" />
-            <div class="col" style="min-width: 0">
-              <div class="row no-wrap items-center">
-                <span class="col ellipsis-1">{{ f.title }}</span>
-                <span v-if="f.modified" class="age">
-                  {{ relativeTime(f.modified) }}
-                  <q-tooltip :delay="600">{{ fullTime(f.modified) }}</q-tooltip>
-                </span>
-              </div>
-              <div class="text-caption text-muted ellipsis-1">{{ dirOf(f.key) || "/" }}</div>
-              <div v-if="f.snippet" class="text-caption snippet">{{ f.snippet }}</div>
-              <div v-if="f.tags.length">
-                <span v-for="t in f.tags" :key="t" class="tag-chip">#{{ t }}</span>
-              </div>
-            </div>
-          </div>
-        </template>
-
-        <template v-if="results.sessions?.length">
-          <div class="section-label">Sessions</div>
-          <div v-for="s in results.sessions" :key="s.session_id" class="hit" @click="openSession(s.session_id)">
-            <q-icon name="graphic_eq" class="text-muted hit-icon" />
-            <div class="col" style="min-width: 0">
-              <div class="row no-wrap items-center">
-                <span class="col ellipsis-1">{{ s.title }}</span>
-                <span v-if="s.created_at" class="age">{{ relativeTime(s.created_at) }}</span>
-              </div>
-              <div v-if="s.snippet" class="text-caption snippet">{{ s.snippet }}</div>
-            </div>
-          </div>
-        </template>
-
-        <template v-if="results.messages.length">
-          <div class="section-label">Messages</div>
-          <div v-for="m in results.messages" :key="m.id" class="hit" @click="openChat(m.chat_id)">
-            <q-icon :name="m.role === 'user' ? 'person' : 'smart_toy'" class="text-muted hit-icon" />
-            <div class="col" style="min-width: 0">
-              <div class="row no-wrap items-center">
-                <span class="col ellipsis-1">{{ m.chat_title || "Untitled chat" }}</span>
-                <span v-if="m.created_at" class="age">{{ relativeTime(m.created_at) }}</span>
-              </div>
-              <div class="text-caption snippet">{{ m.snippet }}</div>
-            </div>
-          </div>
-        </template>
-
-        <template v-if="results.clips.length">
-          <div class="section-label">Clips</div>
-          <div v-for="c in results.clips" :key="c.id" v-target="clipTarget(c)" class="hit" @click="openClipRow(c)">
-            <q-icon name="content_cut" class="text-muted hit-icon" />
-            <span class="col ellipsis-1">{{ c.title || "Clip" }}</span>
-            <span v-if="c.created_at" class="age">{{ relativeTime(c.created_at) }}</span>
-          </div>
-        </template>
-
-        <template v-if="results.annotations.length">
-          <div class="section-label">Annotations</div>
-          <div v-for="a in results.annotations" :key="a.id" class="hit" @click="openAnnotation(a)">
-            <span class="ann-swatch hit-icon ann-hit-swatch" :class="`ann-c-${colorOf(a.color)}`" />
-            <div class="col" style="min-width: 0">
-              <div v-if="a.anchor?.exact" class="text-caption ellipsis-1 ann-hit-quote">“{{ a.anchor.exact }}”</div>
-              <div v-if="a.body_md" class="text-caption snippet ellipsis-1">{{ a.body_md }}</div>
-              <div class="text-caption text-muted ellipsis-1">
-                <q-icon v-if="a.side_chat_id" name="forum" size="12px" />
-                {{ annotationWhere(a) }}
-              </div>
-            </div>
-          </div>
-        </template>
-      </div>
-
-      <template v-else>
         <div class="row items-center no-wrap q-px-sm q-py-xs">
           <SegmentedControl
             :model-value="chats.view"
@@ -1030,7 +782,6 @@ async function deleteClip(c: Clip): Promise<void> {
           </div>
         </q-expansion-item>
         <div class="root-drop-pad" />
-      </template>
       <div v-if="rootOver" class="drop-overlay root-drop-hint">
         <q-icon :name="ICONS.inbox" size="18px" />Drop to move to the top level
       </div>
@@ -1069,14 +820,6 @@ async function deleteClip(c: Clip): Promise<void> {
   color: var(--pawn-muted);
   margin-left: 6px;
 }
-.hit-icon.ann-hit-swatch {
-  width: 12px;
-  height: 12px;
-  margin: 3px 3px 0;
-}
-.ann-hit-quote {
-  font-style: italic;
-}
 .hit {
   display: flex;
   align-items: flex-start;
@@ -1103,13 +846,6 @@ async function deleteClip(c: Clip): Promise<void> {
   -webkit-box-orient: vertical;
   overflow: hidden;
   overflow-wrap: anywhere;
-}
-.kbd {
-  font-size: 0.68rem;
-  color: var(--pawn-muted);
-  border: 1px solid var(--pawn-border);
-  border-radius: 4px;
-  padding: 0 4px;
 }
 .new-btn :deep(.q-btn-dropdown__arrow-container) {
   padding: 0 6px;

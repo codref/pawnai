@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { useQuasar } from "quasar";
 import { api, MOCK_ENABLED } from "@/api";
 import { useAuthStore } from "@/stores/auth";
 import { useChatsStore } from "@/stores/chats";
@@ -25,7 +26,24 @@ import {
   openSpeakers,
 } from "@/router";
 import { useTabsStore } from "@/stores/tabs";
-import { loadString, saveString } from "@/lib/storage";
+import {
+  effectiveMode,
+  hideVault,
+  leftOpen,
+  leftTab,
+  leftWidth,
+  pinVault,
+  toggleVault,
+  vaultMode,
+  vaultPeek,
+  vaultPlace,
+  vaultWidth,
+  type LeftTab,
+} from "@/lib/sidebarLayout";
+import type { SegmentOption } from "@/lib/segment";
+import SegmentedControl from "@/components/SegmentedControl.vue";
+import VaultFlyout from "@/components/VaultFlyout.vue";
+import GlobalSearch from "@/components/GlobalSearch.vue";
 import { applyAppearance, cycleMode, mode, skin, skinLabel } from "@/lib/theme";
 import { pageStyle } from "@/lib/layout";
 import { ICONS } from "@/lib/icons";
@@ -53,22 +71,46 @@ let libraryTimer: ReturnType<typeof setInterval> | undefined;
 const sessions = useSessionsStore();
 const jobs = useJobsStore();
 
-const leftOpen = ref(loadString("layout.left", "1") === "1");
-const rightOpen = ref(loadString("layout.right", "1") === "1");
 const ready = ref(false);
 
-watch(leftOpen, (v) => saveString("layout.left", v ? "1" : "0"));
-watch(rightOpen, (v) => saveString("layout.right", v ? "1" : "0"));
+// ── sidebars: chats on the left, the vault where the user put it ─────────
+const $q = useQuasar();
+const narrow = computed(() => $q.screen.lt.md);
+const vaultShown = computed(() => effectiveMode(vaultMode.value, narrow.value));
+const rightDocked = computed(() => vaultPlace.value === "right" && vaultShown.value === "docked");
+const columnDocked = computed(() => vaultPlace.value === "left-column" && vaultShown.value === "docked");
+const vaultTab = computed(() => vaultPlace.value === "left-tab");
+const flyoutEdge = computed<"left" | "right" | null>(() =>
+  vaultPlace.value === "left-tab" || vaultShown.value !== "overlay"
+    ? null
+    : vaultPlace.value === "right"
+      ? "right"
+      : "left",
+);
 
-const DEFAULT_WIDTH = 300;
-function loadWidth(key: string): number {
-  const n = Number(loadString(key, String(DEFAULT_WIDTH)));
-  return Number.isFinite(n) && n >= 200 && n <= 640 ? n : DEFAULT_WIDTH;
-}
-const leftWidth = ref(loadWidth("layout.leftWidth"));
-const rightWidth = ref(loadWidth("layout.rightWidth"));
-watch(leftWidth, (v) => saveString("layout.leftWidth", String(v)));
-watch(rightWidth, (v) => saveString("layout.rightWidth", String(v)));
+const leftDrawerOpen = computed({
+  get: () => leftOpen.value || columnDocked.value,
+  set: (v: boolean) => {
+    leftOpen.value = v;
+    if (!v && columnDocked.value) hideVault();
+  },
+});
+const leftDrawerWidth = computed(() => {
+  const w = (leftOpen.value ? leftWidth.value : 0) + (columnDocked.value ? vaultWidth.value : 0);
+  return w || leftWidth.value;
+});
+const rightDrawerOpen = computed({
+  get: () => rightDocked.value,
+  set: (v: boolean) => (v ? pinVault() : hideVault()),
+});
+const leftTabs = computed<SegmentOption<LeftTab>[]>(() => [
+  { value: "chats", label: "Chats", icon: ICONS.chat },
+  { value: "vault", label: "Vault", icon: ICONS.folder, count: files.unseen.length },
+]);
+const vaultButtonIcon = computed(() => (vaultPlace.value === "right" ? ICONS.rightPanel : ICONS.folder));
+const vaultButtonOn = computed(() =>
+  vaultTab.value ? leftOpen.value && leftTab.value === "vault" : vaultShown.value === "docked" || vaultPeek.value,
+);
 
 applyAppearance();
 
@@ -130,6 +172,7 @@ function onGlobalKey(ev: KeyboardEvent): void {
     n: () => openWebNotes(),
     h: () => openTrail(),
     w: () => openBrainmap("wall"),
+    f: () => toggleVault(narrow.value),
   };
   if (!go[key]) return;
   ev.preventDefault();
@@ -176,10 +219,13 @@ function signOut(): void {
         <q-btn flat dense round :icon="ICONS.leftPanel" aria-label="Chats" @click="leftOpen = !leftOpen">
           <q-tooltip>{{ leftOpen ? "Hide" : "Show" }} chats</q-tooltip>
         </q-btn>
-        <q-toolbar-title class="text-subtitle1 brand">
+        <div class="text-subtitle1 brand q-ml-sm">
           <span class="brand-mark" aria-hidden="true">♟</span>Pawn
           <q-badge v-if="MOCK_ENABLED" color="orange" class="q-ml-sm" label="mock" />
-        </q-toolbar-title>
+        </div>
+        <div class="col row justify-center no-wrap header-search-slot">
+          <GlobalSearch v-if="ready" />
+        </div>
         <q-btn flat dense round :icon="ICONS.today" aria-label="Day" :disable="!ready" @click="openDay()">
           <q-tooltip>Day · g d</q-tooltip>
         </q-btn>
@@ -273,25 +319,53 @@ function signOut(): void {
         <q-btn v-if="!MOCK_ENABLED" flat dense round :icon="ICONS.key" aria-label="Change token" @click="signOut">
           <q-tooltip>Change token</q-tooltip>
         </q-btn>
-        <q-btn flat dense round :icon="ICONS.rightPanel" aria-label="Files" @click="rightOpen = !rightOpen">
-          <q-tooltip>{{ rightOpen ? "Hide" : "Show" }} files</q-tooltip>
+        <q-btn
+          flat
+          dense
+          round
+          :icon="vaultButtonIcon"
+          aria-label="Vault"
+          :class="{ 'vault-btn-on': vaultButtonOn }"
+          @click="toggleVault(narrow)"
+        >
+          <q-tooltip>{{ vaultButtonOn ? "Hide" : "Show" }} the vault · g f</q-tooltip>
         </q-btn>
       </q-toolbar>
     </q-header>
 
-    <q-drawer v-model="leftOpen" side="left" bordered :width="leftWidth" show-if-above>
-      <ChatSidebar v-if="ready" />
-      <ResizeHandle v-model:width="leftWidth" side="left" />
+    <q-drawer v-model="leftDrawerOpen" side="left" bordered :width="leftDrawerWidth">
+      <div class="row no-wrap full-height">
+        <div v-show="leftOpen" class="relative-position full-height column no-wrap" :style="{ width: `${leftWidth}px` }">
+          <div v-if="vaultTab" class="q-px-sm q-pt-sm left-tabs">
+            <SegmentedControl v-model="leftTab" :options="leftTabs" size="sm" stretch aria-label="Left sidebar" />
+          </div>
+          <div class="col" style="min-height: 0">
+            <ChatSidebar v-if="ready" v-show="!vaultTab || leftTab === 'chats'" />
+            <FilesSidebar v-if="ready && vaultTab" v-show="leftTab === 'vault'" />
+          </div>
+          <ResizeHandle v-model:width="leftWidth" side="left" />
+        </div>
+        <div
+          v-if="columnDocked"
+          class="relative-position full-height vault-column"
+          :class="{ 'with-chats': leftOpen }"
+          :style="{ width: `${vaultWidth}px` }"
+        >
+          <FilesSidebar v-if="ready" />
+          <ResizeHandle v-model:width="vaultWidth" side="left" />
+        </div>
+      </div>
     </q-drawer>
 
-    <q-drawer v-model="rightOpen" side="right" bordered :width="rightWidth" show-if-above>
-      <FilesSidebar v-if="ready" />
-      <ResizeHandle v-model:width="rightWidth" side="right" />
+    <q-drawer v-model="rightDrawerOpen" side="right" bordered :width="vaultWidth">
+      <FilesSidebar v-if="ready && rightDocked" />
+      <ResizeHandle v-model:width="vaultWidth" side="right" />
     </q-drawer>
 
     <q-page-container>
-      <q-page :style-fn="pageStyle">
+      <q-page :style-fn="pageStyle" class="relative-position">
         <Workspace v-if="ready" />
+        <VaultFlyout v-if="ready && flyoutEdge" :key="flyoutEdge" :edge="flyoutEdge" />
       </q-page>
     </q-page-container>
 
@@ -304,3 +378,19 @@ function signOut(): void {
     <RowPeek v-if="ready" />
   </q-layout>
 </template>
+
+<style scoped>
+.header-search-slot {
+  min-width: 0;
+  padding: 0 12px;
+}
+.vault-btn-on {
+  background: rgba(255, 255, 255, 0.16);
+}
+.left-tabs {
+  flex: none;
+}
+.vault-column.with-chats {
+  border-left: 1px solid var(--pawn-border);
+}
+</style>

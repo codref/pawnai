@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Pawn Companion",
-  "version": "0.5.1",
+  "version": "0.5.3",
   "description": "Drop notes, tasks and questions on any page, save it to the library, clip regions, and keep a searchable history: all sent to Pawn.",
   "permissions": [
     "activeTab",

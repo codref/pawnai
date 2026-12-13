@@ -620,9 +620,14 @@ def transcribe_diarize(
             console.print("[red]Error: --overwrite requires --session.[/red]")
             raise typer.Exit(1)
 
+        overwrite_dates: dict = {}
+        overwrite_recorded_at = None
         if overwrite and session:
+            from ..core.database import session_recording_dates
             from ..core.reprocess import wipe_session_asr_state
 
+            # Keep the recording date across the wipe.
+            overwrite_dates, overwrite_recorded_at = session_recording_dates(session_id, db_engine)
             seg_n, map_n = wipe_session_asr_state(db_engine, session_id)
             console.print(
                 f"[yellow]⚠ Overwrite: deleted {seg_n} segment(s), "
@@ -741,6 +746,8 @@ def transcribe_diarize(
             session_id=session_id,
             engine=db_engine,
             start_index=prior_segment_count,
+            created_at_by_file=overwrite_dates,
+            default_created_at=overwrite_recorded_at,
         )
         console.print(
             f"[green]✓ Saved {saved} segment(s) to database [session: {session_id}][/green]"

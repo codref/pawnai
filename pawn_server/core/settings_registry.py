@@ -72,11 +72,12 @@ FIELDS: list[SettingField] = [
     # ── models ──
     SettingField(
         BACKGROUND_MODEL,
-        "Background model",
+        "Default model",
         "models",
         "model",
-        "Used by autonomous work (scheduler, coworker, Matrix, vault watcher) and when a "
-        "turn names no model. Same setting as the /model chat command.",
+        "Default for new chats and the model picker, and used by autonomous work (scheduler, "
+        "coworker, Matrix, vault watcher) and when a turn names no model. Same setting as "
+        "the /model chat command.",
     ),
     SettingField(
         "capture.model",
@@ -1255,6 +1256,33 @@ FIELDS: list[SettingField] = [
         "Seconds between vault index passes. 0 disables the loop.",
         apply="restart",
         min=0,
+    ),
+    SettingField(
+        "analytics.enabled",
+        "Record usage",
+        "portal",
+        "bool",
+        "Keep a ledger of every LLM call (tokens, model, latency) and tool call for Diagnostics "
+        "→ Usage & analytics. Off: nothing new is recorded; past rows stay readable.",
+        apply="restart",
+    ),
+    SettingField(
+        "analytics.retention_days",
+        "Keep usage for (days)",
+        "portal",
+        "int",
+        "Delete usage rows older than this, once a day. 0: keep forever.",
+        apply="restart",
+        min=0,
+    ),
+    SettingField(
+        "analytics.store_conversation",
+        "Usage: keep conversation keys",
+        "portal",
+        "bool",
+        "Store which conversation each call belongs to, for the top-conversations table. Off: "
+        "rows carry only the run id.",
+        apply="restart",
     ),
     SettingField(
         "sessions.trash_days",

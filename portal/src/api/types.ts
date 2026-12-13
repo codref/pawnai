@@ -69,13 +69,39 @@ export interface Message {
   run_id: string | null;
   model: string | null;
   created_at: string | null;
+  /** Hidden by "/archive <date>"; only sent with include_archived. */
+  archived?: boolean;
 }
 
-export interface ChatDetail extends Chat {
+export interface ChatArchiveState {
+  /** Messages hidden by "/archive" (still searchable). */
+  archived_messages?: number;
+  /** Newest archived message's time. */
+  archived_until?: string | null;
+}
+
+export interface ChatDetail extends Chat, ChatArchiveState {
   messages: Message[];
   side_chats: Chat[];
   /** Live pulses this chat started (the panel polls for their cards). */
   pulse_count?: number;
+  /** Vault files this chat's turns wrote and that still exist. */
+  resource_count?: number;
+}
+
+/** A vault file a chat's turns wrote (the Resources dock). */
+export interface ChatResource {
+  key: string;
+  title: string;
+  kind: "note" | "pdf" | "image" | "audio" | "base" | "canvas" | "data" | "doc" | "file" | string;
+  /** How many times the chat wrote it. */
+  count: number;
+  first_at: string | null;
+  last_at: string | null;
+  /** Deleted (or moved away and gone) since. */
+  deleted: boolean;
+  /** First answer that wrote it (jump-to). */
+  message_id: string | null;
 }
 
 export interface ChatListParams {
@@ -217,6 +243,7 @@ export interface MessageHit {
   seq: number;
   snippet: string;
   created_at?: string | null;
+  archived?: boolean;
 }
 
 export type FileKind = "markdown" | "text" | "pdf" | "docx" | "image" | "audio" | "other" | string;
@@ -446,7 +473,10 @@ export interface ModelChoice {
 }
 
 export interface ModelCatalog {
+  /** The Settings / `/model` choice (same as `background`). */
   default: string;
+  /** `agent.default` from pawnai.yaml. */
+  configured_default?: string;
   background: string;
   models: ModelChoice[];
 }
@@ -1407,6 +1437,175 @@ export interface LocalEntry {
   path: string;
   files: number;
   bytes: number;
+}
+
+export type AnalyticsRange = "24h" | "7d" | "30d" | "90d";
+
+export interface AnalyticsTotals {
+  llm_calls: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  reasoning_tokens: number;
+  tokens: number;
+  llm_errors: number;
+  avg_latency_ms: number | null;
+  cost: number;
+  tool_calls: number;
+  tool_failures: number;
+  tool_fail_rate: number;
+  turns: number;
+  turn_failures: number;
+  step_limit_stops: number;
+  jobs?: number;
+  device_commands?: number;
+  browser_commands?: number;
+  browser_failures?: number;
+  pulse_runs?: number;
+  pulse_alerts?: number;
+  workflow_actions?: number;
+}
+
+export interface AnalyticsModel {
+  model: string;
+  calls: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  reasoning_tokens: number;
+  tokens: number;
+  errors: number;
+  avg_ms: number | null;
+  p95_ms: number | null;
+  cost: number;
+  priced: boolean;
+  last_used: string | null;
+}
+
+export interface AnalyticsSource {
+  source: string;
+  purpose: string | null;
+  calls: number;
+  tokens: number;
+  runs: number;
+  cost: number;
+}
+
+export interface AnalyticsTool {
+  tool: string;
+  calls: number;
+  failures: number;
+  fail_rate: number;
+  avg_ms: number | null;
+  p95_ms: number | null;
+  avg_output_chars: number;
+  top_skill: string | null;
+  last_used: string | null;
+  last_error_run_id: string | null;
+}
+
+export interface AnalyticsRunSource {
+  source: string;
+  total: number;
+  completed: number;
+  failed: number;
+  running: number;
+  other: number;
+  avg_s: number | null;
+  p95_s: number | null;
+  fail_rate: number;
+}
+
+export interface AnalyticsRunFailure {
+  id: string;
+  source: string;
+  model: string;
+  session_id: string | null;
+  error: string | null;
+  created_at: string | null;
+}
+
+export interface AnalyticsCommand {
+  device_id: string;
+  device: string;
+  tool: string;
+  browser: boolean;
+  total: number;
+  ok: number;
+  failed: number;
+  expired: number;
+  pending: number;
+  avg_ms: number | null;
+  p95_ms: number | null;
+}
+
+export interface AnalyticsPayload {
+  range: AnalyticsRange;
+  bucket: "hour" | "day";
+  since: string;
+  until: string;
+  timezone: string;
+  generated_at: string;
+  recording: boolean;
+  ledger_since: string | null;
+  priced: boolean;
+  totals: AnalyticsTotals;
+  previous: Partial<AnalyticsTotals>;
+  series: { t: string; tokens: Record<string, number>; calls: number; turns: number; tool_calls: number }[];
+  series_models: string[];
+  models: AnalyticsModel[];
+  sources: AnalyticsSource[];
+  conversations: {
+    conversation: string;
+    title: string | null;
+    chat_id: string | null;
+    calls: number;
+    tokens: number;
+    cost: number;
+    last: string | null;
+  }[];
+  tools: AnalyticsTool[];
+  runs: { by_source: AnalyticsRunSource[]; failures: AnalyticsRunFailure[] };
+  jobs: { kind: string; total: number; by_status: Record<string, number> }[];
+  browser: {
+    commands: AnalyticsCommand[];
+    pulses: { pulse_id: string; name: string; runs: number; new: number; changed: number; alerted: number }[];
+    workflows: { slug: string; total: number; by_status: Record<string, number>; ops: Record<string, number> }[];
+    trail: { visits: number; pages: number; dwell_s: number; top_hosts: { domain: string; visits: number; dwell_s: number }[] };
+  };
+}
+
+export interface AnalyticsCallsQuery {
+  kind?: "llm" | "tool";
+  range?: AnalyticsRange;
+  model?: string;
+  source?: string;
+  purpose?: string;
+  tool?: string;
+  run_id?: string;
+  conversation?: string;
+  failed?: boolean;
+  limit?: number;
+}
+
+export interface AnalyticsCall {
+  id: string;
+  ts: string;
+  source: string;
+  run_id: string | null;
+  conversation: string | null;
+  ok: boolean;
+  elapsed_ms: number | null;
+  chat_id: string | null;
+  model?: string;
+  purpose?: string | null;
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  reasoning_tokens?: number;
+  error_kind?: string | null;
+  cost?: number;
+  tool?: string;
+  skill?: string | null;
+  returncode?: number;
+  output_chars?: number;
 }
 
 export interface StorageHealth {
@@ -3021,7 +3220,9 @@ export interface PortalApi {
 
   listChats(params?: ChatListParams): Promise<Chat[]>;
   createChat(body?: ChatCreate): Promise<Chat>;
-  getChat(id: string): Promise<ChatDetail>;
+  getChat(id: string, opts?: { includeArchived?: boolean }): Promise<ChatDetail>;
+  archiveChatMessages(id: string, before: string): Promise<ChatArchiveState & { archived: number }>;
+  unarchiveChatMessages(id: string): Promise<ChatArchiveState & { restored: number }>;
   patchChat(id: string, body: ChatPatch): Promise<Chat>;
   deleteChat(id: string): Promise<void>;
   moveChats(ids: string[], folderId: string | null): Promise<void>;
@@ -3155,6 +3356,8 @@ export interface PortalApi {
   settingsScheduler(): Promise<SchedulerDiagnostics>;
   settingsConfig(): Promise<ConfigDiagnostics>;
   settingsStorage(refresh?: boolean): Promise<StorageHealth>;
+  settingsAnalytics(range: AnalyticsRange, refresh?: boolean): Promise<AnalyticsPayload>;
+  settingsAnalyticsCalls(q: AnalyticsCallsQuery): Promise<{ kind: "llm" | "tool"; items: AnalyticsCall[] }>;
   settingsBackups(): Promise<BackupsPayload>;
   startBackup(): Promise<{ started: boolean }>;
 
@@ -3323,6 +3526,7 @@ export interface PortalApi {
 
   /** Messages after *afterSeq* (cards pulses posted since the last look). */
   chatMessagesSince(id: string, afterSeq: number): Promise<Message[]>;
+  chatResources(id: string): Promise<ChatResource[]>;
 
   listPulses(status?: string): Promise<PulseRow[]>;
   getPulse(id: string): Promise<PulseDetail>;

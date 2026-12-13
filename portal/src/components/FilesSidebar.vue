@@ -21,6 +21,16 @@ import { useStylesStore } from "@/stores/styles";
 import TagDots from "./style/TagDots.vue";
 import { filePeek } from "@/lib/peekData";
 import { vPeek } from "@/lib/peek";
+import {
+  VAULT_PLACES,
+  hideVault,
+  pinVault,
+  setVaultPlace,
+  unpinVault,
+  vaultMode,
+  vaultPlace,
+  type VaultPlace,
+} from "@/lib/sidebarLayout";
 
 const files = useFilesStore();
 const styles = useStylesStore();
@@ -46,6 +56,17 @@ function fileStripe(path: string): Record<string, string> | undefined {
   return bg ? { "--pawn-stripe": bg, "--pawn-stripe-accent": headerAccent(h) ?? "transparent" } : undefined;
 }
 const tabs = useTabsStore();
+
+// ── where the vault sits (lib/sidebarLayout.ts) ──────────────────────────
+const pinned = computed(() => vaultMode.value === "docked");
+const inTab = computed(() => vaultPlace.value === "left-tab");
+function togglePin(): void {
+  if (pinned.value) unpinVault();
+  else pinVault();
+}
+function placeIcon(p: VaultPlace): string {
+  return p === "right" ? ICONS.rightPanel : p === "left-column" ? ICONS.leftPanel : "tab";
+}
 
 type FilesView = "tree" | "recent";
 const view = ref<FilesView>((loadString("files.view") as FilesView) || "tree");
@@ -396,6 +417,49 @@ function dirName(path: string): string {
         <q-btn flat dense round size="sm" :icon="ICONS.refresh" aria-label="Refresh" @click="refresh">
           <q-tooltip>Refresh</q-tooltip>
         </q-btn>
+        <q-btn
+          v-if="!inTab"
+          flat
+          dense
+          round
+          size="sm"
+          icon="push_pin"
+          :class="pinned ? 'text-primary' : 'unpinned-pin'"
+          :aria-label="pinned ? 'Unpin the vault' : 'Pin the vault'"
+          @click="togglePin"
+        >
+          <q-tooltip>{{ pinned ? "Unpin: slide it over the page from a handle" : "Pin: keep it docked" }}</q-tooltip>
+        </q-btn>
+        <q-btn flat dense round size="sm" :icon="ICONS.more" aria-label="Vault layout">
+          <q-tooltip>Layout</q-tooltip>
+          <q-menu auto-close anchor="bottom right" self="top right">
+            <q-list dense style="min-width: 200px">
+              <q-item-label header class="q-py-xs">Dock the vault</q-item-label>
+              <q-item
+                v-for="p in VAULT_PLACES"
+                :key="p.value"
+                clickable
+                :active="vaultPlace === p.value"
+                @click="setVaultPlace(p.value)"
+              >
+                <q-item-section avatar class="menu-icon"><q-icon :name="placeIcon(p.value)" /></q-item-section>
+                <q-item-section>{{ p.label }}</q-item-section>
+              </q-item>
+              <template v-if="!inTab">
+                <q-separator />
+                <q-item clickable @click="togglePin">
+                  <q-item-section avatar class="menu-icon"><q-icon name="push_pin" /></q-item-section>
+                  <q-item-section>{{ pinned ? "Unpin (overlay)" : "Pin (docked)" }}</q-item-section>
+                </q-item>
+                <q-item clickable @click="hideVault">
+                  <q-item-section avatar class="menu-icon"><q-icon name="visibility_off" /></q-item-section>
+                  <q-item-section>Hide</q-item-section>
+                  <q-item-section side class="text-caption text-muted">g f</q-item-section>
+                </q-item>
+              </template>
+            </q-list>
+          </q-menu>
+        </q-btn>
       </div>
       <div class="row items-center no-wrap q-mt-xs target-row">
         <span class="target-caption">Save to</span>
@@ -585,5 +649,9 @@ function dirName(path: string): string {
 }
 .menu-icon {
   min-width: 28px;
+}
+.unpinned-pin :deep(.q-icon) {
+  transform: rotate(45deg);
+  opacity: 0.7;
 }
 </style>

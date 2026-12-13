@@ -26,11 +26,12 @@ make portal-test                   # vitest + jsdom (portal/src/**/*.test.ts)
 
 ## Layout
 
-- **Left sidebar: chats.** Saved chats in nested folders, with hierarchical tags (`work/acme/q4`), pin, archive and sorting by updated, created, name or tag. Search covers chats, messages, clips, annotations, vault files and diarization sessions (title and summary). `#tag` in a query filters by tag. A session hit opens the session tab.
-- **Right sidebar: files.** The whole vault bucket, with ages and tags. The scratchpad (`portal.scratch_dir`, default `{agent_root}/Scratch`) is always writable. Upload, new note, move and delete follow the vault write guards (free under `Pawn/`, elsewhere only with `pawn: editable`, never `.obsidian/`).
+- **Left sidebar: chats.** Saved chats in nested folders, with hierarchical tags (`work/acme/q4`), pin, archive and sorting by updated, created, name or tag. Its open/closed state and width are remembered per browser.
+- **Search (header, centre).** One box for chats, messages, clips, annotations, vault files and diarization sessions (title and summary). `#tag` in a query filters by tag; a tag's *Search #tag* in the Tags view fills it in. Results drop down below the box: ↑/↓ move, Enter opens, Ctrl+Enter or Ctrl-click opens pinned, Esc closes and then clears. Ctrl/Cmd+K focuses it from anywhere. On a narrow window it shrinks to an icon. Code: `components/GlobalSearch.vue`, `components/SearchResults.vue`, `stores/search.ts`, `lib/searchHits.ts`.
+- **Vault sidebar.** The whole vault bucket, with ages and tags. The scratchpad (`portal.scratch_dir`, default `{agent_root}/Scratch`) is always writable. Upload, new note, move and delete follow the vault write guards (free under `Pawn/`, elsewhere only with `pawn: editable`, never `.obsidian/`). Its header's ⋮ menu docks it **Right**, **Left, after chats** (a second column in the left drawer) or **Left, as a tab** (a Chats | Vault switch at the top of the left drawer). The pin switches between **docked** (it takes room beside the page) and **overlay**: only a slim *Vault* handle stays on the page edge, a click slides the vault over the page, and a click outside or Esc slides it back. **Hide** removes the handle too. The header vault button and `g f` show/hide it in any of these. Place, mode, tab and widths are remembered per browser (`lib/sidebarLayout.ts`); a narrow window always uses the overlay. Code: `components/VaultFlyout.vue`, `components/FilesSidebar.vue`.
 - **Center: workspace.** VS Code-style tabs for chats, files, clips, Inbox, Settings, Sessions, one session, Day, Speakers and Assistants. Groups can be split side by side or floated as windows. A single-click opens an italic preview tab, which is pinned when you send, edit or double-click. The layout is saved through `GET/PUT /v1/portal/workspace`. An empty group shows Today: the next events, sessions that still need a speaker name, and Plan my day.
-- **Header.** Day, Sessions (badge = sessions that still need a speaker) and Inbox. Speakers, Assistants and Settings sit in the overflow menu. `g` then `d`, `s`, `i`, `p` or `a` opens Day, Sessions, Inbox, Speakers or Assistants.
-- **Save to.** The chip under the files header names the folder that New note and Upload write to. Clicking a folder in the tree targets it (marked with a bar); the chip's menu resets to the scratchpad or picks a recent folder. Remembered per browser.
+- **Header.** Day, Sessions (badge = sessions that still need a speaker) and Inbox. Speakers, Assistants and Settings sit in the overflow menu. `g` then `d`, `s`, `i`, `p` or `a` opens Day, Sessions, Inbox, Speakers or Assistants; `g f` shows or hides the vault.
+- **Save to.** The chip under the vault header names the folder that New note and Upload write to. Clicking a folder in the tree targets it (marked with a bar); the chip's menu resets to the scratchpad or picks a recent folder. Remembered per browser.
 - **Drag and drop.**
   - Chats: drop a chat or folder on any row of a folder (a folder header or one of its chats) to move it there. Empty space below the tree means the top level (Unfiled for chats). Drop a chat on a tag in the Tags view to add that tag. Drop a vault file on a folder to start a chat there with the file attached. Collapsed folders open after a short hover.
   - Files: drop a vault file on a folder to move it; it asks before replacing a file of the same name. Folders can't be dragged, because the move API handles single files only. Drop files from your desktop on a folder to upload them there, or anywhere else in the sidebar to upload to the Save to folder.
@@ -48,6 +49,17 @@ The portal keeps its own transcript mirror, `portal_messages`. It gives every me
 - **Reading position.** Each chat remembers, per browser (`localStorage` `pawn.portal.chat.read`, last 300 chats), the message at the top of the viewport, the offset into it, and the highest `seq` seen. Opening the chat, or showing its tab again, lands on the first unread message (with a *New* divider) when something arrived since, else back where you left off, else at the bottom. The restore is re-applied while Markdown and images settle, until you scroll. Logic in `portal/src/lib/chatScroll.ts`.
 - **Scroll rail.** `ChatScrollRail.vue` sits beside the thread: top, previous/next message (Alt+↑/↓; inside a long answer "previous" first goes back to its start), bottom (Alt+Home/End; the badge counts unread messages), and a minimap with a tick per prompt, a bar per answer (unread ones highlighted) and the viewport. Hovering the minimap names the prompt under the pointer, a click jumps to that turn, a drag scrubs. A *N new messages* pill jumps to the first unread one.
 - **Clips.** A few messages, or a selection across them, saved as a `portal_clips` row. A clip can be saved to the scratchpad as a Markdown note.
+- **Vault links in answers.** Screen turns (not voice) carry a system rule asking the agent to cite every vault file it read or wrote as `[[full/path]]` (`VAULT_LINKS_RULE` in `pawn_agent/core/sallm_factory.py`). As a safety net, assistant messages render with `MarkdownView` `link-paths`: bare paths in prose (`Pawn/Analyses/x.md`, fragments like `Analyses/x.md`) and inline-code spans that are a path become links when they resolve to an existing vault key; a bare file name links only to a file this chat wrote. Detection is `portal/src/lib/pathLinks.ts`; the DOM text is unchanged, so annotation anchors still match.
+
+### Chat resources
+
+Every vault write made during an agent run is journaled in `agent_run_writes` (migration 0057, `pawn_agent/core/run_writes.py`): `VaultStore` calls its write listeners after each `write`/`write_bytes`/`write_file`/`move`/`delete`, and the journal attributes the write to the current run (a `ContextVar` set by `run_agent_turn` in the server; `PAWN_PARENT_RUN_ID` in CliTool subprocesses, installed by `tools/cli/_boot.py`). So every tool's writes reach the answer's **Wrote** chips and the `files` SSE event, not only the four whose stdout `vault_paths.py` parses (still the fallback).
+
+The **Resources** strip under the chat header (`ResourceDock.vue`, next to the pulse dock) lists the files the chat wrote, newest first: a chip opens the file (unseen dot until you do), **All / +N** drops a list with paths, how often the chat wrote each one, deleted files struck through, and a jump to the answer that wrote it. `GET /v1/portal/chats/{id}/resources` (`pawn_server/core/chat_resources.py`) merges the journal (moves followed to the new key) with older answers' `context.written_files`, so chats from before the journal show their files too; `GET /v1/portal/chats/{id}` carries `resource_count`.
+
+### Archiving messages
+
+Long chats (a pulse that posts into a chat every hour, say) can archive their old part. In the composer, `/archive 2026-12-01` hides every message created before that day (your local midnight); `/archive 30d` or `/archive 2w` hides those older than that; `/unarchive` brings them all back. The commands run in the portal and never start a model turn. Archived messages get `portal_messages.archived_at` (migration 0058) and are left out of `GET /v1/portal/chats/{id}` unless `?include_archived=true`; the response carries `archived_messages` and `archived_until`, and the chat shows a bar ("N archived messages") with **Show** / **Hide** / **Unarchive**. Search still finds them (hits are marked `archived`); opening such a hit reveals the archived part and scrolls to the message. API: `POST /v1/portal/chats/{id}/archive {before}` (`YYYY-MM-DD`, ISO timestamp, or `Nd`/`Nw`) and `POST …/unarchive`. Archiving only changes what the portal shows: the agent's own memory of the conversation (sallm) is untouched.
 
 ## Link preview
 
@@ -321,9 +333,60 @@ The Settings tab edits an allowlisted subset of config without touching `pawnai.
 - **Search.** The box at the top of the nav, or `/`, searches every group by label, path, help text and choices. Results from all groups show in one list, and the nav shows a match count per group. A result's group chip, or Enter when only one field matches, opens the field in its group.
 - **Diagnostics → Scheduler activity** (`GET /v1/portal/settings/scheduler`, `pawn_server/core/diagnostics.py`): heartbeats of the scheduler and coworker loops, the built-in crons (briefing, weekly review, emergence night shift) with next fires and last result, durable schedules, pending proposals, recent fires, recent background `agent_runs` and the `agent_scheduler:` config. It refreshes every 15 s while shown. Heartbeats come from `pawn_agent/core/worker_status.py` and cover this process only. A worker started with `--scheduler-only` shows as "not in this process", but its fires and runs still appear because they come from the DB.
 - **Diagnostics → Configuration** (`GET /v1/portal/settings/config`): the running `AgentConfig` flattened to path = value and filterable. Keys that look like credentials, and passwords inside URLs, are masked. Paths saved as portal overrides are badged, and editable paths link to their field.
+- **Diagnostics → Usage & analytics** (`GET /v1/portal/settings/analytics?range=24h|7d|30d|90d`, `GET …/analytics/calls`; `pawn_server/core/analytics.py`, `portal/src/components/settings/AnalyticsView.vue`). See [Analytics](#analytics).
 - **Diagnostics → Storage & health** (`GET /v1/portal/settings/storage[?refresh=true]`, `pawn_server/core/storage_health.py`): live health checks first (database reachable and at migration head, connections, long queries, each S3 bucket reachable, vault asymmetric-storage keys, disk space on the state and backup disks, queue dead letters and pauses, stalled or failing worker heartbeats, backup age and last failure). Then the sizes: database size, server and pgvector versions, cache hit ratio and the largest tables (rows, data, indexes, dead rows); per bucket (vault, audio, backup) the object count, bytes, list latency, versioning, newest/oldest object and a by-folder breakdown; and the state dir, Matrix store, backups and Hugging Face cache on disk. Bucket listings and directory walks are cached in `{state_dir}/diagnostics/storage.json` for an hour. The page's Refresh button recomputes them; the checks are always live.
 - **Diagnostics → Backups** (`GET`/`POST /v1/portal/settings/backups`): last good backup, **Back up now** (202, 409 while one runs; polls every 5 s while running and shows the phase), the schedule, folder, off-box copy, retention and included sections, the `backup_runs` history, and the archives on disk and in `backup.s3`. Restores are CLI-only. See `docs/BACKUP.md`.
 - **Diagnostics → Browser extension** (`GET /v1/portal/extension`, `…/download?browser=chrome|firefox`, `POST …/installs/{id}/reload`, `DELETE …/installs/{id}`; `pawn_server/core/extension_dist.py`): the extension build this server ships, a zip download, and every install that reported in the last days with its version, *latest*/*outdated* (file hash), online state and whether it lends the browser; **Reload** makes that install reload itself within 30 s. See `docs/BROWSER_COMPANION.md#updates-from-the-portal`.
+
+## Analytics
+
+Settings → Diagnostics → **Usage & analytics** shows how Pawn is used over 24 hours, 7, 30 or 90 days. It has:
+
+- **Headline tiles**: tokens (in, out and reasoning), estimated cost, LLM calls, agent turns, tool calls, browser commands and background jobs. Each tile shows the change against the previous period of the same length.
+- **Tokens over time**: hourly or daily bars, stacked by model (the top five, then "other"), in `agent_scheduler.timezone`.
+- **Models**: calls, tokens, average and p95 latency, errors, cost and when each model was last used.
+- **Where the tokens go**: tokens and calls by source and purpose. Sources are `api`, `matrix`, `scheduler`, `coworker`, `tool`, `background`, `edge` and so on. A purpose is `agent_turn`, or the Pawn module that made a one-shot call (`coworker.extract`, `emergence.passes`, `library`, `pawn-portal-autoname`). For a CliTool subprocess it is the tool's name.
+- **Tool calls**: per CliTool, the calls, failure rate, average and p95 duration, average output size and the skill it was used under most.
+- **Agent runs**: from `agent_runs`, by source and status, with durations, step-limit stops and the 20 latest failures.
+- **Busiest conversations**: linked to their portal chat.
+- **Background jobs**: from `vault_tasks`, by kind and status.
+- **Browser**: `device_commands` per browser and command (`browse_read`, `browse_act`, `browse_flow`, `connector`, …), with latency, failures and expiries. Also pulse runs and alerts, workflow actions by status, and Trail visits, time on pages and top hosts. Other assistant device commands are listed apart.
+
+Click a row to see the raw calls behind it. A call made in a portal chat links back to that chat.
+
+**The usage ledger.** Tokens and tool calls come from `usage_llm_calls` and `usage_tool_calls` (migration 0056), written by `pawn_agent/core/usage.py`. Runs, jobs and browser activity come from their own tables, so they are counted for history that predates the ledger too.
+
+How calls are recorded:
+
+- Every LLM call goes through `sallm.llm.complete`, which calls a usage hook (`sallm.llm.set_usage_hook`). `edge_api` streams through LiteLLM directly and records its calls itself.
+- `usage_scope(...)` is a context variable that tags each call with its source, purpose, run id and conversation. `run_agent_turn` opens one per turn.
+- CliTool subprocesses have no scope of their own. Their calls are attributed to the parent run through `PAWN_PARENT_RUN_ID`, with `source: tool`.
+- Tool calls are taken from each turn's steps. sallm adds a per-tool `elapsed_ms` to each step.
+- Rows are buffered and inserted by a background thread every ~2 s. A database error drops the batch with a warning and never fails a turn.
+
+**Config** (`analytics:`, in Settings → Portal):
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | `true` | Record new rows. Past rows stay readable when this is off. |
+| `retention_days` | `365` | Rows older than this are deleted once a day. `0` keeps them forever. |
+| `store_conversation` | `true` | Keep the conversation key on each row. Off: rows carry only the run id. |
+
+All three need a restart. `PAWN_USAGE_DISABLED=1` turns recording off for one process. The test suite sets it.
+
+**Cost.** A catalog model can carry a price per 1M tokens:
+
+```yaml
+agent:
+  providers:
+    openrouter:
+      models:
+        - profile: deepseek.yaml
+          price_input: 0.27
+          price_output: 1.10
+```
+
+The cost column appears only when at least one model has a price. Unpriced and local models count as 0. Prices are in whatever currency you use.
 
 ## Importing existing chats
 
@@ -380,5 +443,5 @@ The Assistants tab manages the voice assistants (Linux laptop, Android phone): p
 
 ## Tests
 
-- Backend: `tests/test_portal_api.py`, `tests/test_portal_inbox.py`, `tests/test_portal_settings.py`, `tests/test_portal_import.py`, `tests/test_file_index.py`, `tests/test_sessions_api.py`, `tests/test_planner.py`, `tests/test_speakers_api.py`, `tests/test_assistants.py`, `tests/test_brainmap.py`, `tests/test_portal_pulses.py`.
+- Backend: `tests/test_portal_api.py`, `tests/test_portal_inbox.py`, `tests/test_portal_settings.py`, `tests/test_portal_import.py`, `tests/test_file_index.py`, `tests/test_sessions_api.py`, `tests/test_planner.py`, `tests/test_speakers_api.py`, `tests/test_assistants.py`, `tests/test_brainmap.py`, `tests/test_portal_pulses.py`, `tests/test_analytics.py` (aggregation, routes), `tests/test_usage_ledger.py` (hook, scopes, buffer, prune).
 - Frontend: `make portal` (type check and build) and `make portal-test` (includes the brainmap engine tests in `portal/src/lib/brainmap/*.test.ts` and the mock board in `portal/src/api/mockBrainmap.test.ts`).

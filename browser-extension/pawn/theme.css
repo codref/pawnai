@@ -1,10 +1,13 @@
 /* Pawn Companion theme: the portal's cyberpunk skin
    (portal/src/styles.css, body.pawn-skin-cyberpunk). Cyan is a rule or an
-   outline, never a button fill; hot pink marks state. Dark by default. */
+   outline, never a button fill; hot pink marks state. Dark by default;
+   rail.js sets <html data-theme="light|dark"> from the Setup overlay's
+   Auto / Light / Dark switch (Auto follows the system). */
 :root {
   --pawn-neon: #5ce1ff;
   --pawn-hot: #ff4d9a;
   --pawn-ok: #59f0a6;
+  --pawn-warn: #f0c05a;
   --pawn-bg: #070b10;
   --pawn-panel: #0d141c;
   --pawn-raise: #111c26;
@@ -14,6 +17,8 @@
   --pawn-hover: rgba(92, 225, 255, 0.06);
   --pawn-active: rgba(92, 225, 255, 0.14);
   --pawn-chip: rgba(92, 225, 255, 0.1);
+  --pawn-scan: rgba(92, 225, 255, 0.025);
+  --pawn-scrim: rgba(2, 5, 8, 0.72);
   --pawn-glow: 0 0 6px currentColor;
   --pawn-mono: "Share Tech Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --pawn-font: "Rajdhani", "Oxanium", "Space Grotesk", system-ui, sans-serif;
@@ -24,21 +29,22 @@
   --pawn-ann-purple: rgba(186, 104, 200, 0.32);
   color-scheme: dark;
 }
-@media (prefers-color-scheme: light) {
-  :root {
-    --pawn-neon: #0c6a80;
-    --pawn-hot: #c2185b;
-    --pawn-ok: #1b8a5a;
-    --pawn-bg: #f7fbfc;
-    --pawn-panel: #eef6f8;
-    --pawn-raise: #ffffff;
-    --pawn-text: #102028;
-    --pawn-muted: rgba(7, 30, 40, 0.62);
-    --pawn-border: rgba(12, 106, 128, 0.35);
-    --pawn-hover: rgba(12, 106, 128, 0.06);
-    --pawn-active: rgba(12, 106, 128, 0.12);
-    --pawn-chip: rgba(12, 106, 128, 0.08);
-    --pawn-glow: none;
-    color-scheme: light;
-  }
+:root[data-theme="light"] {
+  --pawn-neon: #0c6a80;
+  --pawn-hot: #c2185b;
+  --pawn-ok: #1b8a5a;
+  --pawn-warn: #9a6a00;
+  --pawn-bg: #f7fbfc;
+  --pawn-panel: #eef6f8;
+  --pawn-raise: #ffffff;
+  --pawn-text: #102028;
+  --pawn-muted: rgba(7, 30, 40, 0.62);
+  --pawn-border: rgba(12, 106, 128, 0.35);
+  --pawn-hover: rgba(12, 106, 128, 0.06);
+  --pawn-active: rgba(12, 106, 128, 0.12);
+  --pawn-chip: rgba(12, 106, 128, 0.08);
+  --pawn-scan: transparent;
+  --pawn-scrim: rgba(16, 32, 40, 0.35);
+  --pawn-glow: none;
+  color-scheme: light;
 }

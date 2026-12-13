@@ -6,6 +6,7 @@ import {
   type Chat,
   type ChatDetail,
   type ChatImage,
+  type ChatResource,
   type MessageContext,
   type PulseEventRef,
   type SkillProposalRef,
@@ -29,6 +30,9 @@ import { useBoardsStore } from "@/stores/boards";
 import { openBrainmap } from "@/router";
 import { TASK_PROMPT } from "@/lib/actions";
 import { webQuoteDraft } from "@/lib/quoteDraft";
+import { parseArchiveCommand } from "@/lib/archive";
+import { agoLabel, clockTime, dayKey, dayLabel, fullTime, relativeTime } from "@/lib/time";
+import { Notify } from "quasar";
 import MarkdownView from "@/components/MarkdownView.vue";
 import AnnotationLayer from "@/components/AnnotationLayer.vue";
 import ChatComposer from "@/components/ChatComposer.vue";
@@ -38,6 +42,7 @@ import WorkflowActionCard from "@/components/WorkflowActionCard.vue";
 import ChatScrollRail from "@/components/ChatScrollRail.vue";
 import { useChatReading } from "@/lib/chatScroll";
 import PulseDock from "@/components/PulseDock.vue";
+import ResourceDock from "@/components/ResourceDock.vue";
 import { usePulsesStore } from "@/stores/pulses";
 
 // Embedded beside a board (`board` set, no tab of its own): every turn sends the
@@ -70,6 +75,8 @@ interface UiMessage {
   progress?: string[];
   error?: string;
   note?: string;
+  archived?: boolean;
+  created_at?: string | null;
 }
 
 let localSeq = 0;
@@ -116,7 +123,43 @@ let abort: AbortController | null = null;
 const reading = useChatReading(props.id, scroller, messages);
 
 function toUi(m: ChatDetail["messages"][number]): UiMessage {
-  return { key: m.id, id: m.id, seq: m.seq, role: m.role, content: m.content, context: m.context ?? {} };
+  return {
+    key: m.id,
+    id: m.id,
+    seq: m.seq,
+    role: m.role,
+    content: m.content,
+    context: m.context ?? {},
+    archived: !!m.archived,
+    created_at: m.created_at,
+  };
+}
+
+// ── time stamps ──────────────────────────────────────────────────────────
+// Each message shows its wall clock (and "2h ago" within a day); a divider
+// marks where the chat crosses into another day.
+
+/** Ticks every minute so "5m ago" and Today/Yesterday stay current. */
+const now = ref(Date.now());
+const nowTimer = setInterval(() => (now.value = Date.now()), 60_000);
+
+/** Day label to draw above a message, keyed by message key (first visible message of each day). */
+const dayBreaks = computed(() => {
+  const out: Record<string, string> = {};
+  let last = "";
+  for (const m of messages.value) {
+    if (folds.value.hidden.has(m.key) || !m.created_at) continue;
+    const k = dayKey(m.created_at);
+    if (k && k !== last) out[m.key] = dayLabel(m.created_at, now.value);
+    last = k || last;
+  }
+  return out;
+});
+
+function stampOf(m: UiMessage): string {
+  if (!m.created_at) return "";
+  const ago = agoLabel(m.created_at, now.value);
+  return ago ? `${clockTime(m.created_at)} · ${ago}` : clockTime(m.created_at);
 }
 
 // ── pulse cards ──────────────────────────────────────────────────────────
@@ -252,13 +295,30 @@ function startPulsePoll(): void {
   pollTimer = setInterval(() => void pollPulseCards(), POLL_MS);
 }
 
+// Vault files this chat wrote (the Resources dock; also resolves bare names in answers).
+const resources = ref<ChatResource[]>([]);
+const resourceKeys = computed(() => resources.value.filter((r) => !r.deleted).map((r) => r.key));
+async function loadResources(): Promise<void> {
+  const id = props.id;
+  try {
+    const rows = await api().chatResources(id);
+    if (id === props.id) resources.value = rows;
+  } catch {
+    // The dock is a convenience; the "Wrote" chips stay.
+  }
+}
+
 async function load(): Promise<void> {
   loading.value = true;
   loadError.value = "";
   try {
-    chat.value = await api().getChat(props.id);
+    chat.value = await api().getChat(props.id, { includeArchived: showArchived.value });
     messages.value = chat.value.messages.map(toUi);
     setTab({ title: chat.value.title || "New chat" });
+    resources.value = [];
+    if (chat.value.resource_count || chat.value.messages.some((m) => m.context?.written_files?.length)) {
+      void loadResources();
+    }
     // The scroller mounts once loading ends; its first resize restores the
     // reading position (first unread, saved anchor, or the bottom).
   } catch (e) {
@@ -291,9 +351,53 @@ function nearBottom(): boolean {
   return !el || el.scrollHeight - el.scrollTop - el.clientHeight < 120;
 }
 
+// ── archived messages ("/archive <date>"; hidden here, still searchable) ──
+const showArchived = ref(false);
+const archivedCount = computed(() => chat.value?.archived_messages ?? 0);
+
+async function setShowArchived(on: boolean): Promise<void> {
+  showArchived.value = on;
+  await load();
+  if (!on) void scrollToBottom();
+}
+
+/** Runs "/archive …" / "/unarchive" here (no model turn); false when *text* is neither. */
+async function runArchiveCommand(text: string): Promise<boolean> {
+  const cmd = parseArchiveCommand(text);
+  if (!cmd) return false;
+  const toast = (message: string, type?: string) =>
+    Notify.create({ message, type, timeout: 3000, position: "bottom-right" });
+  if (cmd.kind === "usage") {
+    toast(cmd.text, "warning");
+    return true;
+  }
+  draft.value = "";
+  try {
+    if (cmd.kind === "archive") {
+      const out = await api().archiveChatMessages(props.id, cmd.before);
+      toast(
+        out.archived
+          ? `Archived ${out.archived} message${out.archived === 1 ? "" : "s"} ${cmd.label}. Search still finds them.`
+          : `No messages ${cmd.label} to archive.`,
+      );
+      showArchived.value = false;
+    } else {
+      const out = await api().unarchiveChatMessages(props.id);
+      toast(out.restored ? `Restored ${out.restored} archived message${out.restored === 1 ? "" : "s"}.` : "Nothing is archived.");
+    }
+    await load();
+    void scrollToBottom();
+  } catch (e) {
+    draft.value = text;
+    notifyError(e, "Could not change archived messages");
+  }
+  return true;
+}
+
 async function send(attached: File[] = []): Promise<void> {
   const text = draft.value.trim();
   if ((!text && !attached.length) || streaming.value) return;
+  if (!attached.length && (await runArchiveCommand(text))) return;
   let images: ChatImage[] = [];
   try {
     images = await Promise.all(attached.map(toChatImage));
@@ -308,6 +412,7 @@ async function send(attached: File[] = []): Promise<void> {
     key: `local-${localSeq++}`,
     id: null,
     role: "user",
+    created_at: new Date().toISOString(),
     content: text,
     context: {
       ...(notes.length ? { notes } : {}),
@@ -380,6 +485,7 @@ async function send(attached: File[] = []): Promise<void> {
           } else {
             r.id = m.id;
             r.seq = m.seq;
+            r.created_at = new Date().toISOString();
             release();
           }
         },
@@ -406,6 +512,7 @@ async function send(attached: File[] = []): Promise<void> {
         onFiles: (paths) => {
           r.context = { ...r.context, written_files: paths };
           files.noteWritten(paths);
+          void loadResources();
         },
         onBoard: (b) => {
           r.context = { ...r.context, board_proposals: b.proposals.map((p) => p.id) };
@@ -570,22 +677,30 @@ async function promote(): Promise<void> {
 }
 
 const flashId = ref("");
-watch(
-  () => chats.focusRequest,
-  async (req) => {
-    if (!req || req.chatId !== props.id) return;
-    if (loading.value) await load();
+function jumpToMessage(messageId: string): void {
+  const el = scroller.value?.querySelector<HTMLElement>(`[data-mid="${CSS.escape(messageId)}"]`);
+  if (!el) return;
+  reading.release();
+  el.scrollIntoView({ block: "center", behavior: "smooth" });
+  flashId.value = messageId;
+  setTimeout(() => {
+    if (flashId.value === messageId) flashId.value = "";
+  }, 1600);
+}
+async function focusOn(req: { chatId: string; messageId: string } | null): Promise<void> {
+  if (!req || req.chatId !== props.id) return;
+  if (loading.value) await load();
+  await nextTick();
+  // A search hit on an archived message: show the archived part first.
+  if (!messages.value.some((m) => m.id === req.messageId) && archivedCount.value && !showArchived.value) {
+    showArchived.value = true;
+    await load();
     await nextTick();
-    const el = scroller.value?.querySelector<HTMLElement>(`[data-mid="${req.messageId}"]`);
-    if (!el) return;
-    reading.release();
-    el.scrollIntoView({ block: "center", behavior: "smooth" });
-    flashId.value = req.messageId;
-    setTimeout(() => {
-      if (flashId.value === req.messageId) flashId.value = "";
-    }, 1600);
-  },
-);
+  }
+  // Let the scroller restore its reading position before jumping.
+  setTimeout(() => jumpToMessage(req.messageId), 50);
+}
+watch(() => chats.focusRequest, (req) => void focusOn(req));
 
 // Quotes sent here from elsewhere ("Quote in chat") land in the draft.
 watch(
@@ -619,6 +734,9 @@ watch(
 onMounted(async () => {
   await load();
   startPulsePoll();
+  // Opened by a search hit / annotation just now: the request came before this panel.
+  const req = chats.focusRequest;
+  if (req && req.chatId === props.id && Date.now() - req.at < 5_000) void focusOn(req);
   input.value?.focus();
   if (props.initialPrompt && !messages.value.length) {
     draft.value = props.initialPrompt;
@@ -657,6 +775,7 @@ async function boardFromChat(): Promise<void> {
 onBeforeUnmount(() => {
   abort?.abort();
   if (pollTimer) clearInterval(pollTimer);
+  clearInterval(nowTimer);
   stopFollowUp();
   Object.values(imageUrls.value).forEach((u) => URL.revokeObjectURL(u));
 });
@@ -719,6 +838,7 @@ onBeforeUnmount(() => {
       </div>
 
       <PulseDock v-if="chat?.pulse_count && chat.conversation_key" :chat-id="id" :conversation-key="chat.conversation_key" />
+      <ResourceDock :resources="resources" @jump="jumpToMessage" />
 
       <div v-if="origin && origin.kind && origin.kind !== 'board'" class="origin-bar row items-center no-wrap q-px-md q-py-xs border-b">
         <q-icon
@@ -749,12 +869,25 @@ onBeforeUnmount(() => {
             :root-for="messageRoot"
             :chat-id="id"
           />
-          <div v-if="!messages.length" class="text-center text-muted q-mt-xl">
+          <div v-if="archivedCount" class="archived-bar row items-center no-wrap q-mb-md">
+            <q-icon name="inventory_2" size="16px" class="q-mr-sm" />
+            <span class="col text-caption">
+              {{ archivedCount }} archived message{{ archivedCount === 1 ? "" : "s" }}
+              <template v-if="chat.archived_until"> up to {{ relativeTime(chat.archived_until) }}</template>
+              {{ showArchived ? "shown below" : "hidden (search still finds them)" }}
+            </span>
+            <q-btn flat dense no-caps size="sm" :label="showArchived ? 'Hide' : 'Show'" @click="setShowArchived(!showArchived)" />
+            <q-btn flat dense no-caps size="sm" label="Unarchive" @click="runArchiveCommand('/unarchive')" />
+          </div>
+          <div v-if="!messages.length && !archivedCount" class="text-center text-muted q-mt-xl">
             <q-icon name="forum" size="40px" />
             <div class="q-mt-sm">Ask Pawn anything. Drag files from the right sidebar to add them as context.</div>
           </div>
 
           <template v-for="m in messages" :key="m.key">
+          <div v-if="dayBreaks[m.key]" class="day-divider q-mb-md">
+            <span>{{ dayBreaks[m.key] }}</span>
+          </div>
           <div v-if="m.key === reading.newFrom.value && m !== messages[0]" class="new-divider q-mb-md">
             <span>New</span>
           </div>
@@ -762,10 +895,14 @@ onBeforeUnmount(() => {
             v-show="!folds.hidden.has(m.key)"
             v-target="messageTarget(m)"
             class="msg q-mb-md"
-            :class="[`msg-${m.role}`, { flash: m.id && m.id === flashId }]"
+            :class="[`msg-${m.role}`, { flash: m.id && m.id === flashId, 'msg-archived': m.archived }]"
             :data-mid="m.id ?? undefined"
             :data-mkey="m.key"
           >
+            <div v-if="m.created_at" class="msg-time" :class="{ 'text-right': m.role === 'user' }">
+              {{ stampOf(m) }}
+              <q-tooltip :delay="500">{{ fullTime(m.created_at) }}</q-tooltip>
+            </div>
             <div v-if="m.role === 'user'" class="bubble-user">
               <div class="user-text" data-pawn-anchor-root>{{ m.content }}</div>
               <div v-if="m.context.images?.length" class="user-images q-mt-xs">
@@ -801,7 +938,13 @@ onBeforeUnmount(() => {
                 <div v-for="(p, i) in m.progress" :key="i">· {{ p }}</div>
               </details>
 
-              <MarkdownView v-if="m.content && !postedPulse(m)" :source="m.content" :chat-id="id" />
+              <MarkdownView
+                v-if="m.content && !postedPulse(m)"
+                :source="m.content"
+                :chat-id="id"
+                :link-paths="true"
+                :known-keys="resourceKeys"
+              />
               <q-banner v-if="m.error" dense rounded class="pawn-banner danger q-mt-xs">
                 <template #avatar><q-icon name="error_outline" /></template>
                 {{ m.error }}
@@ -845,8 +988,7 @@ onBeforeUnmount(() => {
                   size="sm"
                   icon="description"
                   clickable
-                  color="blue-1"
-                  text-color="primary"
+                  class="written-chip"
                   @click="openWritten(p)"
                 >
                   {{ baseName(p) }}
@@ -987,6 +1129,40 @@ details summary {
   background: var(--pawn-unseen);
   opacity: 0.6;
 }
+.day-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--pawn-muted, #888);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+.day-divider::before,
+.day-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: currentColor;
+  opacity: 0.35;
+}
+.msg-time {
+  font-size: 11px;
+  line-height: 1.2;
+  margin-bottom: 2px;
+  color: var(--pawn-muted, #888);
+  opacity: 0.8;
+  font-variant-numeric: tabular-nums;
+}
+.archived-bar {
+  color: var(--pawn-muted, #888);
+  border: 1px dashed currentColor;
+  border-radius: 8px;
+  padding: 2px 4px 2px 10px;
+}
+.msg-archived {
+  opacity: 0.6;
+}
 .msg {
   border-radius: 8px;
   transition: box-shadow 0.3s, background 0.3s;
@@ -994,5 +1170,14 @@ details summary {
 .msg.flash {
   background: var(--pawn-drop);
   box-shadow: 0 0 0 4px var(--pawn-drop);
+}
+
+/* Theme-aware: a fixed pale chip turned unreadable on the dark theme. */
+.written-chip {
+  background: var(--pawn-active);
+  color: inherit;
+}
+.written-chip :deep(.q-chip__icon) {
+  color: var(--pawn-unseen);
 }
 </style>

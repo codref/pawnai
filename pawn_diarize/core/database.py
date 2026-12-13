@@ -355,11 +355,41 @@ def set_session_processing(session_id: str, processing: Any, engine) -> None:
         row.updated_at = now
 
 
+def session_recording_dates(
+    session_id: str, engine
+) -> Tuple[Dict[str, datetime], Optional[datetime]]:
+    """Return ``({audio_file: first created_at}, earliest created_at)`` for a session.
+
+    A segment's ``created_at`` is when its chunk was first ingested, which is
+    the session's recording date. Reprocessing (retranscribe, overwrite) wipes
+    and re-inserts segments, so callers read these first and hand them back to
+    :func:`save_transcription_segments` to keep the original dates.
+    """
+    from sqlalchemy import func as sqlfunc
+    from sqlalchemy import select
+
+    with Session(engine) as db:
+        rows = db.execute(
+            select(
+                TranscriptionSegment.audio_file,
+                sqlfunc.min(TranscriptionSegment.created_at),
+            )
+            .where(TranscriptionSegment.session_id == session_id)
+            .group_by(TranscriptionSegment.audio_file)
+        ).all()
+    by_file = {str(f or ""): ts for f, ts in rows if ts is not None}
+    earliest = min(by_file.values()) if by_file else None
+    return by_file, earliest
+
+
 def save_transcription_segments(
     segments: List[Dict[str, Any]],
     session_id: str,
     engine,
     start_index: int = 0,
+    *,
+    created_at_by_file: Optional[Dict[str, datetime]] = None,
+    default_created_at: Optional[datetime] = None,
 ) -> int:
     """Upsert segment dicts into ``transcription_segments``.
 
@@ -367,8 +397,14 @@ def save_transcription_segments(
     (populated by the diarization engine).  For standalone ``transcribe``
     segments both fields may be absent and are stored as ``NULL`` / ``""``.
 
+    ``created_at`` is now, unless *created_at_by_file* has the segment's audio
+    file or *default_created_at* is given (reprocessing keeps the recording
+    date, see :func:`session_recording_dates`).
+
     Returns the number of rows upserted.
     """
+    now = datetime.now(timezone.utc)
+    dates = created_at_by_file or {}
     rows = []
     for i, seg in enumerate(segments):
         global_idx = start_index + i
@@ -389,7 +425,7 @@ def save_transcription_segments(
                 text=text_val,
                 words=seg.get("words") or seg.get("word_timestamps"),
                 segment_index=global_idx,
-                created_at=datetime.now(timezone.utc),
+                created_at=dates.get(audio_file) or default_created_at or now,
             )
         )
     if not rows:

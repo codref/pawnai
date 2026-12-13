@@ -112,6 +112,12 @@ def test_chat_stream_mirrors_messages_and_written_files(env: SimpleNamespace) ->
         roles = [(m["role"], m["content"]) for m in full["messages"]]
         assert roles == [("user", "Analyze the standup please"), ("assistant", "the answer")]
         assert full["messages"][1]["context"]["written_files"] == ["Pawn/Analyses/new.md"]
+        # No journal table here: Resources fall back to the per-answer "Wrote" list.
+        assert full["resource_count"] == 1
+        res = client.get(f"/v1/portal/chats/{chat['id']}/resources", headers=AUTH).json()
+        assert [(r["key"], r["kind"], r["message_id"]) for r in res["data"]] == [
+            ("Pawn/Analyses/new.md", "note", full["messages"][1]["id"])
+        ]
 
 
 def test_message_images_persisted_and_effort_forwarded(env: SimpleNamespace) -> None:
@@ -746,3 +752,55 @@ def test_side_chat_web_origin_uses_page_sent_by_the_browser(
             json={"origin": {"kind": "web", "ref": "https://x.example/", "html": "x" * 2_000_001}},
         )
         assert big.status_code == 413
+
+
+def test_archive_messages_before_date(env: SimpleNamespace) -> None:
+    from datetime import datetime
+
+    from pawn_core.database import _get_session
+    from pawn_server.core.portal_models import PortalMessage
+
+    with TestClient(api_server.create_app(env.cfg)) as client:
+        chat = _chat(client, title="Pulse feed")
+        _say(client, chat["id"], "old zebra news")
+        _say(client, chat["id"], "fresh news")
+        with _get_session(env.cfg.db_dsn) as db:
+            rows = sorted(
+                db.query(PortalMessage).filter_by(chat_id=chat["id"]), key=lambda m: m.seq
+            )
+            for m in rows[:2]:
+                m.created_at = datetime(2026, 11, 1, 9, 0)
+        url = f"/v1/portal/chats/{chat['id']}"
+
+        out = client.post(f"{url}/archive", headers=AUTH, json={"before": "2026-12-01"}).json()
+        assert out["archived"] == 2 and out["archived_messages"] == 2
+
+        shown = client.get(url, headers=AUTH).json()
+        assert [m["content"] for m in shown["messages"]] == ["fresh news", "the answer"]
+        assert shown["archived_messages"] == 2
+        assert shown["archived_until"].startswith("2026-11-01")
+        full = client.get(f"{url}?include_archived=true", headers=AUTH).json()
+        assert [m["archived"] for m in full["messages"]] == [True, True, False, False]
+
+        hits = client.get("/v1/portal/search?q=zebra", headers=AUTH).json()["messages"]
+        assert [(h["chat_id"], h["archived"]) for h in hits] == [(chat["id"], True)]
+
+        bad = client.post(f"{url}/archive", headers=AUTH, json={"before": "soon"})
+        assert bad.status_code == 422
+        back = client.post(f"{url}/unarchive", headers=AUTH).json()
+        assert back["restored"] == 2 and back["archived_messages"] == 0
+        assert len(client.get(url, headers=AUTH).json()["messages"]) == 4
+
+
+def test_parse_archive_before() -> None:
+    from datetime import datetime
+
+    from pawn_server.core.portal_api import parse_archive_before
+
+    now = datetime(2026, 12, 14, 12, 0)
+    assert parse_archive_before("30d", now) == datetime(2026, 11, 14, 12, 0)
+    assert parse_archive_before("2w", now) == datetime(2026, 11, 30, 12, 0)
+    assert parse_archive_before("2026-12-01") == datetime(2026, 12, 1)
+    assert parse_archive_before("2026-12-01T00:00:00+01:00") == datetime(2026, 11, 30, 23, 0)
+    with pytest.raises(ValueError):
+        parse_archive_before("yesterday")

@@ -4,9 +4,18 @@ import { Notify } from "quasar";
 import { renderMarkdown, splitBlocks } from "@/lib/markdown";
 import { useFilesStore } from "@/stores/files";
 import { openFile } from "@/router";
+import { codePathCandidate, findPathCandidates, matchKnownKey } from "@/lib/pathLinks";
 import BlockView from "./blocks/BlockView.vue";
 
-const props = defineProps<{ source: string; fromKey?: string; chatId?: string }>();
+const props = defineProps<{
+  source: string;
+  fromKey?: string;
+  chatId?: string;
+  /** Turn bare vault paths in the text into links (chat answers). */
+  linkPaths?: boolean;
+  /** Keys known to exist (the chat's resources): bare file names resolve against these. */
+  knownKeys?: readonly string[];
+}>();
 const files = useFilesStore();
 const root = ref<HTMLElement | null>(null);
 /** Markdown with `pawn-block` fences cut out as live blocks. */
@@ -21,7 +30,8 @@ async function onClick(ev: MouseEvent): Promise<void> {
   if (!a) return;
   ev.preventDefault();
   const target = a.dataset.wikilink ?? "";
-  const key = await files.resolveWikilink(target, props.fromKey ?? "");
+  // Bare paths were resolved when linked: their target is already a key.
+  const key = a.classList.contains("vault-path") ? target : await files.resolveWikilink(target, props.fromKey ?? "");
   if (key) {
     files.markSeen(key);
     openFile(key);
@@ -41,8 +51,96 @@ async function markMissing(): Promise<void> {
   }
 }
 
-onMounted(markMissing);
-watch(html, markMissing);
+// ── bare paths → links ───────────────────────────────────────────────────
+let linkGen = 0;
+
+async function resolvePath(cand: string, hasSlash: boolean): Promise<string | null> {
+  const known = matchKnownKey(cand, props.knownKeys ?? []);
+  if (known) return known;
+  // A bare file name only links to something this chat wrote.
+  if (!hasSlash) return null;
+  return files.resolveWikilink(cand, props.fromKey ?? "").catch(() => null);
+}
+
+function makeLink(key: string): HTMLAnchorElement {
+  const a = document.createElement("a");
+  a.href = "#";
+  a.className = "wikilink vault-path";
+  a.dataset.wikilink = key;
+  a.title = key;
+  return a;
+}
+
+function skippable(node: Node, root: HTMLElement): boolean {
+  for (let el = node.parentElement; el && el !== root; el = el.parentElement) {
+    const tag = el.tagName;
+    if (tag === "A" || tag === "PRE" || tag === "CODE" || tag === "SCRIPT" || tag === "STYLE") return true;
+    if (el.classList.contains("pawn-block-view")) return true;
+  }
+  return false;
+}
+
+/** Wrap bare vault paths (prose and inline code) that resolve to a file. textContent is unchanged. */
+async function linkBarePaths(): Promise<void> {
+  if (!props.linkPaths) return;
+  const gen = ++linkGen;
+  await nextTick();
+  const el = root.value;
+  if (!el) return;
+
+  // Inline code that is exactly a path.
+  for (const code of Array.from(el.querySelectorAll<HTMLElement>("code"))) {
+    if (code.closest("pre, a")) continue;
+    const cand = codePathCandidate(code.textContent ?? "");
+    if (!cand) continue;
+    const key = await resolvePath(cand, cand.includes("/"));
+    if (gen !== linkGen || !key || !code.isConnected || code.closest("a")) continue;
+    const a = makeLink(key);
+    code.replaceWith(a);
+    a.appendChild(code);
+  }
+
+  // Paths in plain text.
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  const nodes: Text[] = [];
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    if (!skippable(n, el) && (n.nodeValue ?? "").includes(".")) nodes.push(n as Text);
+  }
+  for (const node of nodes) {
+    const text = node.nodeValue ?? "";
+    const hits: { start: number; end: number; key: string }[] = [];
+    for (const c of findPathCandidates(text)) {
+      for (const v of c.variants) {
+        const key = await resolvePath(v, c.hasSlash);
+        if (key) {
+          hits.push({ start: c.end - v.length, end: c.end, key });
+          break;
+        }
+      }
+    }
+    if (gen !== linkGen || !hits.length || !node.isConnected) continue;
+    // Right to left so earlier offsets stay valid.
+    for (const h of hits.reverse()) {
+      const tail = node.splitText(h.start);
+      tail.splitText(h.end - h.start);
+      const a = makeLink(h.key);
+      tail.replaceWith(a);
+      a.appendChild(tail);
+    }
+  }
+}
+
+async function afterRender(): Promise<void> {
+  await markMissing();
+  await linkBarePaths();
+}
+
+onMounted(afterRender);
+watch(html, afterRender);
+watch(
+  () => (props.knownKeys ?? []).join("\n"),
+  () => void linkBarePaths(),
+);
 </script>
 
 <template>

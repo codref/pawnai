@@ -80,7 +80,7 @@ The extension keeps a log of what it does for Pawn (`pawnLog` in
 opened or moved, page retries and reloads, Copilot's progress every 15 s
 (answer length, update and ping counts, the page path and Chat/Cowork mode),
 timeouts and results. Never question or answer text. It shows in the side
-panel (Settings → **Activity**, with Copy and Clear), and the last 80 lines go
+panel (⚙ → **Activity**, with filters, Copy and Clear), and the last 80 lines go
 with each 30 s report, so the portal shows them too (Settings → Diagnostics →
 Browser extension → **Activity** on the install's row). Each line of one
 command carries its device command id (the `device_commands` row).
@@ -162,6 +162,11 @@ connectors:
   recognised for week navigation; other languages need a new pattern in
   `outlook.main.js`.
 - Weeks are assumed to start on Monday when deciding which days were read.
+- A calendar range covers at most 28 days and must fall between 62 days
+  before and 182 days after today; the server rejects one wholly outside that
+  (the error names today's date, so a wrong year gets corrected) and clips one
+  that crosses it. The page script also walks at most 10 weeks back and 27
+  ahead, since it pages Outlook one week at a time.
 - Copilot has a per-thread message limit; the tool says when to start a new
   thread.
 - Microsoft changes these apps often. Failures come back as errors naming the

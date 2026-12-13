@@ -19,7 +19,35 @@ from pawn_agent.utils.config import AgentConfig, load_config
 
 def load_agent_config(config_path: Optional[str] = None) -> AgentConfig:
     """Load config; prefer explicit --config, else cwd yaml / env defaults."""
-    return load_config(config_path)
+    cfg = load_config(config_path)
+    _install_usage(cfg)
+    _install_run_writes(cfg)
+    return cfg
+
+
+def _install_usage(cfg: AgentConfig) -> None:
+    """Record this tool's LLM calls against the parent turn (``PAWN_PARENT_RUN_ID``)."""
+    import os  # noqa: PLC0415
+
+    try:
+        from pawn_agent.core.usage import install  # noqa: PLC0415
+
+        tool = os.path.splitext(os.path.basename(sys.argv[0] or ""))[0] or None
+        if tool in {"__main__", "-c", "-m"}:
+            tool = None
+        install(cfg, source="tool", purpose=tool, env_fallback=True)
+    except Exception:  # noqa: BLE001 - usage recording is best effort
+        pass
+
+
+def _install_run_writes(cfg: AgentConfig) -> None:
+    """Journal this tool's vault writes against the parent turn (``PAWN_PARENT_RUN_ID``)."""
+    try:
+        from pawn_agent.core.run_writes import install  # noqa: PLC0415
+
+        install(cfg, env_fallback=True)
+    except Exception:  # noqa: BLE001 - journaling is best effort
+        pass
 
 
 def print_out(text: str) -> None:

@@ -149,6 +149,7 @@ def retranscribe_session(
     from pawn_diarize.core.database import (
         save_session_state,
         save_transcription_segments,
+        session_recording_dates,
         set_session_kind,
         set_session_processing,
     )
@@ -202,6 +203,8 @@ def retranscribe_session(
 
         from pawn_diarize.core.database import canonical_file_offsets
 
+        # Keep the recording date: new segments inherit the old created_at.
+        dates_by_file, recorded_at = session_recording_dates(session_id, engine)
         seg_n, map_n = wipe_session_asr_state(engine, session_id)
         logger.info(
             "retranscribe wipe %r after success: %d segment(s), %d speaker-map row(s)",
@@ -223,7 +226,14 @@ def retranscribe_session(
         )
         if kind and kind != "manual":
             set_session_kind(session_id, kind, engine)
-        save_transcription_segments(result["segments"], session_id, engine, start_index=0)
+        save_transcription_segments(
+            result["segments"],
+            session_id,
+            engine,
+            start_index=0,
+            created_at_by_file=dates_by_file,
+            default_created_at=recorded_at,
+        )
         text = format_transcript_with_speakers(result, include_timestamps=True)
         logger.info("Retranscribe complete for %r (%d chars)", session_id, len(text))
     finally:

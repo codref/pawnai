@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
 
@@ -115,9 +116,20 @@ def test_retranscribe_wipes_only_after_segments(monkeypatch) -> None:
         "pawn_diarize.core.database.save_session_state",
         lambda *a, **k: order.append("save_state"),
     )
+    recorded = datetime(2026, 3, 4, 9, 30, tzinfo=timezone.utc)
+    monkeypatch.setattr(
+        "pawn_diarize.core.database.session_recording_dates",
+        lambda session_id, engine: order.append("dates") or ({"s3://b/a.flac": recorded}, recorded),
+    )
+    saved_kwargs: dict = {}
+
+    def _save_segs(*a: Any, **k: Any) -> None:
+        order.append("save_segs")
+        saved_kwargs.update(k)
+
     monkeypatch.setattr(
         "pawn_diarize.core.database.save_transcription_segments",
-        lambda *a, **k: order.append("save_segs"),
+        _save_segs,
     )
     monkeypatch.setattr(
         "pawn_diarize.core.s3.to_canonical_paths",
@@ -132,5 +144,73 @@ def test_retranscribe_wipes_only_after_segments(monkeypatch) -> None:
         cleanup_temps=lambda temps: None,
     )
 
-    assert order[:2] == ["asr", "wipe"]
+    assert order[:3] == ["asr", "dates", "wipe"]
     assert "save_segs" in order
+    # The recording date survives the wipe.
+    assert saved_kwargs["created_at_by_file"] == {"s3://b/a.flac": recorded}
+    assert saved_kwargs["default_created_at"] == recorded
+
+
+def test_save_segments_keeps_given_dates(monkeypatch) -> None:
+    from contextlib import contextmanager
+
+    from pawn_diarize.core import database
+
+    merged: list = []
+
+    class _Db:
+        def merge(self, row):  # noqa: ANN001
+            merged.append(row)
+
+    @contextmanager
+    def _session(engine):  # noqa: ANN001
+        yield _Db()
+
+    monkeypatch.setattr(database, "get_session", _session)
+    old_a = datetime(2026, 3, 4, 9, 30, tzinfo=timezone.utc)
+    old_b = datetime(2026, 3, 4, 9, 45, tzinfo=timezone.utc)
+    segs = [
+        {"source_file": "s3://b/a.flac", "text": "a", "start": 0.0, "end": 1.0},
+        {"source_file": "s3://b/b.flac", "text": "b", "start": 1.0, "end": 2.0},
+        {"source_file": "s3://b/new.flac", "text": "c", "start": 2.0, "end": 3.0},
+    ]
+    database.save_transcription_segments(
+        segs,
+        "sess",
+        object(),
+        created_at_by_file={"s3://b/a.flac": old_a, "s3://b/b.flac": old_b},
+        default_created_at=old_a,
+    )
+    assert [r.created_at for r in merged] == [old_a, old_b, old_a]
+
+    merged.clear()
+    database.save_transcription_segments(segs[:1], "sess", object())
+    assert merged[0].created_at > old_b  # fresh ingest: now
+
+
+def test_vault_note_dates_by_first_segment(monkeypatch) -> None:
+    from contextlib import contextmanager
+
+    from pawn_diarize.core import vault_transcript
+
+    first = datetime(2026, 3, 4, 9, 30)  # naive, as stored
+
+    class _Result:
+        def scalar(self):
+            return first
+
+    class _Db:
+        def execute(self, stmt):  # noqa: ANN001
+            return _Result()
+
+        def get(self, model, key):  # noqa: ANN001
+            # A rediarize just bumped updated_at; it must not win.
+            return SimpleNamespace(updated_at=datetime(2026, 12, 13, 10, 0))
+
+    @contextmanager
+    def _session(engine):  # noqa: ANN001
+        yield _Db()
+
+    monkeypatch.setattr(vault_transcript, "get_session", _session)
+    when = vault_transcript._session_when("sess", object())
+    assert when == first.replace(tzinfo=timezone.utc)

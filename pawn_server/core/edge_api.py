@@ -245,6 +245,23 @@ async def acompletion(**kwargs: Any) -> Any:
     return await litellm.acompletion(model=model, **prepare_completion_kwargs(model, kwargs))
 
 
+def _record_stream(selection: Any, usage: Any, started: float, *, ok: bool) -> None:
+    """Streamed calls bypass ``sallm.llm.complete``: put them in the usage ledger here."""
+    from pawn_agent.core.usage import record_llm, usage_scope  # noqa: PLC0415
+
+    with usage_scope(source="edge", model=getattr(selection, "catalog_id", None)):
+        record_llm(
+            model=getattr(selection, "litellm_model", "") or "",
+            api_base=getattr(selection, "api_base", None),
+            prompt_tokens=getattr(usage, "prompt_tokens", 0) if usage else 0,
+            completion_tokens=getattr(usage, "completion_tokens", 0) if usage else 0,
+            elapsed_ms=(time.perf_counter() - started) * 1000.0,
+            ok=ok,
+            error_kind=None if ok else "EmptyReply",
+            purpose="edge.phrase",
+        )
+
+
 def _schema_rejected(exc: Exception) -> bool:
     text = str(exc).lower()
     return "response_format" in text or "json_schema" in text
@@ -395,11 +412,14 @@ async def stream_phrase(cfg: Any, body: PhraseRequest, model_id: str) -> AsyncIt
         messages = [m.model_dump() for m in body.messages]
         stream = await acompletion(messages=messages, stream=True, **kwargs)
         produced = False
+        usage: Any = None
         async for chunk in stream:
+            usage = getattr(chunk, "usage", None) or usage
             text = _delta_text(chunk)
             if text:
                 produced = True
                 yield _sse("delta", {"text": text})
+        _record_stream(selection, usage, started, ok=produced)
         if not produced:
             # Usually a reasoning trace that ate max_tokens. An error (not an
             # empty ``done``) lets the client fall back to its local model.

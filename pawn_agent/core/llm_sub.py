@@ -35,6 +35,17 @@ async def run(
         messages.append(system(system_prompt))
     messages.append(user(prompt))
 
+    from pawn_agent.core.usage import (  # noqa: PLC0415
+        caller_purpose,
+        current_scope,
+        ensure_installed,
+        usage_scope,
+    )
+
+    ensure_installed(cfg)
+    # The call runs in a worker thread, so name the purpose after our caller now.
+    purpose = current_scope().get("purpose") or caller_purpose()
+
     def _call() -> str:
         extra: dict = {}
         if selection.api_key:
@@ -44,12 +55,13 @@ async def run(
             extra["extra_headers"] = headers
         if think is not None:
             extra["think"] = think
-        result = complete(
-            model=selection.litellm_model,
-            messages=messages,
-            api_base=selection.api_base,
-            **extra,
-        )
+        with usage_scope(purpose=purpose, model=selection.catalog_id):
+            result = complete(
+                model=selection.litellm_model,
+                messages=messages,
+                api_base=selection.api_base,
+                **extra,
+            )
         return str(result.get("content") or "")
 
     return await asyncio.to_thread(_call)

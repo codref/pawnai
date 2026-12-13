@@ -17,7 +17,7 @@ import logging
 import mimetypes
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator, Callable, Iterable, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
@@ -40,6 +40,7 @@ from pawn_core.vault import (
     parse_frontmatter,
 )
 from pawn_server.core import file_index, portal_styles
+from pawn_server.core.chat_resources import chat_resources, resource_count
 from pawn_server.core.portal_models import (
     PortalAnnotation,
     PortalChat,
@@ -243,6 +244,7 @@ def _message_out(msg: PortalMessage) -> dict[str, Any]:
         "run_id": msg.run_id,
         "model": msg.model,
         "created_at": _iso(msg.created_at),
+        "archived": msg.archived_at is not None,
     }
 
 
@@ -367,14 +369,64 @@ def _get_chat(db: Session, chat_id: str) -> PortalChat:
     return chat
 
 
-def _messages(db: Session, chat_id: str) -> list[PortalMessage]:
-    return list(
-        db.scalars(
-            select(PortalMessage)
-            .where(PortalMessage.chat_id == chat_id)
-            .order_by(PortalMessage.seq)
+def _messages(db: Session, chat_id: str, *, archived: bool = True) -> list[PortalMessage]:
+    stmt = select(PortalMessage).where(PortalMessage.chat_id == chat_id)
+    if not archived:
+        stmt = stmt.where(PortalMessage.archived_at.is_(None))
+    return list(db.scalars(stmt.order_by(PortalMessage.seq)))
+
+
+def parse_archive_before(value: str, now: Optional[datetime] = None) -> datetime:
+    """``2026-12-01``, an ISO timestamp, or ``30d`` / ``2w`` (ago) → naive UTC.
+
+    A bare date means its midnight in UTC; the portal sends the user's local
+    midnight as a full timestamp instead.
+    """
+    text = (value or "").strip()
+    now = now or _now()
+    m = re.fullmatch(r"(\d+)\s*([dw])", text, re.I)
+    if m:
+        days = int(m.group(1)) * (7 if m.group(2).lower() == "w" else 1)
+        return now - timedelta(days=days)
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError(f"Not a date: {value!r} (use YYYY-MM-DD or 30d)") from exc
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    return parsed
+
+
+def archive_messages(db: Session, chat_id: str, before: datetime) -> int:
+    """Archive every message of *chat_id* created before *before*; returns how many."""
+    result = db.execute(
+        update(PortalMessage)
+        .where(
+            PortalMessage.chat_id == chat_id,
+            PortalMessage.created_at < before,
+            PortalMessage.archived_at.is_(None),
         )
+        .values(archived_at=_now())
     )
+    return int(result.rowcount or 0)
+
+
+def unarchive_messages(db: Session, chat_id: str) -> int:
+    result = db.execute(
+        update(PortalMessage)
+        .where(PortalMessage.chat_id == chat_id, PortalMessage.archived_at.is_not(None))
+        .values(archived_at=None)
+    )
+    return int(result.rowcount or 0)
+
+
+def _archive_state(db: Session, chat_id: str) -> dict[str, Any]:
+    count, latest = db.execute(
+        select(func.count(), func.max(PortalMessage.created_at)).where(
+            PortalMessage.chat_id == chat_id, PortalMessage.archived_at.is_not(None)
+        )
+    ).one()
+    return {"archived_messages": int(count or 0), "archived_until": _iso(latest)}
 
 
 def _title_from(text: str) -> str:
@@ -715,6 +767,13 @@ class ChatPatch(BaseModel):
     # Side chats: promoting keeps ``origin`` as a link but drops the badge and
     # the nesting under the parent (``origin.promoted``).
     promoted: Optional[bool] = None
+
+
+class ChatArchive(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # YYYY-MM-DD, an ISO timestamp, or "30d" / "2w": messages older than this.
+    before: str
 
 
 class ChatsMove(BaseModel):
@@ -1480,16 +1539,48 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
             return _chat_out(chat, message_count=0)
 
     @router.get("/chats/{chat_id}")
-    def chats_get(chat_id: str, cfg: Any = Depends(get_cfg)) -> dict:
+    def chats_get(
+        chat_id: str, include_archived: bool = False, cfg: Any = Depends(get_cfg)
+    ) -> dict:
         with _get_session(cfg.db_dsn) as db:
             chat = _get_chat(db, chat_id)
-            msgs = _messages(db, chat_id)
+            msgs = _messages(db, chat_id, archived=include_archived)
             side = list(db.scalars(select(PortalChat).where(PortalChat.parent_chat_id == chat_id)))
             out = _chat_out(chat, message_count=len(msgs))
             out["messages"] = [_message_out(m) for m in msgs]
+            out.update(_archive_state(db, chat_id))
             out["side_chats"] = [_chat_out(c) for c in side]
             out["pulse_count"] = _pulse_count(db, chat)
+            out["resource_count"] = resource_count(db, cfg.db_dsn, chat)
             return out
+
+    @router.post("/chats/{chat_id}/archive")
+    def chats_archive(chat_id: str, body: ChatArchive, cfg: Any = Depends(get_cfg)) -> dict:
+        """Hide this chat's messages older than ``before`` (still searchable)."""
+        try:
+            before = parse_archive_before(body.before)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        with _get_session(cfg.db_dsn) as db:
+            _get_chat(db, chat_id)
+            n = archive_messages(db, chat_id, before)
+            db.flush()
+            return {"archived": n, "before": _iso(before), **_archive_state(db, chat_id)}
+
+    @router.post("/chats/{chat_id}/unarchive")
+    def chats_unarchive(chat_id: str, cfg: Any = Depends(get_cfg)) -> dict:
+        with _get_session(cfg.db_dsn) as db:
+            _get_chat(db, chat_id)
+            n = unarchive_messages(db, chat_id)
+            db.flush()
+            return {"restored": n, **_archive_state(db, chat_id)}
+
+    @router.get("/chats/{chat_id}/resources")
+    def chats_resources(chat_id: str, cfg: Any = Depends(get_cfg)) -> dict:
+        """Vault files this chat's turns wrote (docs/PORTAL.md#chat-resources)."""
+        with _get_session(cfg.db_dsn) as db:
+            chat = _get_chat(db, chat_id)
+            return {"data": chat_resources(db, cfg.db_dsn, chat)}
 
     @router.get("/chats/{chat_id}/messages")
     def chats_messages(chat_id: str, after_seq: int = -1, cfg: Any = Depends(get_cfg)) -> dict:
@@ -2019,6 +2110,7 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
                         "seq": m.seq,
                         "snippet": _snippet(m.content),
                         "created_at": _iso(m.created_at),
+                        "archived": m.archived_at is not None,
                     }
                     for m in msgs
                 ],

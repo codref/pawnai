@@ -8,7 +8,38 @@ const $ = (id) => document.getElementById(id);
 const COLOR = { yellow: "#ffd500", green: "#4caf50", blue: "#2196f3", pink: "#e91e63", purple: "#9c27b0" };
 const isFirefox = location.protocol === "moz-extension:";
 
-const state = { tab: null, page: null, orphans: [], recentQ: "", pane: "notes", trailQ: "" };
+const state = { tab: null, page: null, orphans: [], recentQ: "", pane: "notes", trailQ: "", status: "unset" };
+
+// ── Theme: Auto (system) / Light / Dark, from the Setup overlay or ◐ ─────────
+// chrome.storage.local `pawnTheme` is the truth; localStorage mirrors it so the
+// first paint already has the right colours.
+const THEMES = ["auto", "light", "dark"];
+const systemDark = matchMedia("(prefers-color-scheme: dark)");
+let themePick = THEMES.includes(localStorage.getItem("pawnTheme")) ? localStorage.getItem("pawnTheme") : "auto";
+
+function applyTheme(pick) {
+  themePick = THEMES.includes(pick) ? pick : "auto";
+  localStorage.setItem("pawnTheme", themePick);
+  const dark = themePick === "dark" || (themePick === "auto" && systemDark.matches);
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  for (const b of document.querySelectorAll("[data-theme-pick]")) {
+    b.setAttribute("aria-checked", String(b.dataset.themePick === themePick));
+  }
+  const btn = $("btn-theme");
+  if (btn) btn.title = `Theme: ${themePick}${themePick === "auto" ? ` (${dark ? "dark" : "light"})` : ""} — click to switch`;
+}
+
+function setTheme(pick) {
+  applyTheme(pick);
+  chrome.storage.local.set({ pawnTheme: themePick }).catch(() => {});
+}
+
+applyTheme(themePick);
+systemDark.addEventListener("change", () => themePick === "auto" && applyTheme("auto"));
+chrome.storage.local.get("pawnTheme").then(({ pawnTheme }) => pawnTheme && pawnTheme !== themePick && applyTheme(pawnTheme));
+for (const b of document.querySelectorAll("[data-theme-pick]")) b.addEventListener("click", () => setTheme(b.dataset.themePick));
+// ◐ in the header flips between light and dark (leaving Auto).
+$("btn-theme").addEventListener("click", () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"));
 
 async function api(op, extra) {
   const res = await chrome.runtime.sendMessage({ type: "pawn-api", op, ...(extra || {}) });
@@ -343,6 +374,7 @@ $("recent-q").addEventListener("input", (ev) => {
 // ── Settings ────────────────────────────────────────────────────────────────
 function setStatus(kind) {
   const el = $("status");
+  state.status = kind;
   el.className = `status is-${kind}`;
   el.title = { on: "Connected", off: "Server unreachable", unset: "Not configured" }[kind] || "";
 }
@@ -377,27 +409,101 @@ function showVersion(update) {
   }
 }
 
+// ── Setup overlay: Setup / Activity / Metrics ─────────────────────────────────
+const overlay = { pane: "setup", metricsTimer: 0 };
+
+function overlayOpen() {
+  return !$("overlay").hidden;
+}
+
+async function openOverlay(pane) {
+  $("overlay").hidden = false;
+  $("btn-settings").setAttribute("aria-expanded", "true");
+  showOverlayPane(pane || overlay.pane);
+  await loadSettingsForm();
+}
+
+function closeOverlay() {
+  $("overlay").hidden = true;
+  $("btn-settings").setAttribute("aria-expanded", "false");
+  clearInterval(overlay.metricsTimer);
+  $("btn-settings").focus();
+}
+
+function showOverlayPane(name) {
+  overlay.pane = name;
+  for (const p of ["setup", "activity", "metrics"]) {
+    $(`ov-${p}`).hidden = p !== name;
+    $(`ovtab-${p}`).classList.toggle("on", p === name);
+    $(`ovtab-${p}`).setAttribute("aria-selected", String(p === name));
+  }
+  clearInterval(overlay.metricsTimer);
+  if (name === "activity") paintActivity();
+  if (name === "metrics") {
+    refreshMetrics();
+    overlay.metricsTimer = setInterval(refreshMetrics, 10000);
+  }
+}
+
+for (const p of ["setup", "activity", "metrics"]) $(`ovtab-${p}`).addEventListener("click", () => showOverlayPane(p));
+$("ov-close").addEventListener("click", closeOverlay);
+$("overlay").addEventListener("click", (ev) => ev.target === $("overlay") && closeOverlay());
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape" && overlayOpen()) {
+    ev.preventDefault();
+    closeOverlay();
+  }
+});
+
+$("btn-settings").addEventListener("click", () => (overlayOpen() ? closeOverlay() : openOverlay()));
+
 // ── Activity: what the extension did for Pawn (connectors/device.js log) ───────
-const activity = { lines: [] };
+const activity = { lines: [], q: "", level: "all", newest: true };
+const LEVEL_RANK = { info: 0, warn: 1, error: 2 };
 
 function paintActivity() {
   const lines = activity.lines;
-  $("activity-count").textContent = lines.length ? `(${lines.length})` : "";
-  if (!$("activity").open) return;
-  const stamp = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-  $("activity-list").replaceChildren(
-    ...lines
-      .slice(-150)
-      .reverse()
-      .map((e) => {
-        const li = document.createElement("li");
-        li.className = `is-${e.level || "info"}`;
-        const time = document.createElement("time");
-        time.textContent = stamp(e.at);
-        time.title = new Date(e.at).toLocaleString();
-        li.append(time, ` ${e.cmd ? `[${e.cmd.slice(0, 8)}] ` : ""}${e.msg}`);
-        return li;
-      })
+  const errs = lines.filter((e) => e.level === "error").length;
+  $("activity-count").textContent = lines.length ? `${lines.length}${errs ? ` · ${errs}!` : ""}` : "";
+  if (!overlayOpen() || overlay.pane !== "activity") return;
+  const min = activity.level === "all" ? 0 : LEVEL_RANK[activity.level];
+  const q = activity.q.toLowerCase();
+  let shown = lines.filter(
+    (e) => (LEVEL_RANK[e.level || "info"] ?? 0) >= min && (!q || `${e.msg} ${e.cmd || ""}`.toLowerCase().includes(q)),
+  );
+  $("activity-shown").textContent = shown.length === lines.length ? `${lines.length} lines` : `${shown.length} of ${lines.length}`;
+  if (activity.newest) shown = shown.slice().reverse();
+  const day = (t) => new Date(t).toDateString();
+  const today = day(Date.now());
+  const stamp = (t) =>
+    (day(t) === today ? "" : `${new Date(t).toLocaleDateString([], { day: "2-digit", month: "short" })} `) +
+    new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const list = $("activity-list");
+  if (!shown.length) {
+    const li = document.createElement("li");
+    li.className = "empty";
+    li.textContent = lines.length ? "No line matches." : "Nothing logged yet.";
+    list.replaceChildren(li);
+    return;
+  }
+  list.replaceChildren(
+    ...shown.map((e) => {
+      const li = document.createElement("li");
+      li.className = `is-${e.level || "info"}`;
+      const time = document.createElement("time");
+      time.textContent = stamp(e.at);
+      time.title = new Date(e.at).toLocaleString();
+      li.append(time, " ");
+      if (e.cmd) {
+        const cmd = document.createElement("span");
+        cmd.className = "cmd";
+        cmd.textContent = `[${e.cmd.slice(0, 8)}] `;
+        cmd.title = e.cmd;
+        li.append(cmd);
+      }
+      li.append(e.msg);
+      return li;
+    }),
   );
 }
 
@@ -407,13 +513,216 @@ async function initActivity() {
   paintActivity();
 }
 
-$("activity").addEventListener("toggle", paintActivity);
+let activityTimer = 0;
+$("activity-q").addEventListener("input", (ev) => {
+  activity.q = ev.target.value.trim();
+  clearTimeout(activityTimer);
+  activityTimer = setTimeout(paintActivity, 150);
+});
+$("activity-level").addEventListener("change", (ev) => {
+  activity.level = ev.target.value;
+  paintActivity();
+});
+$("activity-newest").addEventListener("change", (ev) => {
+  activity.newest = ev.target.checked;
+  paintActivity();
+});
 $("activity-copy").addEventListener("click", async () => {
   const asText = (e) =>
     `${new Date(e.at).toISOString()} ${e.level || "info"}${e.cmd ? ` [${e.cmd.slice(0, 8)}]` : ""} ${e.msg}`;
   await navigator.clipboard.writeText(activity.lines.map(asText).join("\n")).catch(() => {});
+  notice("Activity copied", true);
 });
-$("activity-clear").addEventListener("click", () => void chrome.storage.local.set({ pawnLog: [] }));
+$("activity-clear").addEventListener("click", () => {
+  if (activity.lines.length && confirm("Clear the activity log?")) void chrome.storage.local.set({ pawnLog: [] });
+});
+
+// ── Metrics: connection, extension, lending, trail, activity ───────────────────
+function since(ms) {
+  return ms ? ago(new Date(ms).toISOString()) : "never";
+}
+
+function card(title, big, rows, tone = "") {
+  const el = document.createElement("div");
+  el.className = `card${tone ? ` is-${tone}` : ""}`;
+  const h = document.createElement("h3");
+  h.textContent = title;
+  const b = document.createElement("div");
+  b.className = "big";
+  b.textContent = big;
+  const dl = document.createElement("dl");
+  for (const [k, v, wrap] of rows) {
+    if (wrap) {
+      const dd = document.createElement("dd");
+      dd.className = "wrap";
+      dd.textContent = v;
+      dl.append(dd);
+      continue;
+    }
+    const dt = document.createElement("dt");
+    dt.textContent = k;
+    const dd = document.createElement("dd");
+    dd.textContent = v;
+    dd.title = v;
+    dl.append(dt, dd);
+  }
+  el.append(h, b, dl);
+  return el;
+}
+
+async function refreshMetrics() {
+  const store = await chrome.storage.local.get([
+    "settings",
+    "lendBrowser",
+    "pawnDevice",
+    "pawnDeviceStatus",
+    "pawnUpdate",
+    "pawnInstallId",
+    "trailCfg",
+  ]);
+  const settings = store.settings || {};
+  const cards = [];
+
+  // Connection: one timed round trip.
+  let rtt = null;
+  let connErr = "";
+  if (settings.apiToken) {
+    const t0 = performance.now();
+    try {
+      await api("ping");
+      rtt = Math.round(performance.now() - t0);
+      setStatus("on");
+    } catch (err) {
+      connErr = String(err.message || err);
+      setStatus(/token|401/i.test(connErr) ? "unset" : "off");
+    }
+  }
+  cards.push(
+    card(
+      "Connection",
+      !settings.apiToken ? "not set up" : rtt != null ? `${rtt} ms` : "unreachable",
+      [
+        ["server", settings.serverUrl || "http://127.0.0.1:8000"],
+        ["token", settings.apiToken ? `…${String(settings.apiToken).slice(-4)}` : "missing"],
+        ...(connErr ? [["", connErr, true]] : []),
+      ],
+      !settings.apiToken ? "warn" : rtt != null ? (rtt > 800 ? "warn" : "ok") : "bad",
+    ),
+  );
+
+  // Extension version vs the server's build.
+  const own = chrome.runtime.getManifest().version;
+  const up = store.pawnUpdate;
+  cards.push(
+    card(
+      "Extension",
+      `v${own}`,
+      [
+        ["server build", up?.latest_version ? `v${up.latest_version}` : "—"],
+        ["status", !up ? "unchecked" : up.up_to_date ? "up to date" : "outdated"],
+        ["checked", since(up?.checked_at)],
+        ["install", (store.pawnInstallId || "—").slice(0, 8)],
+      ],
+      up && up.up_to_date === false ? "warn" : up ? "ok" : "",
+    ),
+  );
+
+  // Lending (Chrome only).
+  if (!isFirefox) {
+    const s = store.pawnDeviceStatus || {};
+    const lend = !!store.lendBrowser;
+    cards.push(
+      card(
+        "Lending",
+        lend ? s.state || "starting" : "off",
+        [
+          ["device", (store.pawnDevice?.id || "—").slice(0, 8)],
+          ["updated", since(s.at)],
+          ["last op", s.last ? `${s.last.op} · ${s.last.status}` : "—"],
+          ["last op at", since(s.last?.at)],
+          ...(s.message ? [["", s.message, true]] : []),
+        ],
+        !lend ? "" : s.state === "error" ? "bad" : s.state === "online" ? "ok" : "warn",
+      ),
+    );
+  }
+
+  // Trail recorder.
+  const trail = await api("trailStatus").catch(() => null);
+  const cfg = store.trailCfg || {};
+  cards.push(
+    card(
+      "Trail",
+      !trail ? "—" : trail.server_enabled === false ? "off on server" : trail.recording ? "recording" : "paused",
+      [
+        ["waiting", trail ? String(trail.pending) : "—"],
+        ["last sync", since(trail?.last_sync)],
+        ["text after", cfg.dwell_text_s != null ? `${cfg.dwell_text_s} s` : "—"],
+        ["denylist", Array.isArray(cfg.denylist) ? `${cfg.denylist.length} hosts` : "—"],
+      ],
+      !trail ? "" : trail.server_enabled === false ? "warn" : trail.recording ? (trail.pending > 50 ? "warn" : "ok") : "",
+    ),
+  );
+
+  // Activity counts.
+  const dayAgo = Date.now() - 86400000;
+  const recent = activity.lines.filter((e) => e.at >= dayAgo);
+  const errs = recent.filter((e) => e.level === "error");
+  const warns = recent.filter((e) => e.level === "warn");
+  const lastErr = [...activity.lines].reverse().find((e) => e.level === "error");
+  cards.push(
+    card(
+      "Activity · 24 h",
+      `${recent.length} lines`,
+      [
+        ["errors", String(errs.length)],
+        ["warnings", String(warns.length)],
+        ["last error", lastErr ? since(lastErr.at) : "none"],
+        ...(lastErr ? [["", lastErr.msg, true]] : []),
+      ],
+      errs.length ? "bad" : warns.length ? "warn" : "ok",
+    ),
+  );
+
+  $("metrics").replaceChildren(...cards);
+  paintSpark();
+  $("metrics-at").textContent = `updated ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })} · every 10 s`;
+}
+
+/** 24 hourly bars from the activity log: height = lines, warn/error shares in colour. */
+function paintSpark() {
+  const now = Date.now();
+  const buckets = Array.from({ length: 24 }, () => ({ n: 0, w: 0, e: 0 }));
+  for (const e of activity.lines) {
+    const h = Math.floor((now - e.at) / 3600000);
+    if (h < 0 || h > 23) continue;
+    const b = buckets[23 - h];
+    b.n += 1;
+    if (e.level === "warn") b.w += 1;
+    if (e.level === "error") b.e += 1;
+  }
+  const max = Math.max(1, ...buckets.map((b) => b.n));
+  $("spark").replaceChildren(
+    ...buckets.map((b, i) => {
+      const bar = document.createElement("i");
+      bar.style.height = `${(b.n / max) * 100}%`;
+      if (b.n) bar.className = "has";
+      bar.title = `${23 - i}h ago: ${b.n} line(s)${b.w ? `, ${b.w} warn` : ""}${b.e ? `, ${b.e} error` : ""}`;
+      if (b.w + b.e) {
+        const w = document.createElement("span");
+        w.className = "w";
+        w.style.height = `${((b.w + b.e) / b.n) * 100}%`;
+        const e = document.createElement("span");
+        e.className = "e";
+        e.style.height = `${(b.e / b.n) * 100}%`;
+        bar.append(w, e);
+      }
+      return bar;
+    }),
+  );
+}
+
+$("metrics-refresh").addEventListener("click", refreshMetrics);
 
 async function showLendStatus() {
   const { pawnDeviceStatus = null, lendBrowser = false } = await chrome.storage.local.get(["pawnDeviceStatus", "lendBrowser"]);
@@ -426,13 +735,6 @@ async function showLendStatus() {
   const last = s.last ? ` · last ${s.last.op} ${s.last.status}` : "";
   el.textContent = `${s.state || "starting"}${s.message ? ` — ${s.message}` : ""}${last}`;
 }
-
-$("btn-settings").addEventListener("click", async () => {
-  const panel = $("settings");
-  panel.hidden = !panel.hidden;
-  $("btn-settings").setAttribute("aria-expanded", String(!panel.hidden));
-  if (!panel.hidden) await loadSettingsForm();
-});
 
 $("btn-save-settings").addEventListener("click", async () => {
   const { settings = {} } = await chrome.storage.local.get("settings");
@@ -457,9 +759,11 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
   if (changes.pawnDeviceStatus || changes.lendBrowser) showLendStatus();
   if (changes.pawnUpdate) showVersion(changes.pawnUpdate.newValue);
+  if (changes.pawnTheme && changes.pawnTheme.newValue !== themePick) applyTheme(changes.pawnTheme.newValue);
   if (changes.pawnLog) {
     activity.lines = Array.isArray(changes.pawnLog.newValue) ? changes.pawnLog.newValue : [];
     paintActivity();
+    if (overlayOpen() && overlay.pane === "metrics") paintSpark();
   }
 });
 
@@ -483,13 +787,12 @@ chrome.runtime.onMessage.addListener((msg) => {
 
 (async () => {
   const { settings = {} } = await chrome.storage.local.get("settings");
+  await initActivity();
   if (!settings.apiToken) {
     setStatus("unset");
-    $("settings").hidden = false;
-    $("btn-settings").setAttribute("aria-expanded", "true");
+    await openOverlay("setup");
   }
   await refreshAll();
   await loadSettingsForm();
-  await initActivity();
   paintRecording(await api("trailStatus").catch(() => null));
 })();

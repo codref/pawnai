@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Optional
@@ -39,6 +41,38 @@ ASYMMETRIC_STORAGE_ERROR = (
     "Turn off 'Asymmetric storage' in Sync Engine on every device, let it migrate, "
     "then retry."
 )
+
+
+# ── write listeners ──────────────────────────────────────────────────────────
+# Called after every successful write/move/delete as ``fn(op, key, dst)`` with
+# op in ``write|move|delete`` (``dst`` only for moves). Used by
+# ``pawn_agent/core/run_writes.py`` to journal what an agent turn wrote. A
+# listener error is logged and never reaches the caller.
+
+WriteListener = Callable[[str, str, Optional[str]], None]
+_write_listeners: list[WriteListener] = []
+_quiet = threading.local()
+
+
+def add_write_listener(fn: WriteListener) -> None:
+    """Register *fn* once (idempotent)."""
+    if fn not in _write_listeners:
+        _write_listeners.append(fn)
+
+
+def remove_write_listener(fn: WriteListener) -> None:
+    if fn in _write_listeners:
+        _write_listeners.remove(fn)
+
+
+def _emit_write(op: str, key: str, dst: Optional[str] = None) -> None:
+    if getattr(_quiet, "depth", 0):
+        return
+    for fn in list(_write_listeners):
+        try:
+            fn(op, key, dst)
+        except Exception:  # noqa: BLE001 - listeners never fail a write
+            logger.exception("vault write listener failed for %r", key)
 
 
 class VaultError(Exception):
@@ -358,6 +392,7 @@ class VaultStore:
             )
         except ClientError as exc:
             raise VaultError(f"write failed for {k!r}: {exc}") from exc
+        _emit_write("write", k)
         etag = _strip_etag(resp.get("ETag"))
         if not etag:
             st = self.stat(k)
@@ -387,6 +422,7 @@ class VaultStore:
             )
         except ClientError as exc:
             raise VaultError(f"write failed for {k!r}: {exc}") from exc
+        _emit_write("write", k)
         return VaultStat(key=k, etag=_strip_etag(resp.get("ETag")), size=len(data))
 
     def write_file(
@@ -411,6 +447,7 @@ class VaultStore:
             )
         except (ClientError, OSError) as exc:
             raise VaultError(f"write failed for {k!r}: {exc}") from exc
+        _emit_write("write", k)
         st = self.stat(k)
         return st if st is not None else VaultStat(key=k, etag="", size=os.path.getsize(path))
 
@@ -515,11 +552,16 @@ class VaultStore:
         if not overwrite and self.exists(d):
             raise VaultConflict(f"{d!r} already exists")
         data = self.read_bytes(s)
-        if d.endswith(".md"):
-            stat = self.write(d, data.decode("utf-8"))
-        else:
-            stat = self.write_bytes(d, data)
-        self.delete(s)
+        _quiet.depth = getattr(_quiet, "depth", 0) + 1
+        try:
+            if d.endswith(".md"):
+                stat = self.write(d, data.decode("utf-8"))
+            else:
+                stat = self.write_bytes(d, data)
+            self.delete(s)
+        finally:
+            _quiet.depth -= 1
+        _emit_write("move", s, d)
         return stat
 
     def delete(self, key: str) -> None:
@@ -534,6 +576,7 @@ class VaultStore:
             self._client.delete_object(Bucket=self.bucket, Key=full)
         except ClientError as exc:
             raise VaultError(f"delete failed for {k!r}: {exc}") from exc
+        _emit_write("delete", k)
 
 
 def resolve_path_template(

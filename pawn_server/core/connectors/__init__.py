@@ -15,7 +15,7 @@ for the model. Domain code lives in :mod:`.outlook`, :mod:`.copilot` and
 from __future__ import annotations
 
 import re
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 
 #: Platform the extension registers with (``devices.platform``).
@@ -30,6 +30,10 @@ OPS: dict[str, tuple[str, ...]] = {
 _DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _CONVERSATION_RE = re.compile(r"^[A-Za-z0-9-]{8,64}$")
 _RANGE_MAX_DAYS = 28
+#: How far from today a calendar range may reach. The extension pages Outlook
+#: one week at a time, so a wrong year (2025 for 2026) would page for minutes.
+_RANGE_PAST_DAYS = 62
+_RANGE_AHEAD_DAYS = 182
 _TEXT_MAX = 8000
 
 
@@ -52,7 +56,7 @@ def _day(raw: Any, key: str) -> str:
     return text
 
 
-def validate_call(raw: dict[str, Any]) -> dict[str, Any]:
+def validate_call(raw: dict[str, Any], *, today: Optional[date] = None) -> dict[str, Any]:
     """Check a ``connector`` command's args; returns the clean copy."""
     if not isinstance(raw, dict):
         raise ConnectorError("args must be an object")
@@ -76,6 +80,18 @@ def validate_call(raw: dict[str, Any]) -> dict[str, Any]:
             raise ConnectorError("to must not be before from")
         if (date.fromisoformat(end) - date.fromisoformat(start)).days >= _RANGE_MAX_DAYS:
             raise ConnectorError(f"a range covers at most {_RANGE_MAX_DAYS} days")
+        now = today or date.today()
+        earliest = now - timedelta(days=_RANGE_PAST_DAYS)
+        latest = now + timedelta(days=_RANGE_AHEAD_DAYS)
+        if date.fromisoformat(end) < earliest or date.fromisoformat(start) > latest:
+            raise ConnectorError(
+                f"today is {now.isoformat()}: a calendar range must fall between "
+                f"{earliest.isoformat()} and {latest.isoformat()} (check the year)"
+            )
+        if date.fromisoformat(start) < earliest:
+            start = earliest.isoformat()
+        if date.fromisoformat(end) > latest:
+            end = latest.isoformat()
         clean = {"from": start, "to": end}
         if args.get("detail_until"):
             clean["detail_until"] = _day(args.get("detail_until"), "detail_until")

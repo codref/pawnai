@@ -71,13 +71,19 @@ import {
   type SchedulerDiagnostics,
   type ConfigDiagnostics,
   type StorageHealth,
+  type AnalyticsCall,
+  type AnalyticsCallsQuery,
+  type AnalyticsPayload,
+  type AnalyticsRange,
   type BackupsPayload,
   type ExtensionOverview,
   type AnnotationListParams,
   type AnnotationPatch,
   type Chat,
   type ChatCreate,
+  type ChatArchiveState,
   type ChatDetail,
+  type ChatResource,
   type ChatListParams,
   type ChatPatch,
   type ChatStreamHandlers,
@@ -413,7 +419,7 @@ function setStatus(text: string, status: string): string {
 }
 
 const MOCK_FIELDS: Omit<SettingField, "value" | "running" | "source" | "yaml_value" | "pending_restart">[] = [
-  { path: "agent.default", label: "Background model", group: "models", type: "model", help: "Used by autonomous work and when a turn names no model.", apply: "live", secret: false, choices: null, nullable: false, tz_path: null, min: null },
+  { path: "agent.default", label: "Default model", group: "models", type: "model", help: "Default for new chats, autonomous work and turns that name no model.", apply: "live", secret: false, choices: null, nullable: false, tz_path: null, min: null },
   { path: "capture.model", label: "Research capture model", group: "models", type: "model", help: "Empty uses the background model.", apply: "live", secret: false, choices: null, nullable: true, tz_path: null, min: null },
   { path: "agent.name", label: "Agent name", group: "agent", type: "str", help: "How Pawn calls itself.", apply: "new_chats", secret: false, choices: null, nullable: false, tz_path: null, min: null },
   { path: "agent.strip_thinking", label: "Strip thinking", group: "agent", type: "bool", help: "Remove <think> blocks from answers.", apply: "new_chats", secret: false, choices: null, nullable: false, tz_path: null, min: null },
@@ -1027,23 +1033,97 @@ export class MockApi implements PortalApi {
     return { ...c, message_count: 0 };
   }
 
-  async getChat(id: string): Promise<ChatDetail> {
+  async getChat(id: string, opts: { includeArchived?: boolean } = {}): Promise<ChatDetail> {
     await sleep(60);
     const c = this.chat(id);
-    const msgs = this.messages.get(id) ?? [];
+    const all = this.messages.get(id) ?? [];
+    const msgs = opts.includeArchived ? all : all.filter((m) => !m.archived);
     return {
       ...c,
+      ...this.archiveState(id),
       message_count: msgs.length,
-      messages: msgs.map((m) => ({ ...m, context: { ...m.context } })),
+      messages: msgs.map((m) => ({ ...m, archived: !!m.archived, context: { ...m.context } })),
       side_chats: [...this.chats.values()].filter((x) => x.parent_chat_id === id),
       pulse_count: this.pulses.count(c.conversation_key),
+      resource_count: this.resourcesOf(id).filter((r) => !r.deleted).length,
     };
+  }
+
+  private archiveState(id: string): ChatArchiveState {
+    const hidden = (this.messages.get(id) ?? []).filter((m) => m.archived);
+    const until = hidden.reduce<string | null>((max, m) => (m.created_at && (!max || m.created_at > max) ? m.created_at : max), null);
+    return { archived_messages: hidden.length, archived_until: until };
+  }
+
+  async archiveChatMessages(id: string, before: string): Promise<ChatArchiveState & { archived: number }> {
+    await sleep(40);
+    this.chat(id);
+    const rel = /^(\d+)([dw])$/i.exec(before);
+    const cutoff = rel
+      ? Date.now() - Number(rel[1]) * (rel[2].toLowerCase() === "w" ? 7 : 1) * 86_400_000
+      : new Date(before).getTime();
+    if (Number.isNaN(cutoff)) throw new Error(`Not a date: ${before}`);
+    let n = 0;
+    for (const m of this.messages.get(id) ?? []) {
+      if (!m.archived && m.created_at && new Date(m.created_at).getTime() < cutoff) {
+        m.archived = true;
+        n += 1;
+      }
+    }
+    return { archived: n, ...this.archiveState(id) };
+  }
+
+  async unarchiveChatMessages(id: string): Promise<ChatArchiveState & { restored: number }> {
+    await sleep(40);
+    this.chat(id);
+    let n = 0;
+    for (const m of this.messages.get(id) ?? []) {
+      if (m.archived) {
+        m.archived = false;
+        n += 1;
+      }
+    }
+    return { restored: n, ...this.archiveState(id) };
+  }
+
+  /** Mock resources: the "Wrote" lists of this chat's answers. */
+  private resourcesOf(id: string): ChatResource[] {
+    const byKey = new Map<string, ChatResource>();
+    for (const m of this.messages.get(id) ?? []) {
+      for (const key of m.context.written_files ?? []) {
+        const prev = byKey.get(key);
+        if (prev) {
+          prev.count += 1;
+          prev.last_at = m.created_at;
+          continue;
+        }
+        const base = key.split("/").pop() ?? key;
+        const ext = (base.match(/\.([a-z0-9]+)$/i)?.[1] ?? "").toLowerCase();
+        byKey.set(key, {
+          key,
+          title: base.replace(/\.md$/, ""),
+          kind: ext === "md" ? "note" : ext === "pdf" ? "pdf" : ["png", "jpg", "jpeg", "webp", "gif"].includes(ext) ? "image" : "file",
+          count: 1,
+          first_at: m.created_at,
+          last_at: m.created_at,
+          deleted: false,
+          message_id: m.id,
+        });
+      }
+    }
+    return [...byKey.values()].sort((a, b) => (b.last_at ?? "").localeCompare(a.last_at ?? ""));
+  }
+
+  async chatResources(id: string): Promise<ChatResource[]> {
+    await sleep(40);
+    this.chat(id);
+    return this.resourcesOf(id);
   }
 
   async chatMessagesSince(id: string, afterSeq: number): Promise<Message[]> {
     await sleep(40);
     this.chat(id);
-    return (this.messages.get(id) ?? []).filter((m) => m.seq > afterSeq).map((m) => ({ ...m, context: { ...m.context } }));
+    return (this.messages.get(id) ?? []).filter((m) => m.seq > afterSeq && !m.archived).map((m) => ({ ...m, context: { ...m.context } }));
   }
 
   async listPulses(status?: string): Promise<PulseRow[]> {
@@ -2006,6 +2086,7 @@ export class MockApi implements PortalApi {
         seq: m.seq,
         snippet: snippet(m.content),
         created_at: m.created_at,
+        archived: !!m.archived,
       })),
       files,
       clips: this.clips.filter((c) => (hit(c.title) || hit(c.content_md)) && tagged(c.tags)),
@@ -2864,6 +2945,41 @@ export class MockApi implements PortalApi {
     },
   ];
   private mockBackupUntil = 0;
+
+  async settingsAnalytics(range: AnalyticsRange, _refresh = false): Promise<AnalyticsPayload> {
+    await sleep(200);
+    return mockAnalytics(range);
+  }
+
+  async settingsAnalyticsCalls(q: AnalyticsCallsQuery): Promise<{ kind: "llm" | "tool"; items: AnalyticsCall[] }> {
+    await sleep(120);
+    const kind = q.kind ?? "llm";
+    const items: AnalyticsCall[] = Array.from({ length: 12 }, (_, i) => {
+      const base = {
+        id: `call-${i}`,
+        ts: new Date(Date.now() - i * 17 * 60_000).toISOString(),
+        source: q.source ?? (i % 3 ? "api" : "coworker"),
+        run_id: i % 4 ? `run-${i}` : null,
+        conversation: i % 4 ? "chat:welcome" : null,
+        ok: q.failed ? false : i % 7 !== 3,
+        elapsed_ms: 300 + ((i * 271) % 2400),
+        chat_id: i % 4 ? "c-welcome" : null,
+      };
+      return kind === "tool"
+        ? { ...base, tool: q.tool ?? "sessions_list", skill: "sessions", returncode: base.ok ? 0 : 1, output_chars: 800 + i * 40 }
+        : {
+            ...base,
+            model: q.model ?? "openrouter@deepseek-v4.1-flash",
+            purpose: q.purpose ?? (i % 3 ? "agent_turn" : "coworker.extract"),
+            prompt_tokens: 4000 + i * 310,
+            completion_tokens: 300 + i * 25,
+            reasoning_tokens: i % 2 ? 120 : 0,
+            error_kind: base.ok ? null : "Timeout",
+            cost: 0.0012 + i * 0.0001,
+          };
+    });
+    return { kind, items };
+  }
 
   async settingsStorage(_refresh = false): Promise<StorageHealth> {
     await sleep(_refresh ? 900 : 150);
@@ -4560,4 +4676,113 @@ function fileItems(g: BrainGraph, boards: Board[], params: BrainGraphParams): Br
   edges = edges.filter((e) => ids.has(e.from) && ids.has(e.to));
   const suggestions = g.suggestions.filter((x) => ids.has(x.from) && ids.has(x.to));
   return { ...g, nodes: keep, edges, suggestions, meta };
+}
+
+/** Usage & analytics fixture: deterministic numbers shaped like a busy week. */
+function mockAnalytics(range: AnalyticsRange): AnalyticsPayload {
+  const hours = { "24h": 24, "7d": 168, "30d": 720, "90d": 2160 }[range];
+  const bucket = range === "24h" ? "hour" : "day";
+  const step = bucket === "hour" ? 3600_000 : 86400_000;
+  const n = bucket === "hour" ? 24 : hours / 24 + 1;
+  const scale = hours / 168;
+  const now = Date.now();
+  const start = Math.floor((now - hours * 3600_000) / step) * step;
+  const models = ["openrouter@deepseek-v4.1-flash", "ollama@gemma4:26b", "openrouter@glm-5.3-flash"];
+  const series = Array.from({ length: n }, (_, i) => {
+    const wave = 0.5 + 0.5 * Math.sin(i / 2.3);
+    return {
+      t: new Date(start + i * step).toISOString(),
+      tokens: {
+        [models[0]]: Math.round(42000 * wave + 8000),
+        [models[1]]: Math.round(18000 * (1 - wave) + 3000),
+        [models[2]]: i % 3 ? 0 : 9000,
+      },
+      calls: Math.round(40 * wave + 10),
+      turns: Math.round(8 * wave + 2),
+      tool_calls: Math.round(22 * wave + 4),
+    };
+  });
+  const k = (x: number) => Math.round(x * scale);
+  const ago = (h: number) => new Date(now - h * 3600_000).toISOString();
+  return {
+    range,
+    bucket,
+    since: new Date(now - hours * 3600_000).toISOString(),
+    until: new Date(now).toISOString(),
+    timezone: "Europe/Rome",
+    generated_at: new Date(now).toISOString(),
+    recording: true,
+    ledger_since: ago(24 * 40),
+    priced: true,
+    totals: {
+      llm_calls: k(2140), prompt_tokens: k(5_820_000), completion_tokens: k(412_000), reasoning_tokens: k(96_000),
+      tokens: k(6_232_000), llm_errors: k(14), avg_latency_ms: 2310, cost: 1.84 * scale,
+      tool_calls: k(1320), tool_failures: k(41), tool_fail_rate: 0.031, turns: k(412), turn_failures: k(6),
+      step_limit_stops: k(3), jobs: k(38), device_commands: k(260), browser_commands: k(214), browser_failures: k(9),
+      pulse_runs: k(190), pulse_alerts: k(12), workflow_actions: k(18),
+    },
+    previous: { llm_calls: k(1890), tokens: k(5_100_000), turns: k(380), tool_calls: k(1210), cost: 1.52 * scale, tool_fail_rate: 0.044, llm_errors: k(20) },
+    series,
+    series_models: models,
+    models: [
+      { model: models[0], calls: k(1420), prompt_tokens: k(4_100_000), completion_tokens: k(290_000), reasoning_tokens: k(80_000), tokens: k(4_390_000), errors: k(9), avg_ms: 2800, p95_ms: 7400, cost: 1.71 * scale, priced: true, last_used: ago(0.1) },
+      { model: models[1], calls: k(610), prompt_tokens: k(1_400_000), completion_tokens: k(98_000), reasoning_tokens: 0, tokens: k(1_498_000), errors: k(4), avg_ms: 1400, p95_ms: 3900, cost: 0, priced: false, last_used: ago(0.4) },
+      { model: models[2], calls: k(110), prompt_tokens: k(320_000), completion_tokens: k(24_000), reasoning_tokens: k(16_000), tokens: k(344_000), errors: k(1), avg_ms: 1900, p95_ms: 5200, cost: 0.13 * scale, priced: true, last_used: ago(20) },
+    ],
+    sources: [
+      { source: "api", purpose: "agent_turn", calls: k(980), tokens: k(3_100_000), runs: k(300), cost: 0.98 * scale },
+      { source: "coworker", purpose: "coworker.extract", calls: k(420), tokens: k(1_400_000), runs: 0, cost: 0.41 * scale },
+      { source: "background", purpose: "pawn-portal-autoname", calls: k(220), tokens: k(260_000), runs: 0, cost: 0.08 * scale },
+      { source: "tool", purpose: "session_analyze", calls: k(64), tokens: k(610_000), runs: k(40), cost: 0.19 * scale },
+      { source: "scheduler", purpose: "agent_turn", calls: k(160), tokens: k(420_000), runs: k(70), cost: 0.12 * scale },
+      { source: "background", purpose: "emergence.passes", calls: k(296), tokens: k(442_000), runs: 0, cost: 0.06 * scale },
+    ],
+    conversations: [
+      { conversation: "chat:welcome", title: "Welcome to Pawn", chat_id: "c-welcome", calls: k(220), tokens: k(820_000), cost: 0.24 * scale, last: ago(0.2) },
+      { conversation: "voice:desk:1", title: null, chat_id: null, calls: k(80), tokens: k(190_000), cost: 0.05 * scale, last: ago(3) },
+    ],
+    tools: [
+      { tool: "sessions_list", calls: k(310), failures: k(2), fail_rate: 0.006, avg_ms: 820, p95_ms: 1900, avg_output_chars: 2400, top_skill: "sessions", last_used: ago(0.3), last_error_run_id: "run-3" },
+      { tool: "note_search", calls: k(260), failures: k(4), fail_rate: 0.015, avg_ms: 1300, p95_ms: 3400, avg_output_chars: 5200, top_skill: "notes", last_used: ago(1), last_error_run_id: null },
+      { tool: "browser_read", calls: k(140), failures: k(18), fail_rate: 0.128, avg_ms: 6400, p95_ms: 21000, avg_output_chars: 38000, top_skill: "browse", last_used: ago(2), last_error_run_id: "run-9" },
+      { tool: "session_analyze", calls: k(40), failures: k(1), fail_rate: 0.025, avg_ms: 28000, p95_ms: 61000, avg_output_chars: 900, top_skill: "notes", last_used: ago(5), last_error_run_id: null },
+    ],
+    runs: {
+      by_source: [
+        { source: "api", total: k(300), completed: k(296), failed: k(3), running: 1, other: 0, avg_s: 14.2, p95_s: 48, fail_rate: 0.01 },
+        { source: "scheduler", total: k(70), completed: k(68), failed: k(2), running: 0, other: 0, avg_s: 32.1, p95_s: 90, fail_rate: 0.029 },
+        { source: "matrix", total: k(42), completed: k(41), failed: k(1), running: 0, other: 0, avg_s: 9.4, p95_s: 22, fail_rate: 0.024 },
+      ],
+      failures: [
+        { id: "run-9", source: "api", model: models[0], session_id: "chat:welcome", error: "litellm.Timeout: request timed out after 600s", created_at: ago(5) },
+        { id: "run-4", source: "scheduler", model: models[1], session_id: "2026-12-12-standup", error: "ThinkingTruncated: reasoning used the whole budget", created_at: ago(30) },
+      ],
+    },
+    jobs: [
+      { kind: "ask", total: k(20), by_status: { done: k(18), failed: k(2) } },
+      { kind: "research", total: k(9), by_status: { done: k(8), cancelled: 1 } },
+      { kind: "source_save", total: k(9), by_status: { done: k(9) } },
+    ],
+    browser: {
+      commands: [
+        { device_id: "server", device: "server", tool: "browse_read", browser: true, total: k(150), ok: k(144), failed: k(4), expired: k(2), pending: 0, avg_ms: 4200, p95_ms: 15000 },
+        { device_id: "ext-1", device: "Chrome (laptop)", tool: "connector", browser: true, total: k(40), ok: k(38), failed: k(1), expired: k(1), pending: 0, avg_ms: 2100, p95_ms: 6000 },
+        { device_id: "server", device: "server", tool: "browse_act", browser: true, total: k(24), ok: k(22), failed: k(1), expired: 0, pending: 1, avg_ms: 3100, p95_ms: 9000 },
+        { device_id: "desk", device: "desk", tool: "assistant_speak", browser: false, total: k(46), ok: k(46), failed: 0, expired: 0, pending: 0, avg_ms: 900, p95_ms: 1500 },
+      ],
+      pulses: [
+        { pulse_id: "p1", name: "GPU prices", runs: k(96), new: k(14), changed: k(30), alerted: k(6) },
+        { pulse_id: "p2", name: "Release notes", runs: k(94), new: k(8), changed: k(2), alerted: k(6) },
+      ],
+      workflows: [{ slug: "m365-copilot", total: k(18), by_status: { ok: k(16), error: k(2) }, ops: { ask: k(18) } }],
+      trail: {
+        visits: k(640), pages: k(310), dwell_s: k(61_000),
+        top_hosts: [
+          { domain: "github.com", visits: k(140), dwell_s: k(14_000) },
+          { domain: "docs.python.org", visits: k(60), dwell_s: k(9_200) },
+          { domain: "news.ycombinator.com", visits: k(80), dwell_s: k(6_100) },
+        ],
+      },
+    },
+  };
 }

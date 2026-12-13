@@ -149,6 +149,9 @@ def test_patch_validates_writes_and_applies(workdir: Path) -> None:
     from pawn_agent.utils.model_catalog import get_background_model
 
     assert get_background_model(cfg) == "ollama@qwen3:32b"
+    # the chat picker's default follows the Settings choice, not the yaml one
+    assert payload["catalog"]["default"] == "ollama@qwen3:32b"
+    assert payload["catalog"]["configured_default"] == "ollama@gemma4:4b"
     saved = yaml.safe_load(override_path(cfg).read_text(encoding="utf-8"))
     assert saved["coworker"]["autonomy"] == {"mode": "approve_writes"}
     assert "notify" not in saved["coworker"]  # empty secret keeps the yaml token
@@ -362,10 +365,17 @@ def test_phone_fields(workdir: Path) -> None:
     assert "phone" in [g["id"] for g in payload["groups"]]
     kinds = _field(payload, "devices.index_kinds")
     assert "place" in kinds["choices"] and kinds["value"] == ["sms", "notification", "call"]
-    assert _field(payload, "devices.map_tile_url")["value"].startswith("https://tile.openstreetmap.org/")
-    settings_api.apply_patch(cfg, {"devices.index_kinds": ["sms", "place"], "devices.retention_days": 30})
+    assert _field(payload, "devices.map_tile_url")["value"].startswith(
+        "https://tile.openstreetmap.org/"
+    )
+    settings_api.apply_patch(
+        cfg, {"devices.index_kinds": ["sms", "place"], "devices.retention_days": 30}
+    )
     assert cfg.devices.index_kinds == ["sms", "place"]
     assert cfg.devices.retention_days == 30
     with pytest.raises(settings_api.SettingsError) as err:
-        settings_api.apply_patch(cfg, {"devices.index_kinds": ["sms", "bogus"], "devices.coworker_kinds": ["notification"]})
+        settings_api.apply_patch(
+            cfg,
+            {"devices.index_kinds": ["sms", "bogus"], "devices.coworker_kinds": ["notification"]},
+        )
     assert set(err.value.errors) == {"devices.index_kinds", "devices.coworker_kinds"}

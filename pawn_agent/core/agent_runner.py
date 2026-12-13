@@ -120,7 +120,23 @@ async def run_agent_turn(
 
         vault_paths: list[str] = []
         turn_prompt = await _with_pulse_brief(cfg, session_id, prompt)
-        with lineage_env(run_id, depth=depth, event_id=event_id or run_id):
+        from pawn_agent.core import run_writes  # noqa: PLC0415
+        from pawn_agent.core.usage import ensure_installed, usage_scope  # noqa: PLC0415
+
+        ensure_installed(cfg)
+        run_writes.install(cfg)
+
+        with (
+            lineage_env(run_id, depth=depth, event_id=event_id or run_id),
+            usage_scope(
+                source=source,
+                purpose="agent_turn",
+                run_id=run_id,
+                conversation=session_id,
+                model=recorded or chosen or None,
+            ),
+            run_writes.run_writes_scope(run_id, session_id),
+        ):
             try:
                 reply = await registry.handle_turn(
                     session_id,
@@ -139,6 +155,9 @@ async def run_agent_turn(
                 update_agent_run(cfg.db_dsn, run_id, "completed", response=reply)
                 return AgentRunResult(run_id=run_id, response=reply)
         update_agent_run(cfg.db_dsn, run_id, "completed", response=reply)
+        # The journal sees every tool's writes; the stdout parse is the fallback.
+        journaled = await asyncio.to_thread(run_writes.keys_for_run, cfg.db_dsn, run_id)
+        vault_paths.extend(k for k in journaled if k not in vault_paths)
         if vault_paths:
             _publish_vault_writes(vault_paths, source=source, run_id=run_id)
         # Optional Phase-4 hook: propose People/ facts from interactive chat.

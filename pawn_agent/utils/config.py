@@ -140,6 +140,9 @@ class ProviderModelConfig(BaseModel):
     model: Optional[str] = None
     # Chat turns may attach images only when this is true.
     vision: bool = False
+    # Optional price per 1M tokens (any currency) for the Usage & analytics page.
+    price_input: Optional[float] = None
+    price_output: Optional[float] = None
 
 
 class LlmProviderConfig(BaseModel):
@@ -469,6 +472,18 @@ class WebTrailConfig(BaseModel):
     max_text_chars: int = 20_000
     # Chunk and embed page text into knowledge_chunks (needs the embedding model).
     index: bool = True
+
+
+class AnalyticsConfig(BaseModel):
+    """``analytics:`` — the usage ledger behind Settings → Usage & analytics
+    (docs/PORTAL.md#analytics)."""
+
+    # Off: LLM and tool calls are not recorded (existing rows stay readable).
+    enabled: bool = True
+    # Delete ledger rows older than this. 0 = forever.
+    retention_days: int = 365
+    # Keep the conversation key on each row (off: rows carry only run ids).
+    store_conversation: bool = True
 
 
 class LibraryConfig(BaseModel):
@@ -1181,6 +1196,7 @@ class AgentConfig(PawnConfig):
     capture: CaptureConfig = Field(default_factory=CaptureConfig)
     library: LibraryConfig = Field(default_factory=LibraryConfig)
     web_trail: WebTrailConfig = Field(default_factory=WebTrailConfig)
+    analytics: AnalyticsConfig = Field(default_factory=AnalyticsConfig)
     sources: SourcesConfig = Field(default_factory=SourcesConfig)
     tts: TtsConfig = Field(default_factory=TtsConfig)
     planner: PlannerConfig = Field(default_factory=PlannerConfig)

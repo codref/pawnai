@@ -58,6 +58,63 @@ class AgentRun(_Base):
     event_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
 
 
+class UsageLlmCall(_Base):
+    """One LLM call (agent step or one-shot), recorded by ``pawn_agent/core/usage.py``."""
+
+    __tablename__ = "usage_llm_calls"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    ts: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    model: Mapped[str] = mapped_column(String, nullable=False, default="")
+    provider: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    source: Mapped[str] = mapped_column(String, nullable=False, default="other")
+    purpose: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    conversation: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    run_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
+    prompt_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    completion_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    reasoning_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    elapsed_ms: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    ok: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    error_kind: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+
+
+class UsageToolCall(_Base):
+    """One CliTool run inside an agent turn, recorded by ``pawn_agent/core/usage.py``."""
+
+    __tablename__ = "usage_tool_calls"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    ts: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    run_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
+    conversation: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    source: Mapped[str] = mapped_column(String, nullable=False, default="other")
+    tool: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    skill: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    returncode: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    ok: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    elapsed_ms: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    output_chars: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+class AgentRunWrite(_Base):
+    """One vault write made during an agent run (``pawn_agent/core/run_writes.py``).
+
+    ``op`` is ``write|move|delete``; ``dst_key`` is the destination of a move.
+    Read by the portal's chat Resources dock (migration 0057).
+    """
+
+    __tablename__ = "agent_run_writes"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    run_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    conversation: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
+    key: Mapped[str] = mapped_column(String, nullable=False)
+    op: Mapped[str] = mapped_column(String, nullable=False, default="write")
+    dst_key: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
 class AgentSchedule(_Base):
     """A durable schedule for future pawn-agent turns."""
 

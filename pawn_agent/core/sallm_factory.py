@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from sallm import Agent, EmbeddingProfile, RetrievalConfig
 from sallm.prom import SessionMetrics
@@ -67,6 +67,26 @@ def build_optional_tracer(
     return tracer
 
 
+VAULT_LINKS_RULE = (
+    "VAULT LINKS: whenever you mention a vault note or file you read, created or "
+    "changed, write it as a wikilink with its full vault path, e.g. "
+    "[[Pawn/Analyses/2026-12-13 Weekly sync]] (drop .md; keep other extensions), "
+    "so the user can open it with one click. Never give a bare path or just a file name."
+)
+
+
+def _system_extra(voice: Any) -> Optional[str]:
+    """Extra system text: the profile's own, plus the vault-link rule for screen turns."""
+    from pawn_agent.core.voice_profile import VoiceProfile  # noqa: PLC0415
+
+    if voice is None:
+        return VAULT_LINKS_RULE
+    extra: Optional[str] = voice.system_extra()
+    if isinstance(voice, VoiceProfile):
+        return extra
+    return f"{extra}\n\n{VAULT_LINKS_RULE}" if extra else VAULT_LINKS_RULE
+
+
 def build_sallm_agent(
     cfg: AgentConfig,
     *,
@@ -116,7 +136,7 @@ def build_sallm_agent(
             voice.tools() if voice is not None else build_pawn_clitools(), conversation_id
         ),
         skills=voice.skills() if voice is not None else build_pawn_skills(),
-        system=voice.system_extra() if voice is not None else None,
+        system=_system_extra(voice),
         state_path=state_dir / "state.db",
         vector_path=state_dir / "vectors",
         session_id=conversation_id,

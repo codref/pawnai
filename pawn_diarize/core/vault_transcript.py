@@ -307,8 +307,21 @@ def build_document_markdown(
 
 
 def _session_when(session_id: str, engine) -> datetime:
-    """Prefer session_state.updated_at for diary dating on backfill."""
+    """The session's recording date, for diary dating.
+
+    The earliest segment ``created_at`` (first chunk ingested; reprocessing
+    keeps it). ``session_state.updated_at`` is only a fallback: rediarize,
+    retranscribe and speaker training bump it, so it is the last change, not
+    when the session was recorded.
+    """
     with get_session(engine) as db:
+        first = db.execute(
+            select(func.min(TranscriptionSegment.created_at)).where(
+                TranscriptionSegment.session_id == session_id
+            )
+        ).scalar()
+        if first is not None:
+            return first if first.tzinfo else first.replace(tzinfo=timezone.utc)
         row = db.get(SessionState, session_id)
         if row and row.updated_at:
             ts = row.updated_at
