@@ -16,7 +16,7 @@ demonstrations:
   rewriter: ""
 budgets:
   # Sized for Ollama's 32k context (OLLAMA_CONTEXT_LENGTH=32768, see
-  # sallm-server/deploy/ollama-m0-tuning.conf). Prompt + output stays below
+  # sallama/deploy/ollama-m0-tuning.conf). Prompt + output stays below
   # 32,768 with ~2k spare, because sallm estimates tokens as chars/4 and
   # undercounts Italian and code. Was 40,960 + 10,240, which overflowed 32k.
   prompt_budget: 22528

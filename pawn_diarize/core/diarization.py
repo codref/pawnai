@@ -115,12 +115,27 @@ class DiarizationEngine:
         if self._backend is not None and self._extractor is not None:
             return
 
+        from pawn_core import speech_client  # noqa: PLC0415
+
         from .diar_backends import (
             build_diarization_backend,
             resolve_diarization_model_id,
             resolve_nemotron_runtime_model_id,
         )
         from .voice_embeddings import build_embedding_extractor
+
+        if speech_client.enabled():
+            # sallama loads both models (and resolves Nemotron-3 to
+            # Sortformer when its NeMo lacks RoPE, as below).
+            self.diarization_model_id = resolve_diarization_model_id(
+                self.diarization_backend_name, self.diarization_model_id
+            )
+            self._backend = speech_client.RemoteDiarizationBackend(self.diarization_model_id)
+            self._extractor = speech_client.RemoteEmbeddingExtractor(self.embedding_model_id)
+            self.diarization_pipeline = None
+            self.embedding_model = self._extractor
+            print(f"Diarization and voiceprints on sallama ({speech_client.server_url()})")
+            return
 
         device_str = str(self.device)
         print(f"Using device: {self.device}")

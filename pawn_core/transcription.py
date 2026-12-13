@@ -282,6 +282,13 @@ class TranscriptionEngine:
         if self.model is not None:
             return
 
+        from pawn_core import speech_client  # noqa: PLC0415
+
+        if speech_client.enabled():
+            self.model = speech_client.RemoteASRModel(self.model_name)
+            self.device = "sallama"
+            return
+
         with _maybe_quiet(self.verbose):
             import nemo.collections.asr as nemo_asr  # noqa: F401  # lazy import
 
@@ -320,6 +327,13 @@ class TranscriptionEngine:
     def _initialize_whisper_model(self) -> None:
         """Lazy-load the faster-whisper model."""
         if self.whisper_model is not None:
+            return
+
+        from pawn_core import speech_client  # noqa: PLC0415
+
+        if speech_client.enabled():
+            self.whisper_model = "sallama"  # _transcribe_whisper_single sends the audio there
+            self.device = "sallama"
             return
 
         from faster_whisper import WhisperModel  # noqa: F401  # lazy import
@@ -361,6 +375,15 @@ class TranscriptionEngine:
     ) -> Dict[str, Any]:
         """Transcribe one audio file via faster-whisper and normalise to the internal schema."""
         self._initialize_whisper_model()
+        if self.whisper_model == "sallama":
+            from pawn_core import speech_client  # noqa: PLC0415
+
+            result = speech_client.transcribe_file(
+                audio_path, self.whisper_model_name, self.language, include_timestamps
+            )
+            if include_timestamps:
+                result["char_timestamps"] = []
+            return result
         kwargs: Dict[str, Any] = {
             "word_timestamps": include_timestamps,
             "beam_size": 5,

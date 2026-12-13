@@ -5769,7 +5769,7 @@ wheels = [
 
 [[package]]
 name = "sallm-agent"
-version = "0.2.3"
+version = "0.2.5"
 source = { editable = "../sallm-agent" }
 dependencies = [
     { name = "lancedb" },

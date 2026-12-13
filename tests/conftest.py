@@ -32,3 +32,13 @@ def _clear_module_caches():
         sessions_api.invalidate_session_files()
     except Exception:  # pragma: no cover - optional server deps
         pass
+
+
+@pytest.fixture(autouse=True)
+def _speech_in_process(monkeypatch):
+    """Tests run the speech engines in-process: a models.speech_server read
+    from a real pawnai.yaml (ModelsConfig exports it) must not send them to
+    the live sallama, nor leak from one test into the next."""
+    monkeypatch.setenv("PAWN_MODELS__SPEECH_SERVER", "")
+    monkeypatch.setenv("PAWN_MODELS__SPEECH_DEVICE", "")
+    monkeypatch.setenv("PAWN_MODELS__SPEECH_DEVICE_INTERACTIVE", "")

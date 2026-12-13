@@ -1360,15 +1360,18 @@ async def audio_speech(
 
     try:
         engine = _get_tts_engine(cfg)
-        wav_bytes: bytes = await loop.run_in_executor(
-            None,
-            lambda: engine.synthesize(
-                body.input,
-                speed=body.speed,
-                language_id=body.language or cfg.tts_language,
-                voice=body.voice,
-            ),
-        )
+        from pawn_core import speech_client  # noqa: PLC0415
+
+        def speak() -> bytes:
+            with speech_client.interactive():  # replies someone waits for (edge assistant)
+                return engine.synthesize(
+                    body.input,
+                    speed=body.speed,
+                    language_id=body.language or cfg.tts_language,
+                    voice=body.voice,
+                )
+
+        wav_bytes: bytes = await loop.run_in_executor(None, speak)
     except Exception as exc:
         logger.error("TTS synthesis error: %s", exc, exc_info=True)
         raise HTTPException(status_code=500, detail=f"Speech synthesis failed: {exc}") from exc

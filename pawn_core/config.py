@@ -57,6 +57,17 @@ class ModelsConfig(BaseModel):
         None  # None → fall back to global device.type; use "cpu" if CUDA unavailable
     )
     tts_idle_timeout_minutes: float = 10.0
+    # sallama base URL (e.g. http://127.0.0.1:11434). When set,
+    # transcription, Kokoro TTS, diarization and voiceprints run there
+    # (pawn_core/speech_client.py) and this process loads no speech model.
+    speech_server: Optional[str] = None
+    # Where sallama runs speech requests (the X-Sallama-Device header):
+    # auto (it picks by audio length and free GPU memory, the CPU last), cpu,
+    # gpu, CUDA0 or CUDA1. speech_device is for batch work (session
+    # transcription, diarization, voiceprints, narration), default cpu;
+    # speech_device_interactive for the edge assistant, default auto.
+    speech_device: str = "cpu"
+    speech_device_interactive: str = "auto"
 
     @model_validator(mode="after")
     def _propagate_hf_settings(self) -> "ModelsConfig":
@@ -70,6 +81,10 @@ class ModelsConfig(BaseModel):
                 object.__setattr__(self, "hf_token", env_token)
         if self.hf_cache_dir:
             os.environ["HF_HUB_CACHE"] = self.hf_cache_dir
+        if self.speech_server:
+            os.environ["PAWN_MODELS__SPEECH_SERVER"] = self.speech_server
+        os.environ["PAWN_MODELS__SPEECH_DEVICE"] = self.speech_device or "cpu"
+        os.environ["PAWN_MODELS__SPEECH_DEVICE_INTERACTIVE"] = self.speech_device_interactive or "auto"
         return self
 
 

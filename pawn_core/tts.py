@@ -273,6 +273,13 @@ class TTSEngine:
         if not text or not text.strip():
             raise ValueError("Input text must not be empty.")
 
+        from pawn_core import speech_client  # noqa: PLC0415
+
+        if speech_client.enabled():
+            return speech_client.synthesize(
+                text, voice or self.voice, speed=speed, language=language_id or self.language_id
+            )
+
         lang_code = self._resolve_lang(language_id or self.language_id)
         voice_id = self._resolve_voice(voice or self.voice)
         if not self.device.startswith("cuda"):

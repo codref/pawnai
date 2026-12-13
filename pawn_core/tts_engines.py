@@ -303,10 +303,15 @@ class SubprocessTTS:
 
 
 def xtts_worker(cfg: Any) -> SubprocessTTS:
-    """The XTTS worker configured under ``tts.xtts``."""
+    """The XTTS worker configured under ``tts.xtts`` (sallama's, with
+    ``models.speech_server``)."""
     x = xtts_cfg(cfg)
     if x is None or not getattr(x, "enabled", False):
         raise TTSWorkerError("XTTS is off; set tts.xtts.enabled: true")
+    from pawn_core import speech_client  # noqa: PLC0415
+
+    if speech_client.enabled():  # sallama runs it (tts/xtts-v2); the licence is accepted there
+        return speech_client.RemoteXTTS()  # type: ignore[return-value]
     return SubprocessTTS(
         "xtts",
         python=worker_python(cfg),

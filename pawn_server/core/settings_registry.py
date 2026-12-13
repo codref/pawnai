@@ -41,6 +41,9 @@ NARRATION_LANGS = [
     "ko", "hi",
 ]  # fmt: skip
 
+#: sallama's X-Sallama-Device values, the CPU first.
+SPEECH_DEVICES = ["cpu", "auto", "gpu", "CUDA0", "CUDA1"]
+
 AUTONOMY_MODES = ["off", "suggest_only", "approve_writes", "limited_act"]
 
 # A virtual field: the background model lives in ``{state_dir}/background_model``
@@ -817,6 +820,38 @@ FIELDS: list[SettingField] = [
         "map",
         "Narration voice for each language. A voice whose engine is off is skipped.",
         extra={"keys": NARRATION_LANGS, "values": "voice"},
+    ),
+    SettingField(
+        "models.speech_server",
+        "Speech server (sallama)",
+        "speech",
+        "str",
+        "sallama URL, e.g. http://127.0.0.1:11434. When set, transcription, "
+        "diarization, voiceprints, Kokoro and XTTS run there and pawn-server / "
+        "pawn-diarize load no speech model. Empty: they load in-process.",
+        nullable=True,
+        apply="restart",
+    ),
+    SettingField(
+        "models.speech_device",
+        "Speech device (batch)",
+        "speech",
+        "enum",
+        "Where sallama runs session transcription, diarization, voiceprints "
+        "and narration. cpu keeps long audio off the GPUs; auto picks by audio "
+        "length and free GPU memory.",
+        choices=SPEECH_DEVICES,
+        apply="restart",
+    ),
+    SettingField(
+        "models.speech_device_interactive",
+        "Speech device (edge assistant)",
+        "speech",
+        "enum",
+        "Where sallama runs the edge assistant's voice commands and spoken "
+        "replies (a few seconds of audio).",
+        choices=SPEECH_DEVICES,
+        apply="restart",
     ),
     SettingField(
         "tts.xtts.enabled",
