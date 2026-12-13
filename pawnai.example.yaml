@@ -65,6 +65,17 @@ models:
   tts_language: en
   tts_voice: af_heart
 
+  # Speech on sallama (M4): transcription, Kokoro TTS, diarization and
+  # voiceprints run in its speech workers; this process loads no speech
+  # model and the *_device settings below no longer apply to them. Needs
+  # sallama with /v1/audio/* and the models pulled there
+  # (sallama pull stt/parakeet-tdt-0.6b-v3 tts/kokoro ...).
+  # speech_server: http://127.0.0.1:11434
+  # Where sallama runs these: auto (by audio length and free GPU memory,
+  # the CPU last), cpu, gpu, CUDA0, CUDA1. Defaults as shown.
+  # speech_device: cpu                # batch: sessions, diarization, narration
+  # speech_device_interactive: auto  # edge assistant: commands and replies
+
   # null means use device.type. Set cpu if CUDA is unavailable.
   tts_device: null
 

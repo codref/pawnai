@@ -98,21 +98,63 @@ class DiarizeConfig(PawnConfig):
 
 # ── Backward-compat public API ────────────────────────────────────────────────
 
+#: ``models.*`` fields the portal settings panel may change for this process
+#: too (pawn-server merges the whole override file; see pawn_agent.utils.config).
+PORTAL_SPEECH_FIELDS = ("speech_server", "speech_device", "speech_device_interactive")
+
+
+def _portal_speech_overrides(config_path: Optional[str]) -> dict:
+    """The speech fields set in ``{agent.sallm.state_dir}/settings.override.yaml``."""
+    from pathlib import Path  # noqa: PLC0415
+
+    import yaml  # noqa: PLC0415
+
+    def load(path: Path) -> dict:
+        try:
+            data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        except (OSError, yaml.YAMLError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    candidates = [Path(config_path)] if config_path else [
+        Path(n) for n in DiarizeConfig.model_config.get("yaml_file") or []
+    ]
+    raw = next((load(p) for p in candidates if p.is_file()), {})
+    state = os.environ.get("PAWN_AGENT__SALLM__STATE_DIR") or (
+        ((raw.get("agent") or {}).get("sallm") or {}).get("state_dir") or ".sallm"
+    )
+    state_dir = Path(str(state)).expanduser()
+    if not state_dir.is_absolute():
+        state_dir = (Path.cwd() / state_dir).resolve()
+    models = load(state_dir / "settings.override.yaml").get("models") or {}
+    return {k: models[k] for k in PORTAL_SPEECH_FIELDS if isinstance(models, dict) and k in models}
+
+
+def _with_portal_overrides(cfg: DiarizeConfig, config_path: Optional[str]) -> DiarizeConfig:
+    picked = _portal_speech_overrides(config_path)
+    if not picked:
+        return cfg
+    # Re-validating runs ModelsConfig's validator, which exports the speech
+    # settings to the environment that pawn_core.speech_client reads.
+    models = ModelsConfig.model_validate({**cfg.models.model_dump(), **picked})
+    return cfg.model_copy(update={"models": models})
+
+
 def AppConfig(config_path: Optional[str] = None) -> DiarizeConfig:  # noqa: N802
     """Factory that mirrors the old ``AppConfig(config_path=...)`` call pattern.
 
     pydantic-settings accepts ``_yaml_file`` as an init kwarg to override the
-    default YAML discovery list.
+    default YAML discovery list. The speech fields set in the portal
+    (``models.speech_server`` and the two devices) apply here as well.
     """
-    if config_path:
-        return DiarizeConfig(_yaml_file=config_path)
-    return DiarizeConfig()
+    cfg = DiarizeConfig(_yaml_file=config_path) if config_path else DiarizeConfig()
+    return _with_portal_overrides(cfg, config_path)
 
 
 # Module-level constants consumed at import time by diarization.py, embeddings.py,
 # queue_listener.py, and migrations/env.py.  Reading them from a singleton ensures
 # they reflect the same pawnai.yaml that the rest of the app uses.
-_defaults: DiarizeConfig = DiarizeConfig()
+_defaults: DiarizeConfig = AppConfig()
 
 DEFAULT_DB_DSN: str = _defaults.db_dsn
 DIARIZATION_MODEL: str = _defaults.models.diarization_model

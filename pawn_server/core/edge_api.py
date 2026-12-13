@@ -419,7 +419,8 @@ async def stream_phrase(cfg: Any, body: PhraseRequest, model_id: str) -> AsyncIt
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Command ASR: small faster-whisper models, separate from the server-wide engine
+# Command ASR: small faster-whisper models, separate from the server-wide engine.
+# With models.speech_server set they run in sallama (stt/faster-whisper-*).
 # ──────────────────────────────────────────────────────────────────────────────
 
 
@@ -449,6 +450,11 @@ class EdgeASR:
             return self._locks.setdefault(size, threading.Lock())
 
     def model(self, cfg: Any, size: str) -> Any:
+        from pawn_core import speech_client  # noqa: PLC0415
+
+        if speech_client.enabled():  # warm sallama's worker; nothing loads here
+            speech_client.warm_command(size)
+            return None
         edge = _edge(cfg)
         with self._lock(size):
             model = self._models.get(size)
@@ -503,54 +509,25 @@ class EdgeASR:
         command must not come out as Portuguese — and the winner is decoded with
         ``prompts[winner]``. With neither, Whisper detects freely.
         """
-        prompts = prompts or {}
+        from pawn_core import speech_client  # noqa: PLC0415
+        from pawn_core.command_asr import transcribe_command  # noqa: PLC0415
+
+        if speech_client.enabled():  # the model runs in sallama
+            return speech_client.transcribe_command(
+                size, audio, language=language, prompt=prompt, languages=languages, prompts=prompts
+            )
         model = self.model(cfg, size)
         with self._lock(size):
-            prob = 1.0
-            if not language and len(languages) == 1:
-                language = languages[0]
-            elif not language and languages:
-                language, prob = _pick_language(model, audio, languages)
-            segments, info = model.transcribe(
-                audio,
-                language=language or None,
-                initial_prompt=(prompt or prompts.get(language, "")) or None,
-                beam_size=1,
-                vad_filter=True,
-                condition_on_previous_text=False,
+            return transcribe_command(
+                model, audio, language=language, prompt=prompt, languages=languages, prompts=prompts
             )
-            text = " ".join(seg.text.strip() for seg in segments).strip()
-        if not language:  # free detection: report what Whisper chose
-            language = getattr(info, "language", None) or ""
-            prob = float(getattr(info, "language_probability", 0.0) or 0.0)
-        return {"text": text, "language": language or None, "language_prob": round(prob, 3)}
 
 
 def _pick_language(model: Any, audio: Any, languages: tuple[str, ...]) -> tuple[str, float]:
-    """Most likely of ``languages`` (probabilities renormalised over the set).
+    """Kept for callers of the old name; see :func:`pawn_core.command_asr.pick_language`."""
+    from pawn_core.command_asr import pick_language  # noqa: PLC0415
 
-    On a detection failure (e.g. no speech for the VAD) the first one wins with
-    probability 0, so the client keeps its own idea of the language.
-    """
-    try:
-        from faster_whisper.vad import VadOptions  # noqa: PLC0415
-
-        # detect_language, unlike transcribe, wants VadOptions (not a dict).
-        _top, _p, all_probs = model.detect_language(
-            audio,
-            vad_filter=True,
-            vad_parameters=VadOptions(min_silence_duration_ms=300, speech_pad_ms=200),
-        )
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("edge ASR: language detection failed: %s", exc)
-        return languages[0], 0.0
-    probs = {str(code): float(p) for code, p in (all_probs or ())}
-    sub = {code: probs.get(code, 0.0) for code in languages}
-    total = sum(sub.values())
-    if total <= 0:
-        return languages[0], 0.0
-    best = max(sub, key=sub.__getitem__)
-    return best, sub[best] / total
+    return pick_language(model, audio, languages)
 
 
 def parse_languages(raw: str) -> tuple[str, ...]:
@@ -601,7 +578,9 @@ def server_transcribe(
             wav.setsampwidth(2)
             wav.setframerate(16000)
             wav.writeframes(pcm.tobytes())
-        with _server_asr_lock:
+        from pawn_core import speech_client  # noqa: PLC0415
+
+        with _server_asr_lock, speech_client.interactive():
             results = engine.transcribe([path], include_timestamps=False)
     finally:
         try:
@@ -833,6 +812,12 @@ def build_router(
         if get_tts_engine is None:
             return
         engine = get_tts_engine(cfg)
+        from pawn_core import speech_client  # noqa: PLC0415
+
+        if speech_client.enabled():  # load Kokoro in sallama, where replies are spoken
+            with speech_client.interactive():
+                engine.synthesize("Ok.", language_id=getattr(cfg, "tts_language", None) or None)
+            return
         engine._get_pipeline(engine._resolve_lang(getattr(cfg, "tts_language", "en") or "en"))
 
     def _warm_asr(cfg: Any, body: WarmRequest) -> None:
