@@ -234,7 +234,7 @@ Chat completions always go through the embedded sallm agent. Surfaces:
 | Pawn Portal (`/portal`, `/v1/portal/*`) | [Pawn Portal](#pawn-portal) below |
 | OpenAI-compatible `/v1/chat/completions` | [docs/OPENAI_API.md](docs/OPENAI_API.md) |
 | Obsidian plugin chat + jobs (`/v1/pawn/chat`, `/v1/jobs`) | [docs/OBSIDIAN_AGENT.md](docs/OBSIDIAN_AGENT.md) |
-| Browser / Thunderbird captures | [docs/BROWSER_CAPTURE.md](docs/BROWSER_CAPTURE.md), [docs/THUNDERBIRD_CAPTURE.md](docs/THUNDERBIRD_CAPTURE.md) |
+| Browser companion / Thunderbird captures | [docs/BROWSER_COMPANION.md](docs/BROWSER_COMPANION.md), [docs/BROWSER_CAPTURE.md](docs/BROWSER_CAPTURE.md), [docs/THUNDERBIRD_CAPTURE.md](docs/THUNDERBIRD_CAPTURE.md) |
 | Matrix bot | [docs/MATRIX_BOT.md](docs/MATRIX_BOT.md) (needs `uv sync --extra matrix`) |
 | Coworker / Inbox | [docs/COWORKER.md](docs/COWORKER.md) |
 | People bios | [docs/PEOPLE.md](docs/PEOPLE.md) |
@@ -369,7 +369,8 @@ Mypy checks `pawn_diarize` and `pawn_agent` unless paths are added. Agent operat
 | [docs/COWORKER.md](docs/COWORKER.md) | Items, Goals, Inbox, crons |
 | [docs/SPEAKERS.md](docs/SPEAKERS.md) | Speakers gallery |
 | [docs/PEOPLE.md](docs/PEOPLE.md) | People bios |
-| [docs/BROWSER_CAPTURE.md](docs/BROWSER_CAPTURE.md) | Browser extension |
+| [docs/BROWSER_COMPANION.md](docs/BROWSER_COMPANION.md) | Browser extension (Pawn Companion) |
+| [docs/BROWSER_CAPTURE.md](docs/BROWSER_CAPTURE.md) | Snippet capture API (Thunderbird) |
 | [docs/THUNDERBIRD_CAPTURE.md](docs/THUNDERBIRD_CAPTURE.md) | Thunderbird add-on |
 | [docs/MATRIX_BOT.md](docs/MATRIX_BOT.md) | Inbound Matrix chatbot |
 | [docs/OPENAI_API.md](docs/OPENAI_API.md) | HTTP API / Copilot compat |

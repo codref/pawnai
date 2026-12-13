@@ -1,4 +1,5 @@
-# Package the Pawn Capture MV3 extension (plain JS — no compile step).
+# Package the Pawn Companion MV3 extension (plain JS — no compile step;
+# content/anchoring.js is generated from the portal by scripts/sync-anchoring.mjs).
 #
 # Usage:
 #   make build                  # verify runtime files + icons
@@ -14,10 +15,10 @@
 EXT_ID          := pawn-capture
 DIST_ZIP        := pawn-capture.zip
 DIST_ZIP_FF     := pawn-capture-firefox.zip
-DIST_FILES      := background.js sidepanel.html sidepanel.css sidepanel.js
-DIST_DIRS       := content icons
+DIST_FILES      := background.js rail.html rail.css rail.js theme.css
+DIST_DIRS       := content connectors icons
 
-.PHONY: help build bump-version icons check-dist package package-chrome package-firefox dist clean
+.PHONY: help build bump-version icons anchoring check-dist package package-chrome package-firefox dist clean
 
 help:
 	@echo "Targets:"
@@ -31,11 +32,15 @@ help:
 	@echo ""
 	@echo "Chrome: unzip $(DIST_ZIP), Load unpacked → $(EXT_ID)/"
 	@echo "Firefox: unzip $(DIST_ZIP_FF), about:debugging → $(EXT_ID)/manifest.json"
-	@echo "Docs: ../../docs/BROWSER_CAPTURE.md"
-	@echo "After build/reload, Settings shows Extension vX.Y.Z from the loaded manifest."
+	@echo "Docs: ../../docs/BROWSER_COMPANION.md"
+	@echo "After build/reload, the rail settings show Extension vX.Y.Z from the loaded manifest."
 
 icons:
 	python3 scripts/gen_icons.py
+
+# Regenerate content/anchoring.js from portal/src/lib/anchoring.ts.
+anchoring:
+	node --no-warnings scripts/sync-anchoring.mjs
 
 bump-version:
 	node scripts/bump-version.mjs
@@ -52,27 +57,30 @@ check-dist:
 	@test -f icons/icon-16.png || { echo "missing icons/icon-16.png — run make icons"; exit 1; }
 	@test -f icons/icon-48.png || { echo "missing icons/icon-48.png — run make icons"; exit 1; }
 	@test -f icons/icon-128.png || { echo "missing icons/icon-128.png — run make icons"; exit 1; }
-	@test -f content/region.js || { echo "missing content/region.js"; exit 1; }
-	@test -f content/overlays.js || { echo "missing content/overlays.js"; exit 1; }
-	@test -f content/overlay.css || { echo "missing content/overlay.css"; exit 1; }
-	@test -f content/adapters/teams.js || { echo "missing content/adapters/teams.js"; exit 1; }
+	@for f in content/region.js content/companion.js content/highlights.css connectors/device.js connectors/outlook.main.js connectors/copilot.main.js; do \
+		test -f $$f || { echo "missing $$f"; exit 1; }; \
+	done
+	@node --no-warnings scripts/sync-anchoring.mjs --check
+	@for f in background.js rail.js content/companion.js content/anchoring.js content/region.js connectors/device.js; do \
+		node --check $$f || exit 1; \
+	done
 	@python3 -c "import json; json.load(open('manifest.json')); json.load(open('manifest.firefox.json')); print('manifests ok')"
 
 build: bump-version check-dist
-	@echo "Pawn Capture extension ready (no compile step)."
+	@echo "Pawn Companion extension ready (no compile step)."
 
 _stage = \
 	rm -rf .dist/$(1); \
 	mkdir -p .dist/$(1); \
 	cp $(DIST_FILES) .dist/$(1)/; \
-	cp -R content icons .dist/$(1)/; \
+	cp -R content connectors icons .dist/$(1)/; \
 	cp $(2) .dist/$(1)/manifest.json
 
 package-chrome: check-dist
 	rm -rf .dist/$(EXT_ID) $(DIST_ZIP)
 	mkdir -p .dist/$(EXT_ID)
 	cp $(DIST_FILES) .dist/$(EXT_ID)/
-	cp -R content icons .dist/$(EXT_ID)/
+	cp -R content connectors icons .dist/$(EXT_ID)/
 	cp manifest.json .dist/$(EXT_ID)/manifest.json
 	cd .dist && zip -r ../$(DIST_ZIP) $(EXT_ID)
 	rm -rf .dist/$(EXT_ID)
@@ -82,7 +90,7 @@ package-firefox: check-dist
 	rm -rf .dist/$(EXT_ID) $(DIST_ZIP_FF)
 	mkdir -p .dist/$(EXT_ID)
 	cp $(DIST_FILES) .dist/$(EXT_ID)/
-	cp -R content icons .dist/$(EXT_ID)/
+	cp -R content connectors icons .dist/$(EXT_ID)/
 	cp manifest.firefox.json .dist/$(EXT_ID)/manifest.json
 	cd .dist && zip -r ../$(DIST_ZIP_FF) $(EXT_ID)
 	rm -rf .dist/$(EXT_ID)

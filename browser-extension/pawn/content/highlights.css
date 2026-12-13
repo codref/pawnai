@@ -1,0 +1,11 @@
+/* Notes dropped on this page, painted with the CSS Custom Highlight API
+   (content/companion.js). The page's DOM is never wrapped. */
+::highlight(pawn-web-yellow) { background-color: rgba(255, 213, 0, 0.38); }
+::highlight(pawn-web-green) { background-color: rgba(76, 175, 80, 0.32); }
+::highlight(pawn-web-blue) { background-color: rgba(33, 150, 243, 0.28); }
+::highlight(pawn-web-pink) { background-color: rgba(233, 30, 99, 0.26); }
+::highlight(pawn-web-purple) { background-color: rgba(156, 39, 176, 0.26); }
+::highlight(pawn-web-active) {
+  background-color: rgba(92, 225, 255, 0.35);
+  text-decoration: underline 2px #ff4d9a;
+}

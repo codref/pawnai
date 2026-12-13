@@ -1,57 +1,14 @@
-# Browser snippet capture
+# Snippet capture API (`/v1/captures`)
 
-The **Pawn Capture** extension (`browser-extension/pawn/`) is a Chrome / Edge /
-Firefox side panel with two tabs:
+Ordered text and image snippets appended to a vault note (or a Research inbox
+atom, or a session transcript's Annotations). Its client today is the
+[Thunderbird add-on](THUNDERBIRD_CAPTURE.md); agents and scripts can use it too.
 
-- **Capture** — append ordered text and image snippets to a vault note (or
-  Research inbox / session Annotations).
-- **Chat** — talk to Pawn about the current page via `POST /v1/pawn/chat`
-  (same SSE agent path as the Obsidian plugin). Attach selections or
-  screenshots as context; use suggested action chips for common tasks.
+The browser extension no longer uses it: since 0.4 it is the **Pawn
+Companion**, which drops notes as portal annotations on the page. See
+[BROWSER_COMPANION.md](BROWSER_COMPANION.md).
 
-Vault writes still sync into Obsidian through Sync Engine. Chat memory lives
-in sallm under a `chat:{uuid}` conversation key (New chat starts a fresh id).
-
-## Flow
-
-### Capture tab
-
-1. Open the side panel. The target defaults to **New page**.
-2. The **destination** row shows the sticky note (title + full path). When
-   `vault.obsidian_vault_name` is set, the title is an `obsidian://open` link.
-3. Capture a **selection**, or use **Clip** (region drag on a frozen screenshot,
-   or whole **visible area**). Items stack in the tray (reorder / delete before
-   save). Only one clip runs at a time. Each tray card can **Attach to chat**.
-4. **Save** appends unsaved items, in tray order, to the current target. The
-   target stays selected so the next batch continues the same note (except
-   Research, which writes one inbox atom per snippet).
-5. **Start new note** (destination row) clears the sticky path and starts a
-   fresh capture note (in Research mode it only clears the tray).
-
-The panel does not guess which meeting you are in. Pick a diarization session
-from the list when you want snippets on that transcript.
-
-### Chat tab
-
-Layout mirrors the Obsidian plugin chat pane (no Background toggle):
-
-1. Toolbar: **conversation picker** (searchable history) · **New chat** ·
-   attach selection / Clip.
-2. Context chips: page title/URL; Capture sticky/session (detachable);
-   **+ / `@`** searchable overlay to attach vault notes or diarization
-   sessions (`active_note` + `context[]`, `inline: false`); text/images
-   (max 4 images). Type a vault path in the overlay when the note is not
-   in recent captures.
-3. Thread with Markdown replies (vault paths / `[[wikilinks]]` →
-   `obsidian://open` when `vault.obsidian_vault_name` is set). Message actions:
-   user **Copy** / **Edit in composer**; assistant **Copy** / **Open in
-   Obsidian** / follow-up chips. Suggested action chips inject editable prompts
-   or slash commands (`/idea`, `/goal`, Create TODO, …) into the composer.
-4. Composer: message · **model** (bottom; OpenRouter **Effort** / **Route**
-   when the catalog exposes them) · attach selection/Clip · Send / Stop.
-5. Conversations are local (`chat:{uuid}` keys, up to 40 non-empty); New chat
-   starts a fresh id. Image turns prefer a `vision: true` model from
-   `GET /v1/pawn/models`.
+Vault writes sync into Obsidian through Sync Engine.
 
 ## Targets
 
@@ -63,13 +20,6 @@ Layout mirrors the Obsidian plugin chat pane (no Background toggle):
 | Recent capture | Append to an existing note under `Pawn/Captures/`. |
 | Session | If `vault_notes` maps the session to a transcript, snippets are spliced into that note’s `## Annotations` section (preserved on transcript push). Otherwise a capture note is created with `session_id` in frontmatter. |
 | Other note | Append to a vault path. Allowed under `Pawn/`; outside that root the note needs `pawn: editable`. |
-
-### Outlook → planner
-
-On Outlook Web (`outlook.office.com` / `live.com` / …), use **Add to planner**
-in the Capture toolbar. The extension scrapes the open event detail when it
-can (title, times, attendees), falls back to tab title + selection, then
-saves as `kind: event`. No Graph API and no continuous calendar sync.
 
 Images are stored at `Pawn/Captures/assets/{snippet-id}.png` (or jpg/gif/webp)
 and embedded with Obsidian wikilinks. Each block is wrapped in
@@ -95,7 +45,7 @@ capture:
 ```
 
 Collections are **not** declared in config. They emerge as folders under
-`enriched_dir`. The extension may leave collection blank (agent proposes) or
+`enriched_dir`. A client may leave collection blank (agent proposes) or
 pick an existing folder from `GET /v1/captures/collections`.
 
 After enrich, inbox notes have `status: proposed` (or `filed` when auto_file
@@ -141,18 +91,6 @@ message_id, deep_link, fallback }] }`.
 
 Existing collection folder names under `capture.enriched_dir` (discovered from
 the vault, not from config).
-
-### `POST /v1/pawn/chat`
-
-Same native streaming chat as the Obsidian plugin (Bearer token, SSE
-`progress` / `answer` / `job` / `error` / `done`). The extension sends
-`conversation`, `message`, optional `selection` (attached text + page URL),
-optional `active_note` (sticky capture/transcript path, `inline: false`),
-optional `images[]` (`role: "question"`), and optional `model`.
-
-### `GET /v1/pawn/models`
-
-Catalog used by the Chat model picker (`vision` flag gates screenshot turns).
 
 ### `POST /v1/captures`
 
@@ -209,56 +147,11 @@ when the client omits one.
 
 Image payloads are capped at 4MB (same as chat vision).
 
-## Page overlays (Teams)
+## Anchors (deprecated)
 
-The extension injects a content script on Teams hosts that re-paints a small
-**Pawn** badge on chat bubbles that were captured into the vault. Persistence
-is the vault frontmatter + `GET /v1/captures/anchors` — not the live DOM
-(Teams virtualizes messages away).
-
-Flow:
-
-1. Prefer **Selection** on the bubble text (most reliable). Region clip works
-   when the crop center hits a message; otherwise you get a chat-level **Pawn**
-   chip (top-right) after Save, not a per-bubble badge.
-2. Save to a **New page**, **Recent capture**, or **Research** target.
-3. Leave the chat and come back — the badge / chip should reappear.
-4. Click **Pawn** → `obsidian://open` (requires `vault.obsidian_vault_name`).
-
-Matching prefers `message_id`; soft-match uses author + text quote when ids are
-missing (dashed ring). Overlays require a conversation fingerprint
-(`page_key`: chat thread id, or `meet:…` / meetup-join token). When that id
-cannot be resolved (common on bare call stage UIs), captures still save but
-**no overlay is registered** — the extension does not paint a site-wide chip.
-Session / other-note targets still save snippets but do not register overlays
-in v1.
-
-The floating chip is a **circle with a pawn icon**. A small number on it is the
-count of captures for this chat that are not currently pinned to a visible
-message bubble. Hover opens a menu of captures (newest first) with **capture
-date + title**; click a row to open that note in Obsidian. Drag moves the chip
-(position is remembered).
-
-Overlay rows are cached in `chrome.storage.local` (`pawnAnchorsByPage`) so SPA
-navigation stays snappy, but a **successful** `GET /v1/captures/anchors`
-(including an empty list after you delete notes) replaces that cache. On
-network failure only, the extension keeps the last good cache. To force a wipe
-and refetch: hover the chip → **Refresh from vault**, or open the side panel
-Settings → **Refresh Teams overlays**.
-
-Reload the unpacked extension after updating so content scripts pick up changes.
-
-### Manual checklist
-
-- Capture a message → Save → badge appears (or after a short refresh).
-- Switch to another chat and back → badge returns.
-- Switch to a different call/chat → prior chat’s chip does **not** appear.
-- Capture on a call stage with no chat/meeting id → note saves, no overlay.
-- Scroll the message out of view and back (virtualization) → badge re-paints.
-- Click badge → Obsidian opens the capture note.
-- Re-save the same snippet id → still a single `anchors` row.
-- Delete the capture note in Obsidian → chip menu **Refresh from vault** (or
-  Settings → **Refresh Teams overlays**) removes the badge.
+`GET /v1/captures/anchors` and the `anchor` field on snippets served the old
+extension's Teams overlay badges, removed in 0.4. The endpoint still answers
+but has no client.
 
 ### `POST /v1/captures/file`
 
@@ -278,36 +171,6 @@ Removes one marked block from the note and deletes its asset under
 calls this endpoint (local edit first; asset cleanup still runs if the
 markers are already gone).
 
-## Build and deploy
-
-```bash
-# From the repo root
-make browser-extension          # verify runtime files + icons
-make browser-extension-dist     # Chrome + Firefox zips under browser-extension/pawn/
-```
-
-Or `cd browser-extension/pawn && make dist`.
-
-| Zip | Browser | Notes |
-|-----|---------|--------|
-| `pawn-capture.zip` | Chrome / Edge | `background.service_worker` + side panel |
-| `pawn-capture-firefox.zip` | Firefox | `background.scripts` + sidebar (required for temporary install) |
-
-Both unwrap to `pawn-capture/` with `manifest.json` at the root.
-
-**Chrome / Edge:** Developer mode → **Load unpacked** → select the
-`pawn-capture/` folder from the Chrome zip (or `browser-extension/pawn` while
-developing — that tree’s `manifest.json` is Chrome). Open the side panel from
-the toolbar action; set server URL and `api.token` under Settings.
-
-**Firefox:** unzip `pawn-capture-firefox.zip`, then `about:debugging` →
-**Load Temporary Add-on** → that folder’s `manifest.json`. Do not load the
-Chrome `manifest.json` (service workers are disabled for temporary add-ons).
-Open **View → Sidebar → Pawn Capture**. Temporary until the browser quits
-(Firefox 121+).
-
-Full install notes: [browser-extension/pawn/README.md](../browser-extension/pawn/README.md).
-
 ## Implementation
 
 - Server: [`pawn_server/core/captures.py`](../pawn_server/core/captures.py),
@@ -317,6 +180,6 @@ Full install notes: [browser-extension/pawn/README.md](../browser-extension/pawn
 - Skill: `research_capture` in [`pawn_agent/core/sallm_skills.py`](../pawn_agent/core/sallm_skills.py)
 - Routes: [`pawn_server/core/api_server.py`](../pawn_server/core/api_server.py)
 - Tests: [`tests/test_captures_api.py`](../tests/test_captures_api.py)
-- Extension: [`browser-extension/pawn/`](../browser-extension/pawn/)
+- Browser extension (no longer a client): [BROWSER_COMPANION.md](BROWSER_COMPANION.md)
 - Thunderbird counterpart: [THUNDERBIRD_CAPTURE.md](THUNDERBIRD_CAPTURE.md)
 - Obsidian Captures chip: [`obsidian-plugin/pawn/src/inbox/`](../obsidian-plugin/pawn/src/inbox/)

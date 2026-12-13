@@ -52,15 +52,16 @@
       Object.assign(dim.style, {
         position: "absolute",
         inset: "0",
-        background: "rgba(0,0,0,0.15)",
+        background: "rgba(7,11,16,0.35)",
         pointerEvents: "none",
       });
 
       const box = document.createElement("div");
       Object.assign(box.style, {
         position: "fixed",
-        border: "2px solid #4a9e8e",
-        background: "rgba(74,158,142,0.15)",
+        border: "1px solid #5ce1ff",
+        boxShadow: "0 0 0 1px rgba(7,11,16,0.6), 0 0 12px rgba(92,225,255,0.65)",
+        background: "rgba(92,225,255,0.08)",
         display: "none",
         pointerEvents: "none",
         zIndex: "1",

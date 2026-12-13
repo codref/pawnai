@@ -164,7 +164,7 @@ text live in [AGENT_SCHEDULER.md](AGENT_SCHEDULER.md). The coworker
 
 ## Related
 
-- [BROWSER_CAPTURE.md](BROWSER_CAPTURE.md) — capture targets including `event`
+- [BROWSER_CAPTURE.md](BROWSER_CAPTURE.md) — capture API targets including `event`
 - [COWORKER.md](COWORKER.md) — items / Goals / Today.md (attention inbox, not agenda)
 - [AGENT_SCHEDULER.md](AGENT_SCHEDULER.md) — optional morning day-plan schedule
 - [OBSIDIAN_AGENT.md](OBSIDIAN_AGENT.md) — plugin pane
