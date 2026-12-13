@@ -61,6 +61,7 @@ import {
   type ConfigDiagnostics,
   type StorageHealth,
   type BackupsPayload,
+  type ExtensionOverview,
   type AnnotationListParams,
   type AnnotationPatch,
   type Chat,
@@ -815,6 +816,27 @@ export class HttpApi implements PortalApi {
 
   startBackup(): Promise<{ started: boolean }> {
     return this.json<{ started: boolean }>("POST", "/v1/portal/settings/backups");
+  }
+
+  // ── browser extension ───────────────────────────────────────────────────
+
+  extensionOverview(): Promise<ExtensionOverview> {
+    return this.json<ExtensionOverview>("GET", "/v1/portal/extension");
+  }
+
+  async extensionDownload(browser: "chrome" | "firefox"): Promise<{ blob: Blob; filename: string }> {
+    const resp = await this.raw("GET", `/v1/portal/extension/download${qs({ browser })}`);
+    const cd = resp.headers.get("content-disposition") ?? "";
+    const filename = /filename="?([^";]+)"?/.exec(cd)?.[1] ?? "pawn-capture.zip";
+    return { blob: await resp.blob(), filename };
+  }
+
+  extensionReload(installId: string): Promise<{ ok: boolean }> {
+    return this.json<{ ok: boolean }>("POST", `/v1/portal/extension/installs/${encodeURIComponent(installId)}/reload`);
+  }
+
+  extensionForget(installId: string): Promise<{ ok: boolean }> {
+    return this.json<{ ok: boolean }>("DELETE", `/v1/portal/extension/installs/${encodeURIComponent(installId)}`);
   }
 
   // ── skills ──────────────────────────────────────────────────────────────

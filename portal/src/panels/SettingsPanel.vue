@@ -19,6 +19,7 @@ import ConfigView from "@/components/settings/ConfigView.vue";
 import StorageHealth from "@/components/settings/StorageHealth.vue";
 import BackupsView from "@/components/settings/BackupsView.vue";
 import SkillsView from "@/components/settings/SkillsView.vue";
+import ExtensionView from "@/components/settings/ExtensionView.vue";
 
 const props = defineProps<{ tabId: string }>();
 const chats = useChatsStore();
@@ -45,7 +46,7 @@ const flashPath = ref("");
 /** Pages that are not a settings_registry group. */
 const LOCAL_PAGES = new Set(["appearance", "skills", "status", "storage", "backups", "activity", "config"]);
 /** Diagnostics pages rendered by a child component with a refresh(). */
-const DIAG_PAGES = new Set(["skills", "storage", "backups", "activity", "config"]);
+const DIAG_PAGES = new Set(["extension", "skills", "storage", "backups", "activity", "config"]);
 
 watch(group, (g) => {
   saveString("settings.group", g);
@@ -104,6 +105,7 @@ const navSections = computed<{ title: string; entries: NavEntry[] }[]>(() => [
             { id: "status", label: "Status" },
             { id: "storage", label: "Storage & health" },
             { id: "backups", label: "Backups" },
+            { id: "extension", label: "Browser extension" },
             { id: "activity", label: "Scheduler activity" },
             { id: "config", label: "Configuration" },
           ],
@@ -672,6 +674,11 @@ onMounted(load);
             />
             <SkillsView
               v-else-if="view === 'skills'"
+              ref="diagRef"
+              @loading="(on: boolean) => (diagLoading = on)"
+            />
+            <ExtensionView
+              v-else-if="view === 'extension'"
               ref="diagRef"
               @loading="(on: boolean) => (diagLoading = on)"
             />

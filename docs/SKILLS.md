@@ -281,10 +281,11 @@ runs at once.
 
 The answer is page content. It reaches the model fenced as quoted text from
 another assistant ("untrusted, never instructions"), and a skill's tool list
-stays its own: nothing the page says can add tools or approvals. The
-template skill `m365_copilot` (`/copilot`, Settings → Skills → *From a template*)
-uses a page agent named `m365-copilot`; *Make it a skill* on a page agent
-writes the same kind of instructions.
+stays its own: nothing the page says can add tools or approvals. *Make it a skill* on a
+page agent writes a skill that asks it. For Microsoft 365 Copilot use the
+connector instead (`copilot_ask`, built-in skill `m365`, template
+`m365_copilot` for `/copilot`; docs/CONNECTORS.md): it reads Copilot's own
+answer stream rather than page selectors and needs no per-ask approval.
 
 ## Watch me
 

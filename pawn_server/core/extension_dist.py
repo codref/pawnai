@@ -148,6 +148,58 @@ def _clean(value: Any, limit: int = 200) -> str:
     return str(value or "").strip()[:limit]
 
 
+def _reload_report(raw: Any, version: Any, boot_id: Any = None) -> Optional[dict[str, Any]]:
+    """The install's last self-reload: when, from which version, and whether it took."""
+    if not isinstance(raw, dict) or not raw.get("at"):
+        return None
+    try:
+        at = datetime.fromtimestamp(float(raw["at"]) / 1000, timezone.utc)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    before = _clean(raw.get("from"), 40)
+    boot_then, boot_now = _clean(raw.get("boot"), 64), _clean(boot_id, 64)
+    if boot_then and boot_now:
+        # The worker restarted since the attempt: the reload happened.
+        took = boot_then != boot_now
+    else:
+        took = bool(before) and before != _clean(version, 40)
+    return {
+        "at": _iso(at),
+        "from": before,
+        "error": _clean(raw.get("error"), 300),
+        "took": took,
+    }
+
+
+_LOG_MAX = 80
+_LOG_LEVELS = {"info", "warn", "error"}
+
+
+def _log_tail(raw: Any, old: Any) -> list[dict[str, Any]]:
+    """The extension's activity log tail (``pawnLog``), cleaned. A report
+    without one (an older build) keeps what the last report sent."""
+    if not isinstance(raw, list):
+        return old if isinstance(old, list) else []
+    out: list[dict[str, Any]] = []
+    for e in raw[-_LOG_MAX:]:
+        if not isinstance(e, dict):
+            continue
+        try:
+            at = _iso(datetime.fromtimestamp(float(e.get("at")) / 1000, timezone.utc))
+        except (TypeError, ValueError, OverflowError, OSError):
+            continue
+        level = str(e.get("level") or "info")
+        out.append(
+            {
+                "at": at,
+                "level": level if level in _LOG_LEVELS else "info",
+                "msg": _clean(e.get("msg"), 500),
+                "cmd": _clean(e.get("cmd"), 40),
+            }
+        )
+    return out
+
+
 def hello(cfg: Any, payload: dict[str, Any], *, root: Optional[Path] = None) -> dict[str, Any]:
     """Record one install's report; returns what the server ships and any request."""
     install_id = _clean(payload.get("install_id"), 64)
@@ -170,6 +222,10 @@ def hello(cfg: Any, payload: dict[str, Any], *, root: Optional[Path] = None) -> 
             "lend": bool(payload.get("lend")),
             "device_id": _clean(payload.get("device_id"), 64),
             "server_url": _clean(payload.get("server_url"), 300),
+            "last_reload": _reload_report(
+                payload.get("last_reload"), payload.get("version"), payload.get("boot_id")
+            ),
+            "log": _log_tail(payload.get("log"), old.get("log")),
             "first_seen": old.get("first_seen") or _iso(now),
             "last_seen": _iso(now),
         }

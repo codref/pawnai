@@ -834,8 +834,9 @@ def test_m365_copilot_template_parses() -> None:
     known = set(build_pawn_clitools())
     assert "page_agent_ask" in known and build_pawn_clitools()["page_agent_ask"].timeout == 200
     defn = us.parse_skill_note(path.name, path.read_text(), known_tools=known)
-    assert not defn.errors and defn.slash == "/copilot" and defn.workflows == ("m365-copilot",)
-    assert "page_agent_ask" in us.skill_tools(defn)
+    # The template now goes through the browser connector, not a page agent.
+    assert not defn.errors and defn.slash == "/copilot" and defn.workflows == ()
+    assert "copilot_ask" in us.skill_tools(defn) and "page_agent_ask" not in us.skill_tools(defn)
 
 
 # ── answer_code in a JS engine ────────────────────────────────────────────

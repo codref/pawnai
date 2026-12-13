@@ -282,8 +282,27 @@ markers are already gone).
 
 Settings → **Lend this browser to Pawn** turns the extension into a Pawn
 device that reads Outlook and asks Copilot for the agent (`copilot_ask`,
-`outlook_calendar`, `calendar_sync`). Chrome/Edge only. See
-[CONNECTORS.md](CONNECTORS.md).
+`outlook_calendar`, `calendar_sync`). Chrome/Edge only. Settings →
+**Activity** below it lists what the extension did for Pawn (also in the
+portal's Browser extension page). See [CONNECTORS.md](CONNECTORS.md#activity-log).
+
+## Updates from the portal
+
+Every install reports itself to the server every 30 s (`POST
+/v1/extension/hello`: a random install id, version, a hash of its files,
+browser, whether it lends the browser). Portal → Settings → Diagnostics →
+**Browser extension** shows the build the server ships (`browser-extension/pawn`
+in its checkout, override with `PAWN_EXTENSION_DIR`), downloads it as a zip
+(Chrome/Edge or Firefox), lists each install as *latest* / *outdated* and
+online or not, and **Reload** asks an install to call `chrome.runtime.reload()`
+on its next report, after you unpacked the new files over its folder (or, when
+it is loaded straight from the checkout, right away). "Latest" compares file
+hashes (same rule in `extension_dist.files_hash` and `device.js`), so an edit
+without a version bump still shows. The side panel's settings line says when
+the server has a newer build. Installs live in
+`{state_dir}/extension/installs.json`; logic in
+`pawn_server/core/extension_dist.py`, routes in `extension_api.py`
+(`/v1/portal/extension*`), tests `tests/test_extension_dist.py`.
 
 ## Build and deploy
 

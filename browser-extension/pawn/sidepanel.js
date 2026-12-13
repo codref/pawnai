@@ -555,6 +555,7 @@ function bind() {
   el.btnSaveSettings.addEventListener("click", () => void saveSettings());
   el.btnClearOverlays?.addEventListener("click", () => void clearTeamsOverlays());
   void initLendBrowser();
+  void initActivity();
   el.btnSettings.addEventListener("click", () => {
     state.settingsOpen = !state.settingsOpen;
     syncSettingsUi();
@@ -661,10 +662,71 @@ async function initLendBrowser() {
   };
   const { pawnDeviceStatus } = await chrome.storage.local.get("pawnDeviceStatus");
   paint(pawnDeviceStatus);
+  const paintUpdate = (u) => {
+    if (!el.extVersion || !u) return;
+    const own = chrome.runtime.getManifest().version;
+    if (u.up_to_date) {
+      el.extVersion.textContent = `Extension v${own} · same as the Pawn server`;
+      el.extVersion.classList.remove("is-outdated");
+    } else {
+      el.extVersion.textContent =
+        `Extension v${own} · the Pawn server has a newer build (v${u.latest_version || "?"}): ` +
+        "Portal → Settings → Browser extension";
+      el.extVersion.classList.add("is-outdated");
+    }
+  };
+  const { pawnUpdate } = await chrome.storage.local.get("pawnUpdate");
+  paintUpdate(pawnUpdate);
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === "local" && (changes.pawnDeviceStatus || changes.lendBrowser)) {
       void chrome.storage.local.get("pawnDeviceStatus").then((v) => paint(v.pawnDeviceStatus));
     }
+    if (area === "local" && changes.pawnUpdate) paintUpdate(changes.pawnUpdate.newValue);
+  });
+}
+
+/** Settings → Activity: what the extension did for Pawn (connectors/device.js log). */
+async function initActivity() {
+  const box = document.getElementById("pawn-activity");
+  const list = document.getElementById("pawn-activity-list");
+  const count = document.getElementById("pawn-activity-count");
+  if (!box || !list) return;
+  let lines = [];
+  const stamp = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const asText = (e) => `${new Date(e.at).toISOString()} ${e.level || "info"}${e.cmd ? ` [${e.cmd.slice(0, 8)}]` : ""} ${e.msg}`;
+  const paint = () => {
+    if (count) count.textContent = lines.length ? `(${lines.length})` : "";
+    if (!box.open) return;
+    list.replaceChildren(
+      ...lines
+        .slice(-150)
+        .reverse()
+        .map((e) => {
+          const li = document.createElement("li");
+          li.className = `is-${e.level || "info"}`;
+          const time = document.createElement("time");
+          time.textContent = stamp(e.at);
+          time.title = new Date(e.at).toLocaleString();
+          li.append(time, ` ${e.cmd ? `[${e.cmd.slice(0, 8)}] ` : ""}${e.msg}`);
+          return li;
+        })
+    );
+  };
+  const { pawnLog = [] } = await chrome.storage.local.get("pawnLog");
+  lines = Array.isArray(pawnLog) ? pawnLog : [];
+  paint();
+  box.addEventListener("toggle", paint);
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && changes.pawnLog) {
+      lines = Array.isArray(changes.pawnLog.newValue) ? changes.pawnLog.newValue : [];
+      paint();
+    }
+  });
+  document.getElementById("pawn-activity-copy")?.addEventListener("click", async () => {
+    await navigator.clipboard.writeText(lines.map(asText).join("\n")).catch(() => {});
+  });
+  document.getElementById("pawn-activity-clear")?.addEventListener("click", () => {
+    void chrome.storage.local.set({ pawnLog: [] });
   });
 }
 

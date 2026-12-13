@@ -41,6 +41,45 @@ share. For *what is on the calendar*, prefer `outlook_calendar`: Copilot
 filters (it leaves out declined, cancelled, all-day and free events) and
 summarises.
 
+### Tabs, and when Copilot waits for you
+
+Every tab Pawn opens goes in one **Pawn** tab group per window: *Pawn ·
+working* (blue) while an operation runs, *Pawn* (purple) when idle, *Pawn ·
+needs you* (red) when Copilot stopped to wait for you.
+
+Pawn always asks in **Chat** mode. Copilot's composer also has a *Cowork*
+switch (an agent that runs tasks and takes actions, such as flagging mail, and
+does not answer over the chat hub), and it remembers the last mode used. The
+page script selects Chat before typing (`[role=radiogroup] button[data-mode=chat]`)
+and, if Copilot still opens a Cowork task (`/cowork/…`), stops with an error
+instead of waiting on it.
+
+Copilot sometimes stops for the user: it offers to act (flag or move mail,
+send something) and shows Confirm / Cancel, or asks a question in a card. The
+page script notices (a card or confirm buttons after the stream goes quiet, or
+75 s without answer frames; SignalR's 15 s pings do not count), returns at once with what Copilot asked, and the agent tells
+you and stops; it does not ask again or open a new chat. Answer Copilot in the
+red group's tab. The skill asks read-only questions ("Only answer; do not
+change … anything") so this is rare.
+
+You do not need to keep the Copilot tab open: Pawn opens it when it asks and
+closes it after 10 idle minutes (30 when Copilot waits for you). Closing or
+reloading it while Copilot is answering ends that ask with an error saying so.
+A page that stops responding (a dialog in the tab) ends the operation after
+20-60 s instead of hanging.
+
+### Activity log
+
+The extension keeps a log of what it does for Pawn (`pawnLog` in
+`chrome.storage.local`, last 300 lines): commands started and finished, tabs
+opened or moved, page retries and reloads, Copilot's progress every 15 s
+(answer length, update and ping counts, the page path and Chat/Cowork mode),
+timeouts and results. Never question or answer text. It shows in the side
+panel (Settings → **Activity**, with Copy and Clear), and the last 80 lines go
+with each 30 s report, so the portal shows them too (Settings → Diagnostics →
+Browser extension → **Activity** on the install's row). Each line of one
+command carries its device command id (the `device_commands` row).
+
 ## Calendar mirror
 
 `calendar_sync`, `POST /v1/planner/sync[?days=N]`, or the cron

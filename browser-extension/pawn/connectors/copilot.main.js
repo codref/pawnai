@@ -12,7 +12,9 @@
  *   type 3                   completion (end marker)
  *
  * Questions are sent the way a person does: text into the message box, then
- * the Send button. Only the answer's text, source links, suggestions and the
+ * the Send button, always in Chat mode: Copilot's composer also offers
+ * "Cowork" (an agent that runs tasks, takes actions and does not answer over
+ * this hub), and it remembers the last mode used. Only the answer's text, source links, suggestions and the
  * thread id leave the page. See docs/CONNECTORS.md.
  */
 (() => {
@@ -27,6 +29,12 @@
     finals: [], // {seq, item}
     completions: 0,
     frames: 0,
+    counts: {}, // frames by type, for the extension's activity log
+    // Last answer frame (types 1-3). SignalR pings (type 6) every 15 s do not
+    // count: they arrive while Copilot waits for the user too.
+    lastFrameAt: 0,
+    // Last bot message of any kind (cards, confirmations), for "needs you".
+    other: { seq: 0, text: "", kind: "" },
   };
 
   function botAnswer(messages) {
@@ -36,12 +44,39 @@
     return bots.length ? bots[bots.length - 1] : null;
   }
 
+  /** Text of a bot message that is not the plain answer (a card, a confirmation). */
+  function otherBot(messages) {
+    const bots = (messages || []).filter((m) => m && m.author === "bot" && m.messageType);
+    for (let i = bots.length - 1; i >= 0; i--) {
+      const m = bots[i];
+      const parts = [];
+      if (typeof m.text === "string" && m.text.trim()) parts.push(m.text);
+      const walk = (node, depth) => {
+        if (!node || depth > 8 || parts.join(" ").length > 2000) return;
+        if (Array.isArray(node)) return node.forEach((n) => walk(n, depth + 1));
+        if (typeof node !== "object") return;
+        if (typeof node.text === "string" && node.text.trim()) parts.push(node.text);
+        if (typeof node.title === "string" && node.title.trim()) parts.push(`[${node.title}]`);
+        for (const k of ["body", "items", "columns", "actions", "content"]) if (node[k]) walk(node[k], depth + 1);
+      };
+      walk(m.adaptiveCards, 0);
+      const text = parts.join(" ").replace(/\s+/g, " ").trim();
+      if (text) return { text: text.slice(0, 2000), kind: String(m.messageType).slice(0, 60) };
+    }
+    return null;
+  }
+
   function onFrame(f) {
     state.frames += 1;
+    const k = String(f.type);
+    state.counts[k] = (state.counts[k] || 0) + 1;
+    if (f.type === 1 || f.type === 2 || f.type === 3) state.lastFrameAt = Date.now();
     if (f.type === 1 && f.target === "update") {
       const a = (f.arguments && f.arguments[0]) || {};
       const bot = botAnswer(a.messages);
+      const other = otherBot(a.messages);
       state.seq += 1;
+      if (other) state.other = { seq: state.seq, ...other };
       if (bot) state.partial = { seq: state.seq, text: bot.text, conversationId: a.conversationId || "", requestId: a.requestId || "" };
     } else if (f.type === 2 && f.item && Array.isArray(f.item.messages)) {
       state.seq += 1;
@@ -109,6 +144,46 @@
     );
   }
 
+  const ACTION_RE = /^(confirm|allow|approve|accept|continue|yes|flag|conferma|consenti|approva|continua|s[iì]|best[aä]tigen|zulassen|ja|confirmer|autoriser|oui|confirmar|permitir|s[ií])$/i;
+
+  /** Buttons Copilot shows when it waits for the user (confirm an action …). */
+  function pendingActions() {
+    const scope = [...document.querySelectorAll('[data-testid*="message"], [role="article"], [class*="message"]')].slice(-3);
+    const box = messageBox();
+    const composer = box && (box.closest("form") || box.parentElement?.parentElement?.parentElement);
+    const seen = new Set();
+    for (const root of scope) {
+      for (const b of root.querySelectorAll("button")) {
+        if (composer && composer.contains(b)) continue;
+        const label = norm(b.getAttribute("aria-label") || b.textContent || "");
+        if (label && label.length <= 30 && ACTION_RE.test(label) && !b.disabled && b.offsetParent !== null) seen.add(label);
+      }
+    }
+    return [...seen].slice(0, 6);
+  }
+
+  /** Composer mode: "chat", "cowork", or "" when the page shows no switch. */
+  function composerMode() {
+    const on = document.querySelector('[role="radiogroup"] button[data-mode][aria-checked="true"]');
+    return on ? String(on.getAttribute("data-mode") || "") : "";
+  }
+
+  /** Pick Chat in the composer's Chat | Cowork switch (no-op without one). */
+  async function useChatMode() {
+    const chat = () => document.querySelector('[role="radiogroup"] button[data-mode="chat"]');
+    const b = chat();
+    if (!b) return location.pathname.startsWith("/cowork") ? "cowork" : "";
+    if (b.getAttribute("aria-checked") === "true") return "chat";
+    b.click();
+    const ok = await waitFor(() => {
+      const now = chat();
+      return now && now.getAttribute("aria-checked") === "true";
+    }, 4000);
+    if (!ok) throw new Error("Copilot is in Cowork mode and Pawn could not switch it to Chat");
+    await sleep(300);
+    return "switched";
+  }
+
   function conversationFromUrl() {
     const m = location.pathname.match(/\/chat\/conversation\/([A-Za-z0-9-]+)/);
     return m ? m[1] : "";
@@ -149,7 +224,18 @@
   const asks = new Map(); // token -> {text, seq, sentAt}
 
   const api = {
-    version: 1,
+    version: 3,
+
+    /** What the page has seen, for the extension's activity log (no content). */
+    diag() {
+      return {
+        path: location.pathname.slice(0, 80),
+        mode: composerMode(),
+        frames: state.frames,
+        counts: { ...state.counts },
+        quiet_s: state.lastFrameAt ? Math.round((Date.now() - state.lastFrameAt) / 1000) : null,
+      };
+    },
 
     async health() {
       const box = await waitFor(messageBox, 20000);
@@ -158,14 +244,19 @@
         host: location.hostname,
         conversation_id: conversationFromUrl(),
         hub_frames: state.frames,
+        mode: composerMode(),
         method: "tap",
       };
     },
 
     /** Type the question and send it. Returns a token for status(). */
     async start(args) {
-      const box = await waitFor(messageBox, 30000);
+      let box = await waitFor(messageBox, 30000);
       if (!box) throw new Error("Copilot's message box did not appear (not signed in?)");
+      const mode = await useChatMode();
+      if (mode === "cowork") throw new Error("the Copilot tab shows a Cowork task, not a chat");
+      // The switch may re-render the composer.
+      if (mode === "switched" || !box.isConnected) box = (await waitFor(messageBox, 5000)) || box;
       await sleep(300);
       const text = String(args.text || "");
       box.focus();
@@ -190,7 +281,15 @@
       // Did it go? The box empties when Copilot takes the message.
       const went = await waitFor(() => norm(box.textContent || box.value || "") === "" || state.seq > seq, 8000);
       if (!went) throw new Error("Copilot did not take the question (send button not found?)");
-      return { token };
+      // Never wait on a Cowork task: it runs actions and answers elsewhere.
+      await sleep(1500);
+      if (location.pathname.startsWith("/cowork")) {
+        asks.delete(token);
+        throw new Error(
+          "Copilot started a Cowork task instead of answering in Chat; it is in the Pawn tab, check it there"
+        );
+      }
+      return { token, mode };
     },
 
     /** Progress of an ask: {done, text, result?}. */
@@ -207,7 +306,32 @@
         return { done: true, result: shapeFinal(final.item, {}) };
       }
       const partial = state.partial.seq > ask.seq ? state.partial.text : "";
-      return { done: false, text: partial, conversation_id: state.partial.conversationId || conversationFromUrl() };
+      // Copilot stops streaming when it waits for the user (it wants to take
+      // an action, or asks a question in a card). Say so instead of waiting.
+      const quietMs = Date.now() - Math.max(state.lastFrameAt, ask.sentAt);
+      const buttons = quietMs > 4000 ? pendingActions() : [];
+      const asked = state.other.seq > ask.seq ? state.other : null;
+      if ((buttons.length && quietMs > 4000) || (asked && quietMs > 8000) || quietMs > (args.stall_ms || 75000)) {
+        asks.delete(args.token);
+        return {
+          done: true,
+          result: {
+            ...api.partial({ token: null }),
+            text: partial,
+            conversation_id: state.partial.conversationId || conversationFromUrl(),
+            needs_input: true,
+            waiting_for: asked ? asked.text : "",
+            buttons,
+            quiet_s: Math.round(quietMs / 1000),
+          },
+        };
+      }
+      return {
+        done: false,
+        text: partial,
+        conversation_id: state.partial.conversationId || conversationFromUrl(),
+        diag: api.diag(),
+      };
     },
 
     /** Best answer so far when the wait runs out. */

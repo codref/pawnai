@@ -1464,6 +1464,42 @@ export interface BackupRunRow {
   error: string | null;
 }
 
+/** Settings → Browser extension (/v1/portal/extension). */
+export interface ExtensionInstall {
+  install_id: string;
+  version: string;
+  hash: string;
+  browser: string;
+  platform: string;
+  lend: boolean;
+  device_id: string;
+  server_url: string;
+  first_seen: string;
+  last_seen: string;
+  online: boolean;
+  seconds_since_seen: number | null;
+  state: "current" | "outdated" | "unknown";
+  reload_pending: boolean;
+  /** Last self-reload the install tried; took=false means Chrome ignored it. */
+  last_reload?: { at: string; from: string; error: string; took: boolean } | null;
+  /** Tail of the extension's activity log (oldest first), sent with each report. */
+  log?: ExtensionLogEntry[];
+}
+
+export interface ExtensionLogEntry {
+  at: string;
+  level: "info" | "warn" | "error";
+  msg: string;
+  /** Device command id the line belongs to ("" for general lines). */
+  cmd: string;
+}
+
+export interface ExtensionOverview {
+  latest: { version: string; hash: string; updated_at: string; source: string };
+  installs: ExtensionInstall[];
+  online_s: number;
+}
+
 export interface BackupArchive {
   name: string;
   path?: string;
@@ -3039,6 +3075,12 @@ export interface PortalApi {
   settingsStorage(refresh?: boolean): Promise<StorageHealth>;
   settingsBackups(): Promise<BackupsPayload>;
   startBackup(): Promise<{ started: boolean }>;
+
+  // Settings → Browser extension.
+  extensionOverview(): Promise<ExtensionOverview>;
+  extensionDownload(browser: "chrome" | "firefox"): Promise<{ blob: Blob; filename: string }>;
+  extensionReload(installId: string): Promise<{ ok: boolean }>;
+  extensionForget(installId: string): Promise<{ ok: boolean }>;
 
   // Skills (Settings → Skills) and the composer's slash menu.
   listSkills(): Promise<SkillsPayload>;

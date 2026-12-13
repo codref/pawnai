@@ -289,6 +289,45 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+.pawn-activity summary {
+  cursor: pointer;
+  font-size: var(--font-ui-smaller);
+}
+
+.pawn-activity-actions {
+  display: flex;
+  gap: var(--size-4-2);
+  margin: var(--size-4-2) 0;
+}
+
+.pawn-activity-list {
+  list-style: none;
+  margin: 0;
+  padding: var(--size-4-2);
+  max-height: 260px;
+  overflow: auto;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background: var(--background-secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.7rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.pawn-activity-list time {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.pawn-activity-list .is-warn {
+  color: #b7791f;
+}
+
+.pawn-activity-list .is-error {
+  color: var(--color-red);
+}
+
 .pawn-settings {
   display: flex;
   flex-direction: column;
@@ -1421,4 +1460,8 @@ button.pawn-chip-add:hover {
 .pawn-field.pawn-field-check input {
   padding: 0;
   margin: 0;
+}
+
+.pawn-ext-version.is-outdated {
+  color: var(--text-warning, #b7791f);
 }

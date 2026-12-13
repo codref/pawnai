@@ -71,6 +71,7 @@ import {
   type ConfigDiagnostics,
   type StorageHealth,
   type BackupsPayload,
+  type ExtensionOverview,
   type AnnotationListParams,
   type AnnotationPatch,
   type Chat,
@@ -3040,6 +3041,57 @@ export class MockApi implements PortalApi {
       remote: [],
       remote_error: null,
     };
+  }
+
+  private mockExtensionReload = new Set<string>();
+
+  async extensionOverview(): Promise<ExtensionOverview> {
+    await sleep(100);
+    const now = Date.now();
+    const iso = (ms: number) => new Date(ms).toISOString();
+    return {
+      latest: { version: "0.3.6", hash: "a1b2c3", updated_at: iso(now - 3600_000), source: "/srv/pawn/browser-extension/pawn" },
+      online_s: 120,
+      installs: [
+        {
+          install_id: "work-chrome", version: "0.3.6", hash: "a1b2c3", browser: "Google Chrome 143", platform: "linux",
+          lend: true, device_id: "dev1", server_url: "https://pawn.local:8000", first_seen: iso(now - 86400_000 * 3),
+          last_seen: iso(now - 12_000), online: true, seconds_since_seen: 12, state: "current",
+          reload_pending: this.mockExtensionReload.has("work-chrome"),
+          log: [
+            { at: iso(now - 300_000), level: "info", msg: "connected to Pawn: waiting for commands", cmd: "" },
+            { at: iso(now - 200_000), level: "info", msg: "copilot.ask: started", cmd: "4f716e6d6c1c" },
+            { at: iso(now - 199_000), level: "info", msg: "question sent to Copilot (310 chars, switched Cowork → Chat)", cmd: "4f716e6d6c1c" },
+            { at: iso(now - 184_000), level: "info", msg: "Copilot after 15 s: answer 412 chars, 9 updates, 1 pings, last update 0 s ago, page /chat/conversation/abc (chat)", cmd: "4f716e6d6c1c" },
+            { at: iso(now - 170_000), level: "info", msg: "copilot.ask: done in 30 s: answer 1830 chars", cmd: "4f716e6d6c1c" },
+            { at: iso(now - 90_000), level: "warn", msg: "page range: Frame with ID 0 was removed.; retrying (1/3)", cmd: "" },
+          ],
+        },
+        {
+          install_id: "laptop", version: "0.3.4", hash: "old", browser: "Microsoft Edge 142", platform: "win",
+          lend: false, device_id: "", server_url: "https://pawn.local:8000", first_seen: iso(now - 86400_000 * 20),
+          last_seen: iso(now - 86400_000 * 2), online: false, seconds_since_seen: 172800, state: "outdated",
+          reload_pending: this.mockExtensionReload.has("laptop"),
+        },
+      ],
+    };
+  }
+
+  async extensionDownload(browser: "chrome" | "firefox"): Promise<{ blob: Blob; filename: string }> {
+    await sleep(100);
+    return { blob: new Blob(["mock"], { type: "application/zip" }), filename: `pawn-capture${browser === "chrome" ? "" : "-firefox"}-0.3.6.zip` };
+  }
+
+  async extensionReload(installId: string): Promise<{ ok: boolean }> {
+    await sleep(60);
+    this.mockExtensionReload.add(installId);
+    return { ok: true };
+  }
+
+  async extensionForget(installId: string): Promise<{ ok: boolean }> {
+    await sleep(60);
+    this.mockExtensionReload.delete(installId);
+    return { ok: true };
   }
 
   async startBackup(): Promise<{ started: boolean }> {
