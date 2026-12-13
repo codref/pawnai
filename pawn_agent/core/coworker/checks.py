@@ -105,9 +105,41 @@ def checks_for_day(dsn: str, day: str, *, today: str) -> list[dict[str, Any]]:
     return carried + own + [{**r, "carried": False} for r in done]
 
 
-def create_check(cfg: Any, text: str, day: Optional[str] = None) -> dict[str, Any]:
-    """A free-form check typed on the Day tab (or by the agent)."""
+#: Longest quote kept from a check's web source.
+SOURCE_QUOTE_CHARS = 2000
+
+
+def check_source(source: Optional[dict[str, Any]]) -> Optional[dict[str, str]]:
+    """The web page a check came from (browser companion Task), cleaned:
+    ``{url, title, quote}`` with an http(s) URL, else ``None``."""
+    if not isinstance(source, dict):
+        return None
+    url = str(source.get("url") or "").strip()[:4000]
+    if not re.match(r"^https?://", url, re.I):
+        return None
+    out = {"url": url}
+    title = " ".join(str(source.get("title") or "").split())[:300]
+    quote = str(source.get("quote") or "").strip()[:SOURCE_QUOTE_CHARS]
+    if title:
+        out["title"] = title
+    if quote:
+        out["quote"] = quote
+    return out
+
+
+def create_check(
+    cfg: Any,
+    text: str,
+    day: Optional[str] = None,
+    *,
+    source: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    """A free-form check typed on the Day tab (or by the agent, or sent from
+    a web page by the browser companion with ``source``)."""
     body = " ".join((text or "").split())
+    src = check_source(source)
+    if not body and src and src.get("quote"):
+        body = " ".join(src["quote"].split())[:500]
     if not body:
         raise ValueError("a check needs text")
     cday = parse_check_day(cfg, day) if day else today_local(cfg)
@@ -120,5 +152,5 @@ def create_check(cfg: Any, text: str, day: Optional[str] = None) -> dict[str, An
         text=body,
         fingerprint=f"check:{digest[:16]}",
         status=PLANNED,
-        payload={"check_day": cday},
+        payload={"check_day": cday, **({"source": src} if src else {})},
     )

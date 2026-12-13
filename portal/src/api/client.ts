@@ -115,6 +115,13 @@ import {
   type DropPatch,
   type DropReceipt,
   type DropsTimeline,
+  type WebNote,
+  type WebNotePatch,
+  type TrailConfig,
+  type TrailPage,
+  type TrailPageDetail,
+  type TrailRange,
+  type TrailVisit,
   type PlannerDay,
   type PlannerEvent,
   type PlannerEventCreate,
@@ -1109,6 +1116,45 @@ export class HttpApi implements PortalApi {
 
   promoteDrop(id: string): Promise<{ promoted: string }> {
     return this.json("POST", `/v1/portal/drops/${encodeURIComponent(id)}/promote`);
+  }
+
+  async listWebNotes(params: { q?: string; limit?: number } = {}): Promise<WebNote[]> {
+    const res = await this.json<{ notes: WebNote[] }>("GET", `/v1/web/notes${qs({ ...params })}`);
+    return res.notes;
+  }
+
+  async listTrailVisits(params: TrailRange & { q?: string; limit?: number } = {}): Promise<TrailVisit[]> {
+    const res = await this.json<{ visits: TrailVisit[] }>("GET", `/v1/web/visits${qs({ ...params })}`);
+    return res.visits;
+  }
+
+  async searchTrail(q: string, params: TrailRange & { limit?: number } = {}): Promise<TrailPage[]> {
+    const res = await this.json<{ pages: TrailPage[] }>("GET", `/v1/web/search${qs({ q, ...params })}`);
+    return res.pages;
+  }
+
+  getTrailPage(id: string): Promise<TrailPageDetail> {
+    return this.json<TrailPageDetail>("GET", `/v1/web/pages/${encodeURIComponent(id)}`);
+  }
+
+  async deleteTrailPage(id: string): Promise<void> {
+    await this.raw("DELETE", `/v1/web/pages/${encodeURIComponent(id)}`);
+  }
+
+  forgetTrail(body: { domain?: string; from?: string; to?: string }): Promise<{ visits: number; pages: number }> {
+    return this.json("POST", "/v1/web/forget", body);
+  }
+
+  trailConfig(): Promise<TrailConfig> {
+    return this.json<TrailConfig>("GET", "/v1/web/trail/config");
+  }
+
+  patchWebNote(id: string, body: WebNotePatch): Promise<WebNote> {
+    return this.json<WebNote>("PATCH", `/v1/web/notes/${encodeURIComponent(id)}`, body);
+  }
+
+  async deleteWebNote(id: string): Promise<void> {
+    await this.raw("DELETE", `/v1/web/notes/${encodeURIComponent(id)}`);
   }
 
   async listSpeakers(params: { q?: string; include_inactive?: boolean } = {}): Promise<SpeakerSummary[]> {

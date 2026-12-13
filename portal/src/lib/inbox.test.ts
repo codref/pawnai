@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { InboxItem } from "@/api";
-import { importance, inScope, nextMonday, nextWorkingDay, sourceLabel, splitTop, statusesForScope, verbsFor } from "./inbox";
+import { importance, inScope, nextMonday, nextWorkingDay, sourceLabel, splitTop, statusesForScope, verbsFor, webSourceOf } from "./inbox";
 
 function item(id: string, over: Partial<InboxItem> = {}): InboxItem {
   return {
@@ -91,5 +91,15 @@ describe("learned importance and task suggestions", () => {
 
   it("treats task suggestions as proposals", () => {
     expect(verbsFor(item("p", { kind: "task_proposal" }))[0].action).toBe("approve");
+  });
+});
+
+describe("webSourceOf", () => {
+  it("reads a check's web page and rejects non-web urls", () => {
+    expect(
+      webSourceOf({ payload: { source: { url: "https://www.example.org/a", title: " RFC ", quote: "q" } } }),
+    ).toEqual({ url: "https://www.example.org/a", title: "RFC", quote: "q", host: "example.org" });
+    expect(webSourceOf({ payload: { source: { url: "javascript:alert(1)" } } })).toBeNull();
+    expect(webSourceOf({ payload: { check_day: "2026-12-14" } })).toBeNull();
   });
 });

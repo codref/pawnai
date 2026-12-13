@@ -644,9 +644,10 @@ def build_pawn_clitools() -> dict[str, CliTool]:
             argv=[*_cli_argv("connectors.py"), "sync"],
             summary=(
                 "Sync the Outlook calendar into the Day view (Pawn/Events notes) and report "
-                "what was added, moved or cancelled. Optional --days N (default "
-                "connectors.outlook.sync_days) --detail-days N (days that get attendees and "
-                "join links). Keeps prep, notes and links to sessions."
+                "what was added, moved or cancelled. Window: [--from YYYY-MM-DD] [--to "
+                "YYYY-MM-DD | --days N] (default: from today for connectors.outlook.sync_days "
+                "days; tomorrow only is --from D --to D) --detail-days N (days from --from "
+                "that get attendees and join links). Keeps prep, notes and links to sessions."
             ),
             timeout=280,
         ),
@@ -748,6 +749,27 @@ def build_pawn_clitools() -> dict[str, CliTool]:
                 "Read one saved article: --id ID (from library_search). Prints the "
                 "summary, key points, the user's own notes and the article text "
                 "(--max-chars N for more)."
+            ),
+        ),
+        "web_history_search": CliTool(
+            name="web_history_search",
+            argv=[*_cli_argv("web_history.py"), "search"],
+            summary=(
+                "Search the user's browsing history (pages they visited in their own "
+                "browser, recorded by the Pawn Companion extension): --query TEXT (words "
+                "or what the page was about; matched on title, URL and the text of pages "
+                "they stayed on), optional --since / --until YYYY-MM-DD, --domain HOST, "
+                "--limit N. Prints [id], title, domain, last visit, visits, URL and a "
+                "snippet. Use it for 'that page I read about X last month'."
+            ),
+        ),
+        "web_page_show": CliTool(
+            name="web_page_show",
+            argv=[*_cli_argv("web_history.py"), "show"],
+            summary=(
+                "One page from the browsing history: --id ID (from web_history_search) "
+                "or --url URL. Prints its visits and the readable text Pawn kept "
+                "(--max-chars N for more). Read it before quoting the page."
             ),
         ),
         "library_save": CliTool(

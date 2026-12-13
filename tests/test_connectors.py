@@ -513,3 +513,45 @@ def test_copilot_empty_timeout_says_do_not_retry():
     out = copilot.describe_answer({"partial": True, "text": ""})
     assert "did not answer in time" in out and "do not ask again" in out
     assert "<<<COPILOT" not in out
+
+
+def test_sync_cli_honours_from_and_to(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``calendar_sync --from D`` syncs that window, not today (it was ignored)."""
+    import argparse
+
+    from pawn_agent.tools.cli import connectors as cli
+
+    seen: list[dict] = []
+
+    def fake_sync(_cfg, **kw):
+        seen.append(kw)
+        return {"errors": []}
+
+    monkeypatch.setattr(calendar_sync, "sync", fake_sync)
+    monkeypatch.setattr(calendar_sync, "describe_sync", lambda _r: "ok")
+    monkeypatch.setattr("pawn_server.core.planner._today", lambda _c: "2026-12-13")
+
+    def run(**kw):
+        ns = argparse.Namespace(date_from="", date_to="", days="", detail_days=None, device="")
+        for k, v in kw.items():
+            setattr(ns, k, v)
+        assert cli._sync(SimpleNamespace(), ns) == 0
+        return seen[-1]
+
+    assert run(date_from="2026-12-14", days="1") == {
+        "days": 1,
+        "today": "2026-12-14",
+        "detail_days": None,
+        "device": "",
+    }
+    assert run(date_from="2026-12-14", date_to="2026-12-16")["days"] == 3
+    assert run(date_to="2026-12-15") == {
+        "days": 3,
+        "today": "2026-12-13",
+        "detail_days": None,
+        "device": "",
+    }
+    # Without a window the config's sync_days apply from today.
+    assert run(days="5") == {"days": 5, "today": "", "detail_days": None, "device": ""}
+    with pytest.raises(ValueError):
+        run(date_from="2026-12-14", date_to="2026-12-12")

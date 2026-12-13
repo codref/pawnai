@@ -43,6 +43,10 @@ const bubble = ref<{ x: number; y: number; text: string } | null>(null);
 const actions = ref<InstanceType<typeof ReaderActions> | null>(null);
 const narrow = computed(() => width.value > 0 && width.value < 720);
 const pageUrl = computed(() => reader.value?.canonical || reader.value?.url || info.value?.url || props.url);
+/** Where browser companion notes on this page may be filed (canonical URL first). */
+const webRefs = computed(() =>
+  [reader.value?.canonical, reader.value?.url, props.url].filter((u): u is string => Boolean(u && /^https?:/i.test(u))),
+);
 let hintTimer: ReturnType<typeof setTimeout> | undefined;
 let ticket = 0;
 
@@ -239,6 +243,7 @@ defineExpose({ setMode, retry, ask });
           :challenge="reader?.challenge"
           :truncated="reader?.truncated && !reader?.markdown"
           :links="reader?.links"
+          :web-refs="webRefs"
           :loading="reading"
           :error="readError"
           @navigate="(u) => emit('navigate', u)"

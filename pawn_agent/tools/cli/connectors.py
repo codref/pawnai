@@ -73,9 +73,19 @@ def _calendar(cfg: Any, ns: argparse.Namespace) -> int:
 def _sync(cfg: Any, ns: argparse.Namespace) -> int:
     from pawn_server.core.connectors import calendar_sync  # noqa: PLC0415
 
+    # --from / --to pick the window (e.g. tomorrow only); without them the
+    # window starts today and spans --days (default connectors.outlook.sync_days).
+    days = int(ns.days) if ns.days else None
+    start = ""
+    if ns.date_from or ns.date_to:
+        start, end = _days(cfg, ns)
+        days = (date.fromisoformat(end) - date.fromisoformat(start)).days + 1
+        if days < 1:
+            raise ValueError("--to is before --from")
     report = calendar_sync.sync(
         cfg,
-        days=int(ns.days) if ns.days else None,
+        days=days,
+        today=start,
         detail_days=int(ns.detail_days) if ns.detail_days is not None else None,
         device=ns.device or "",
     )
@@ -112,8 +122,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--text", default="", help="ask: the question for Copilot")
     parser.add_argument("--text-file", default="", help="ask: read the question from a file")
     parser.add_argument("--new-chat", action="store_true", help="ask: start a fresh Copilot thread")
-    parser.add_argument("--from", dest="date_from", default="", help="calendar: first day")
-    parser.add_argument("--to", dest="date_to", default="", help="calendar: last day")
+    parser.add_argument(
+        "--from", dest="date_from", default="", help="calendar/sync: first day (default today)"
+    )
+    parser.add_argument("--to", dest="date_to", default="", help="calendar/sync: last day")
     parser.add_argument(
         "--days", default="", help="calendar/sync: number of days from --from/today"
     )

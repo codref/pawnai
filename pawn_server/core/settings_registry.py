@@ -28,6 +28,7 @@ GROUPS: list[tuple[str, str]] = [
     ("assistants", "Assistants"),
     ("phone", "Phone & places"),
     ("library", "Library"),
+    ("browser", "Browser history"),
     ("speech", "Speech"),
     ("portal", "Portal"),
     ("backup", "Backup"),
@@ -803,6 +804,57 @@ FIELDS: list[SettingField] = [
         "str",
         "Vault folder for library notes and narration audio.",
         apply="restart",
+    ),
+    # ── browser history (Trail) ──
+    SettingField(
+        "web_trail.enabled",
+        "Record browsing history",
+        "browser",
+        "bool",
+        "Accept visits and page text from the browser companion (Trail). Off: nothing new is "
+        "stored and the extension stops sending; each browser can also pause with its own "
+        "Recording switch.",
+    ),
+    SettingField(
+        "web_trail.dwell_text_s",
+        "Keep page text after (seconds)",
+        "browser",
+        "int",
+        "Seconds a page must stay in front before its readable text is kept and indexed for "
+        "search by meaning.",
+        min=5,
+    ),
+    SettingField(
+        "web_trail.retention_days",
+        "Keep history for (days)",
+        "browser",
+        "int",
+        "Delete visits older than this, with pages left without visits. 0: keep forever.",
+        min=0,
+    ),
+    SettingField(
+        "web_trail.denylist",
+        "Never record",
+        "browser",
+        "list",
+        "Hosts never recorded: an exact host, *.example.com (the domain and its subdomains) or "
+        "a glob like *bank*. Checked by the extension and again by the server.",
+    ),
+    SettingField(
+        "web_trail.max_text_chars",
+        "Text kept per page (characters)",
+        "browser",
+        "int",
+        "Longest readable text kept for one page.",
+        min=1000,
+    ),
+    SettingField(
+        "web_trail.index",
+        "Search history by meaning",
+        "browser",
+        "bool",
+        "Chunk and embed page text (embedding model) so Trail search finds pages by what "
+        "they were about, not only by their words.",
     ),
     # ── speech ──
     SettingField(

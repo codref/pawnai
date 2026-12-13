@@ -220,6 +220,8 @@ watch(
       schedule();
     }
   },
+  // A layer mounted after the request (the reader loads slowly) still honours it.
+  { immediate: true },
 );
 watch(
   () => store.editRequest,

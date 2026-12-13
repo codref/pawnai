@@ -252,4 +252,11 @@ def page_summary(cfg: Any, url: str) -> dict[str, Any]:
             library_item = library.find_by_url(cfg.db_dsn, url)
     except Exception:  # noqa: BLE001 — no library table: the rail still works
         library_item = None
-    return {"url": ref, "notes": notes_for_page(cfg, url), "library": library_item}
+    from pawn_server.core import web_trail  # noqa: PLC0415
+
+    return {
+        "url": ref,
+        "notes": notes_for_page(cfg, url),
+        "library": library_item,
+        "trail": web_trail.page_trail(cfg, url),
+    }

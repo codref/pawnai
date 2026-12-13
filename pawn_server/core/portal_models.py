@@ -397,6 +397,50 @@ class PortalTagStyle(Base):
     updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
 
+class WebPage(Base):
+    """One page in the browser history (Trail, docs/BROWSER_COMPANION.md#trail).
+
+    Keyed by canonical URL. ``excerpt`` is the readable text of a page the user
+    stayed on (capped by ``web_trail.max_text_chars``); it is also chunked into
+    ``knowledge_chunks`` (``source_kind: web_page``, ``source_ref: web:{id}``)
+    for semantic search.
+    """
+
+    __tablename__ = "web_pages"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    url_canonical: Mapped[str] = mapped_column(String, nullable=False, unique=True)
+    url: Mapped[str] = mapped_column(String, nullable=False)
+    title: Mapped[str] = mapped_column(String, nullable=False, default="")
+    domain: Mapped[str] = mapped_column(String, nullable=False, default="", index=True)
+    first_seen: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    last_seen: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True, index=True)
+    visit_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    dwell_total_s: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    text_hash: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    text_chars: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    excerpt: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    indexed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    library_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+
+
+class WebVisit(Base):
+    """One visit to a :class:`WebPage`; ``id`` is the client's visit id (idempotent)."""
+
+    __tablename__ = "web_visits"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    page_id: Mapped[str] = mapped_column(
+        String, ForeignKey("web_pages.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    visited_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    left_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    dwell_s: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    referrer: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    transition: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    device: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+
+
 PORTAL_TABLES = [
     PortalChatFolder.__table__,
     PortalChat.__table__,
@@ -416,4 +460,6 @@ PORTAL_TABLES = [
     PortalFileIndex.__table__,
     PortalEntryStyle.__table__,
     PortalTagStyle.__table__,
+    WebPage.__table__,
+    WebVisit.__table__,
 ]

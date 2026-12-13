@@ -355,8 +355,10 @@ class PlannerCheckRequest(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    text: str
+    text: str = ""
     date: Optional[str] = None
+    # The web page it came from (browser companion Task): {url, title, quote}.
+    source: Optional[dict[str, Any]] = None
 
 
 class ContextNote(BaseModel):
@@ -2688,7 +2690,9 @@ async def planner_check_create(body: PlannerCheckRequest, cfg: Any = Depends(_ge
     from pawn_agent.core.coworker.checks import create_check  # noqa: PLC0415
 
     try:
-        item = await asyncio.to_thread(create_check, cfg, body.text, body.date)
+        item = await asyncio.to_thread(
+            create_check, cfg, body.text, body.date, source=body.source
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"item": item}

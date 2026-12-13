@@ -21,7 +21,7 @@ import time
 from collections import OrderedDict
 from html.parser import HTMLParser
 from typing import Any, Callable, Optional
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin, urlparse, urlsplit
 
 import requests
 
@@ -425,6 +425,39 @@ def _browser_read(url: str, cfg: Any, run: Callable[..., dict[str, Any]]) -> dic
         except Exception:  # noqa: BLE001 — Browse closes idle tabs anyway
             pass
     return result
+
+
+#: Largest page HTML a client (the browser companion) may hand over.
+MAX_SUPPLIED_HTML = 2_000_000
+
+
+def read_supplied(
+    url: str, *, html: str = "", text: str = "", title: str = ""
+) -> dict[str, Any]:
+    """A :func:`read_page`-shaped result from HTML (or text) the client
+    already has, e.g. the browser companion on a logged-in or intranet page.
+    Nothing is fetched, so the URL only has to be http(s)."""
+    from pawn_server.core.reader import extract_article  # noqa: PLC0415
+
+    url = (url or "").strip()
+    if urlparse(url).scheme not in ("http", "https") or not urlparse(url).hostname:
+        raise PreviewError("only http(s) pages can be read")
+    if len(html) > MAX_SUPPLIED_HTML:
+        raise PreviewError(f"the page HTML is larger than {MAX_SUPPLIED_HTML // 1_000_000} MB")
+    if not html.strip() and not text.strip():
+        raise PreviewError("no page HTML or text was sent")
+    article = extract_article(html, url, title=title, fallback_text=text)
+    return {
+        "url": url,
+        "title": article.title or title,
+        "status": None,
+        "text": text,
+        "truncated": False,
+        "links": [],
+        "challenge": False,
+        "via": "client",
+        **{k: v for k, v in article.to_dict().items() if k not in ("url", "title")},
+    }
 
 
 def read_page(

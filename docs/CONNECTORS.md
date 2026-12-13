@@ -29,7 +29,7 @@ Built-in skill **m365** (and `day_plan` for the calendar):
 |---|---|
 | `copilot_ask --text '…' [--new-chat]` | One question to Copilot; returns its answer, cited sources and suggested follow-ups. Each Pawn chat keeps its own Copilot thread, so follow-ups continue there; `--new-chat` starts over. |
 | `outlook_calendar [--from D --to D \| --days N] [--details]` | The exact calendar, live, writing nothing. `--details` adds attendees and join links (slower). |
-| `calendar_sync [--days N] [--detail-days N]` | Mirror Outlook into the Day view and report what was added, moved or cancelled. |
+| `calendar_sync [--from D] [--to D \| --days N] [--detail-days N]` | Mirror Outlook into the Day view and report what was added, moved or cancelled. |
 | `connectors_status` | Which browser lends connectors; whether Outlook and Copilot are signed in. |
 
 Examples: "sync my day with Outlook", "ask Copilot what's urgent in my mail,
@@ -57,11 +57,15 @@ instead of waiting on it.
 
 Copilot sometimes stops for the user: it offers to act (flag or move mail,
 send something) and shows Confirm / Cancel, or asks a question in a card. The
-page script notices (a card or confirm buttons after the stream goes quiet, or
+page script notices (confirm buttons after 5 s of quiet, a card after 20 s, or
 75 s without answer frames; SignalR's 15 s pings do not count), returns at once with what Copilot asked, and the agent tells
 you and stops; it does not ask again or open a new chat. Answer Copilot in the
 red group's tab. The skill asks read-only questions ("Only answer; do not
-change … anything") so this is rare.
+change … anything") so this is rare. Status messages ("In progress…",
+searching, loaders) never count as a question, and nothing counts while
+Copilot's Stop button shows: a calendar or file lookup can go quiet for half a
+minute before the answer streams. An answer made only of cards (an agenda)
+returns the cards' text.
 
 You do not need to keep the Copilot tab open: Pawn opens it when it asks and
 closes it after 10 idle minutes (30 when Copilot waits for you). Closing or

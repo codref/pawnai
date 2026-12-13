@@ -33,6 +33,10 @@ class SaveRequest(BaseModel):
     url: str = Field(min_length=1, max_length=4000)
     origin: Optional[dict[str, Any]] = None
     selection: str = Field(default="", max_length=20_000)
+    # The rendered page from the browser companion (logged-in / intranet
+    # pages): when set it is extracted here and the page is not fetched.
+    html: str = Field(default="", max_length=2_000_000)
+    title: str = Field(default="", max_length=500)
     narrate: bool = False
     # Narration language for ``narrate`` ("" = library.narration_language / article's).
     lang: str = Field(default="", max_length=16)
@@ -248,12 +252,18 @@ def build_router(get_cfg: Callable[..., Any], require_token: Callable[..., Any])
 
     @router.post("")
     async def save(body: SaveRequest, cfg: Any = Depends(cfg_dep)) -> dict:
-        """Save the page at ``url`` (the reader's cached read is reused)."""
+        """Save the page at ``url`` (the reader's cached read is reused), or
+        the ``html`` the browser companion sent for it."""
         from pawn_server.core import link_preview as lp  # noqa: PLC0415
 
         lang, voice = _narrate_args(cfg, body.lang, body.voice) if body.narrate else ("", "")
         try:
-            read = await asyncio.to_thread(lp.read_page, body.url, cfg=cfg)
+            if body.html.strip():
+                read = await asyncio.to_thread(
+                    lp.read_supplied, body.url, html=body.html, title=body.title
+                )
+            else:
+                read = await asyncio.to_thread(lp.read_page, body.url, cfg=cfg)
         except lp.PreviewError as exc:
             raise HTTPException(422, str(exc)) from exc
         item, created = await _call(

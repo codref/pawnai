@@ -431,6 +431,46 @@ class CaptureConfig(BaseModel):
     instructions: str = ""
 
 
+DEFAULT_TRAIL_DENYLIST = [
+    # Banking, payments, mail, sign-in and password pages: never recorded.
+    "*bank*",
+    "*.paypal.com",
+    "paypal.com",
+    "accounts.google.com",
+    "mail.google.com",
+    "outlook.live.com",
+    "outlook.office.com",
+    "outlook.office365.com",
+    "outlook.cloud.microsoft",
+    "login.microsoftonline.com",
+    "login.live.com",
+    "*.okta.com",
+    "*.auth0.com",
+    "appleid.apple.com",
+    "*.1password.com",
+    "*.bitwarden.com",
+    "*.lastpass.com",
+]
+
+
+class WebTrailConfig(BaseModel):
+    """``web_trail:`` — browsing history from the browser companion
+    (docs/BROWSER_COMPANION.md#trail)."""
+
+    # Off: the server refuses visits and page text (the extension stops sending).
+    enabled: bool = True
+    # Seconds on a page before its readable text is sent and indexed.
+    dwell_text_s: int = 20
+    # Delete visits (and pages left without visits) older than this. 0 = forever.
+    retention_days: int = 0
+    # Hosts never recorded: exact host, ``*.example.com`` (subdomains) or a glob.
+    denylist: list[str] = Field(default_factory=lambda: list(DEFAULT_TRAIL_DENYLIST))
+    # Readable text kept per page (and indexed for semantic search).
+    max_text_chars: int = 20_000
+    # Chunk and embed page text into knowledge_chunks (needs the embedding model).
+    index: bool = True
+
+
 class LibraryConfig(BaseModel):
     """``library:`` — saved web articles, tags, narrations (docs/LIBRARY.md)."""
 
@@ -1140,6 +1180,7 @@ class AgentConfig(PawnConfig):
     tasknotes: TaskNotesConfig = Field(default_factory=TaskNotesConfig)
     capture: CaptureConfig = Field(default_factory=CaptureConfig)
     library: LibraryConfig = Field(default_factory=LibraryConfig)
+    web_trail: WebTrailConfig = Field(default_factory=WebTrailConfig)
     sources: SourcesConfig = Field(default_factory=SourcesConfig)
     tts: TtsConfig = Field(default_factory=TtsConfig)
     planner: PlannerConfig = Field(default_factory=PlannerConfig)

@@ -470,3 +470,39 @@ def test_library_cli_search_and_read(env: SimpleNamespace, monkeypatch: pytest.M
     assert "No saved articles" in cli.search(env.cfg, "gardening", limit=5)
     text = cli.read(env.cfg, item["id"], max_chars=40)
     assert "Article:" in text and "[… cut" in text
+
+
+def test_api_save_with_page_html(env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The browser companion sends the rendered page: no fetch, same save."""
+
+    def no_fetch(*_a: Any, **_k: Any) -> dict[str, Any]:
+        raise AssertionError("read_page must not run when html is sent")
+
+    monkeypatch.setattr(lp, "read_page", no_fetch)
+    para = " ".join(["Inventory every system that relies on elliptic curves today."] * 12)
+    html = (
+        "<html><head><title>Intranet PQC plan</title>"
+        '<link rel="canonical" href="https://intra.example/pqc"></head>'
+        f"<body><article><h1>Intranet PQC plan</h1><p>{para}</p><p>{para}</p></article></body></html>"
+    )
+    with TestClient(api_server.create_app(env.cfg)) as client:
+        saved = client.post(
+            "/v1/portal/library",
+            json={
+                "url": "https://intra.example/pqc?utm_source=x",
+                "html": html,
+                "selection": "elliptic curves",
+                "origin": {"kind": "browser"},
+            },
+            headers=AUTH,
+        )
+        assert saved.status_code == 200, saved.text
+        item = saved.json()["item"]
+        assert item["url"] == "https://intra.example/pqc"
+        assert item["title"] == "Intranet PQC plan"
+        got = client.get(f"/v1/portal/library/{item['id']}", headers=AUTH).json()
+        assert "elliptic curves" in got["markdown"]
+        bad = client.post(
+            "/v1/portal/library", json={"url": "file:///etc/passwd", "html": html}, headers=AUTH
+        )
+        assert bad.status_code == 422

@@ -15,7 +15,7 @@
 EXT_ID          := pawn-capture
 DIST_ZIP        := pawn-capture.zip
 DIST_ZIP_FF     := pawn-capture-firefox.zip
-DIST_FILES      := background.js rail.html rail.css rail.js theme.css
+DIST_FILES      := background.js trail.js rail.html rail.css rail.js theme.css
 DIST_DIRS       := content connectors icons
 
 .PHONY: help build bump-version icons anchoring check-dist package package-chrome package-firefox dist clean
@@ -61,7 +61,7 @@ check-dist:
 		test -f $$f || { echo "missing $$f"; exit 1; }; \
 	done
 	@node --no-warnings scripts/sync-anchoring.mjs --check
-	@for f in background.js rail.js content/companion.js content/anchoring.js content/region.js connectors/device.js; do \
+	@for f in background.js trail.js rail.js content/companion.js content/anchoring.js content/region.js connectors/device.js; do \
 		node --check $$f || exit 1; \
 	done
 	@python3 -c "import json; json.load(open('manifest.json')); json.load(open('manifest.firefox.json')); print('manifests ok')"

@@ -44,6 +44,18 @@
     return bots.length ? bots[bots.length - 1] : null;
   }
 
+  // Status messages Copilot shows while it works ("In progress…", "Searching
+  // your calendar", loaders, internal search steps). They are not questions to
+  // the user, even when no frame follows for a while (a calendar or file lookup
+  // can take 10-30 s before the answer streams).
+  const PROGRESS_TYPE_RE = /progress|loader|internal|search|query|status|generat|thinking|reasoning|disengaged|typing/i;
+  const PROGRESS_TEXT_RE =
+    /^(in progress|in corso|working|thinking|reasoning|searching|generating|looking|reading|checking|analy[sz]ing|loading|caricamento|ricerca|sto |cerco|wird|suche|recherche|buscando)\b|(…|\.\.\.)\s*$/i;
+
+  function isProgress(m, text) {
+    return PROGRESS_TYPE_RE.test(String(m.messageType || "")) || PROGRESS_TEXT_RE.test(norm(text));
+  }
+
   /** Text of a bot message that is not the plain answer (a card, a confirmation). */
   function otherBot(messages) {
     const bots = (messages || []).filter((m) => m && m.author === "bot" && m.messageType);
@@ -61,6 +73,7 @@
       };
       walk(m.adaptiveCards, 0);
       const text = parts.join(" ").replace(/\s+/g, " ").trim();
+      if (text && isProgress(m, text)) continue;
       if (text) return { text: text.slice(0, 2000), kind: String(m.messageType).slice(0, 60) };
     }
     return null;
@@ -146,6 +159,18 @@
 
   const ACTION_RE = /^(confirm|allow|approve|accept|continue|yes|flag|conferma|consenti|approva|continua|s[iì]|best[aä]tigen|zulassen|ja|confirmer|autoriser|oui|confirmar|permitir|s[ií])$/i;
 
+  /** True while Copilot shows its Stop button: it is still answering. */
+  function busy() {
+    return [...document.querySelectorAll("button[aria-label]")].some((b) => {
+      const label = norm(b.getAttribute("aria-label") || "");
+      return (
+        /^(stop|interrompi|ferma|arr[eê]ter|detener|anhalten|beenden)\b/i.test(label) &&
+        !b.disabled &&
+        b.offsetParent !== null
+      );
+    });
+  }
+
   /** Buttons Copilot shows when it waits for the user (confirm an action …). */
   function pendingActions() {
     const scope = [...document.querySelectorAll('[data-testid*="message"], [role="article"], [class*="message"]')].slice(-3);
@@ -193,6 +218,9 @@
 
   function shapeFinal(item, extra) {
     const bot = botAnswer(item.messages) || {};
+    // Answers built from cards (an agenda, a people card) may carry no plain
+    // text: fall back to the card's text rather than returning nothing.
+    const card = bot.text ? null : otherBot(item.messages);
     const attributions = (bot.sourceAttributions || []).slice(0, 30).map((s) => ({
       title: String(s.providerDisplayName || "").slice(0, 300),
       url: String(s.seeMoreUrl || "").slice(0, 1000),
@@ -209,7 +237,7 @@
       request_id: item.requestId || "",
       chat_name: String(item.defaultChatName || "").slice(0, 200),
       turn_state: item.turnState || "",
-      text: String(bot.text || ""),
+      text: String(bot.text || (card && card.text) || ""),
       attributions,
       suggestions,
       throttling: {
@@ -224,7 +252,7 @@
   const asks = new Map(); // token -> {text, seq, sentAt}
 
   const api = {
-    version: 3,
+    version: 4,
 
     /** What the page has seen, for the extension's activity log (no content). */
     diag() {
@@ -308,10 +336,17 @@
       const partial = state.partial.seq > ask.seq ? state.partial.text : "";
       // Copilot stops streaming when it waits for the user (it wants to take
       // an action, or asks a question in a card). Say so instead of waiting.
+      // While the Stop button shows, Copilot is still working (tool calls
+      // and card rendering can go quiet for a while): never call that waiting.
       const quietMs = Date.now() - Math.max(state.lastFrameAt, ask.sentAt);
-      const buttons = quietMs > 4000 ? pendingActions() : [];
-      const asked = state.other.seq > ask.seq ? state.other : null;
-      if ((buttons.length && quietMs > 4000) || (asked && quietMs > 8000) || quietMs > (args.stall_ms || 75000)) {
+      const working = busy();
+      const buttons = quietMs > 5000 && !working ? pendingActions() : [];
+      const asked = state.other.seq > ask.seq && !working ? state.other : null;
+      if (
+        (buttons.length && quietMs > 5000) ||
+        (asked && quietMs > 20000) ||
+        (!working && quietMs > (args.stall_ms || 75000))
+      ) {
         asks.delete(args.token);
         return {
           done: true,
@@ -321,6 +356,7 @@
             conversation_id: state.partial.conversationId || conversationFromUrl(),
             needs_input: true,
             waiting_for: asked ? asked.text : "",
+            waiting_kind: asked ? asked.kind : "",
             buttons,
             quiet_s: Math.round(quietMs / 1000),
           },

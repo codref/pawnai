@@ -19,8 +19,10 @@ import {
   nextWorkingDay,
   sourceLabel,
   verbsFor,
+  webSourceOf,
   type Verb,
 } from "@/lib/inbox";
+import WebSourceLink from "@/components/WebSourceLink.vue";
 import StatusBadge from "@/components/StatusBadge.vue";
 import { computed } from "vue";
 import { useBoardsStore } from "@/stores/boards";
@@ -133,6 +135,7 @@ function act(action: ItemAction, arg?: string): void {
       <div class="item-text q-mt-xs" data-pawn-anchor-root>{{ item.text }}</div>
       <div v-if="item.quote" class="item-quote text-caption q-mt-xs">“{{ item.quote }}”</div>
       <div v-if="item.reason" class="text-caption text-muted q-mt-xs">{{ item.reason }}</div>
+      <div v-if="webSourceOf(item)" class="text-caption text-muted q-mt-xs ellipsis"><WebSourceLink :item="item" /></div>
       <div class="row items-center q-mt-xs q-gutter-x-xs actions">
         <q-btn
           v-if="needsHuman(item)"

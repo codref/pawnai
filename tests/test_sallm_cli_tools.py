@@ -32,6 +32,8 @@ def test_build_pawn_clitools_names() -> None:
         "library_search",
         "library_read",
         "library_save",
+        "web_history_search",
+        "web_page_show",
         "sessions_list",
         "session_transcript",
         "session_analyze",

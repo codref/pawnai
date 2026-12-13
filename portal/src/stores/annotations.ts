@@ -115,6 +115,16 @@ export const useAnnotationsStore = defineStore("annotations", () => {
     saveString("annotation.color", lastColor.value);
   }
 
+  /** Mirror a change made through another API (e.g. /v1/web/notes); null drops it. */
+  function applyLocal(id: string, change: Partial<Annotation> | null): void {
+    const a = byId.value[id];
+    if (!a) return;
+    if (change === null) {
+      delete byId.value[id];
+      revision.value += 1;
+    } else put({ ...a, ...change });
+  }
+
   function requestFocus(id: string): void {
     focusRequest.value = { id, at: Date.now() };
   }
@@ -134,6 +144,7 @@ export const useAnnotationsStore = defineStore("annotations", () => {
     create,
     patch,
     remove,
+    applyLocal,
     setLastColor,
     requestFocus,
     requestEdit,

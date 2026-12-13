@@ -1,6 +1,7 @@
 # Plan: Pawn browser extension → "Pawn Companion"
 
-Status: phase 1 shipped (0.4.0, see [../BROWSER_COMPANION.md](../BROWSER_COMPANION.md)); phases 2–4 open.
+Status: all phases shipped: 1 (0.4.0), 2 (0.5.0), 3–4 (0.5.1); see
+[../BROWSER_COMPANION.md](../BROWSER_COMPANION.md).
 
 ## Context
 
@@ -141,9 +142,11 @@ Three surfaces, one background:
 ## Phases (each shippable)
 1. ✅ **Shell + Note**: theme, popover with Note, `web` annotations, highlights on
    revisit, Rail "This page" + "Drops"; remove Chat/Teams/Outlook/tray. Connectors + Clip kept.
-2. **Task / Ask / Library** quick actions (+ `html`/`page_text` passthrough server-side).
-3. **Trail**: migration, recorder, text ingest + indexing, search API, Rail Trail, CliTool.
-4. **Portal**: Web notes view, Trail tab, Settings group.
+2. ✅ **Task / Ask / Library** quick actions (+ `html`/`page_text` passthrough server-side):
+   `create_check(source=)`, `link_preview.read_supplied`, `_web_origin_stored`, `SaveRequest.html`,
+   portal `?draft=` + quote prefill, `WebSourceLink` on Day/Inbox.
+3. ✅ **Trail**: migration 0055, recorder (`trail.js`), text ingest + indexing, search API, Rail Trail, CliTools `web_history_search` / `web_page_show`.
+4. **Portal**: ✅ Web notes view (`WebNotesPanel.vue`, highlights painted in the reader), ✅ Trail tab (`TrailPanel.vue`), ✅ Settings group **Browser history**.
 
 ## Verification
 - Python: new `tests/test_web_trail.py` (visit batching/idempotency, denylist, text hash skip,

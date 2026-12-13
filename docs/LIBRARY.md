@@ -42,8 +42,8 @@ browser (`lib/reader.ts`).
 
 ## Library
 
-`POST /v1/portal/library {url, origin?, selection?, narrate?}` saves the article
-from the (cached) read:
+`POST /v1/portal/library {url, origin?, selection?, narrate?, html?, title?}`
+saves the article from the (cached) read:
 
 - **Note**: `{library.dir}/{YYYY}/{date} {title}.md` (default
   `Pawn/Library/…`). It has frontmatter `pawn: library`, `library_id`, `url`,
@@ -63,6 +63,12 @@ from the (cached) read:
   tags, status, collection and notes.
 - Library notes are not run through the meeting extractor
   (`vault_scanner.is_library_note`), so saved articles never become Items.
+- **Save from the browser**: the Pawn Companion extension's *Library* (`L`)
+  sends the rendered page as `html` (up to 2 MB) with the selection. The
+  article is then extracted from it (`link_preview.read_supplied` →
+  `reader.extract_article`) and the page is never fetched, so logged-in and
+  intranet pages save as you see them. See
+  [BROWSER_COMPANION.md](BROWSER_COMPANION.md).
 
 **Enrich** (`library.enrich`, after each save when `library.auto_enrich`) makes
 one call to `library.model`, or the background model when that is empty. It
@@ -83,7 +89,15 @@ library_id?, quote?}`, and reopening the page reopens the same chat. Its
 first turn is grounded in `_web_origin` (`portal_api.py`):
 
 - when the page is saved, the library note goes in inline;
-- when it is not, the reader's article goes in, up to 24 000 characters.
+- when it is not, the reader's article goes in, up to 24 000 characters;
+- when the origin carries the page itself (`html` or `page_text`, sent by the
+  browser companion's *Ask*), that is extracted with `reader.extract_article`
+  instead of reading the URL, so logged-in pages work. On create the HTML is
+  reduced to `origin.page_text` (capped), which chat listings leave out.
+
+A fresh web side chat opens with the quote as a blockquote in the composer
+(or with `#/chat/{id}?draft=…` text); the first turn then leaves the origin
+quote out, since the message already carries it.
 
 ## Listen
 

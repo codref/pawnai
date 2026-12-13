@@ -1,6 +1,7 @@
 import { reactive } from "vue";
 import { createRouter, createWebHashHistory, type RouteLocationRaw } from "vue-router";
 import { useTabsStore, tabId, TOOL_REF, type OpenOpts, type Tab, type TabKind } from "@/stores/tabs";
+import { useComposerStore } from "@/stores/composer";
 
 // Hash history: pawn-server serves dist/ with StaticFiles, which has no SPA
 // fallback for deep paths. The center area is a tab strip (stores/tabs.ts);
@@ -25,6 +26,8 @@ export const router = createRouter({
     { path: "/assistants", name: "assistants", component: Empty },
     { path: "/browser", name: "browser", component: Empty },
     { path: "/drops", name: "drops", component: Empty },
+    { path: "/webnotes", name: "webnotes", component: Empty },
+    { path: "/trail", name: "trail", component: Empty },
     { path: "/brainmap/:board", name: "brainmap", component: Empty },
     { path: "/web", name: "web", component: Empty },
     { path: "/:pathMatch(.*)*", redirect: "/" },
@@ -128,6 +131,8 @@ function locationFor(kind: string, ref: string): RouteLocationRaw {
   if (kind === "assistants") return { name: "assistants" };
   if (kind === "browser") return { name: "browser" };
   if (kind === "library") return { name: "library" };
+  if (kind === "webnotes") return { name: "webnotes" };
+  if (kind === "trail") return { name: "trail" };
   if (kind === "drops") {
     const date = ref && ref !== TOOL_REF ? ref : dropsRoute.date;
     return { name: "drops", query: date ? { date } : {} };
@@ -157,7 +162,13 @@ router.afterEach((to) => {
   const tabs = useTabsStore();
   if (to.name === "chat" && to.params.id) {
     const id = String(to.params.id);
-    if (tabs.activeId !== tabId("chat", id)) tabs.open("chat", id);
+    // `?draft=` (the browser companion's Ask) prefills the composer once.
+    const draft = queryString(to.query.draft);
+    if (draft) {
+      useComposerStore().setDraft(id, draft);
+      void router.replace({ name: "chat", params: { id } });
+    }
+    if (tabs.activeId !== tabId("chat", id)) tabs.open("chat", id, draft ? { pin: true } : {});
   } else if (to.name === "file" && to.query.key) {
     const key = String(to.query.key);
     if (tabs.activeId !== tabId("file", key)) tabs.open("file", key);
@@ -178,7 +189,7 @@ router.afterEach((to) => {
     brainmapRoute.board = board;
     brainmapRoute.focus = queryString(to.query.focus);
     if (tabs.activeId !== tabId("brainmap", board)) tabs.open("brainmap", board, { pin: true });
-  } else if (to.name === "inbox" || to.name === "settings" || to.name === "sessions" || to.name === "day" || to.name === "speakers" || to.name === "pulses" || to.name === "assistants" || to.name === "browser" || to.name === "drops" || to.name === "library") {
+  } else if (to.name === "inbox" || to.name === "settings" || to.name === "sessions" || to.name === "day" || to.name === "speakers" || to.name === "pulses" || to.name === "assistants" || to.name === "browser" || to.name === "drops" || to.name === "library" || to.name === "webnotes" || to.name === "trail") {
     if (to.name === "day") {
       const date = queryString(to.query.date);
       const view = queryString(to.query.view);
@@ -290,6 +301,18 @@ export function openLibrary(opts: OpenOptions = {}): void {
   void router.push(routeFor(tab));
 }
 
+/** Web notes tool tab: notes made with the browser companion, grouped by page. */
+export function openWebNotes(opts: OpenOptions = {}): void {
+  const tab = useTabsStore().open("webnotes", TOOL_REF, { ...opts, pin: true });
+  void router.push(routeFor(tab));
+}
+
+/** Trail tool tab: the browsing history recorded by the browser companion. */
+export function openTrail(opts: OpenOptions = {}): void {
+  const tab = useTabsStore().open("trail", TOOL_REF, { ...opts, pin: true });
+  void router.push(routeFor(tab));
+}
+
 /** Assistants tool tab (voice assistants: phone, laptop). */
 export function openAssistants(opts: OpenOptions = {}): void {
   const tab = useTabsStore().open("assistants", TOOL_REF, { ...opts, pin: true });
@@ -334,6 +357,8 @@ export function openTarget(kind: TabKind, ref: string, opts: OpenOptions = {}): 
   else if (kind === "assistants") openAssistants(opts);
   else if (kind === "browser") openBrowser("", opts);
   else if (kind === "library") openLibrary(opts);
+  else if (kind === "webnotes") openWebNotes(opts);
+  else if (kind === "trail") openTrail(opts);
   else if (kind === "drops") openDrops(ref && ref !== TOOL_REF ? ref : undefined, opts);
   else if (kind === "brainmap") openBrainmap(ref || "items", "", opts);
   else if (kind === "web") openWeb(ref, opts);

@@ -28,6 +28,7 @@ import { useBrainmapStore } from "@/stores/brainmap";
 import { useBoardsStore } from "@/stores/boards";
 import { openBrainmap } from "@/router";
 import { TASK_PROMPT } from "@/lib/actions";
+import { webQuoteDraft } from "@/lib/quoteDraft";
 import MarkdownView from "@/components/MarkdownView.vue";
 import AnnotationLayer from "@/components/AnnotationLayer.vue";
 import ChatComposer from "@/components/ChatComposer.vue";
@@ -626,6 +627,10 @@ onMounted(async () => {
     // Guided Task: Pawn opens with its questions.
     draft.value = TASK_PROMPT;
     void send();
+  } else if (!messages.value.length && !draft.value.trim() && webQuoteDraft(chat.value?.origin)) {
+    // A page side chat (browser companion Ask, reader Ask): start from the passage.
+    draft.value = webQuoteDraft(chat.value?.origin);
+    pinTab();
   }
 });
 

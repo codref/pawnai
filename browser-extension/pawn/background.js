@@ -19,7 +19,12 @@ if (typeof importScripts === "function") {
 }
 
 const MENU_NOTE = "pawn-note";
+const MENU_TASK = "pawn-task";
+const MENU_ASK = "pawn-ask";
+const MENU_LIBRARY = "pawn-library";
 const MENU_CLIP = "pawn-clip";
+/** Selection-bar actions the menus and commands start in the page. */
+const PAGE_ACTIONS = { [MENU_NOTE]: "note", [MENU_TASK]: "task", [MENU_ASK]: "ask", [MENU_LIBRARY]: "library" };
 const DEFAULT_SERVER = "http://127.0.0.1:8000";
 
 let clipBusy = false;
@@ -99,9 +104,51 @@ const OPS = {
     notesChanged(m.url || "");
     return { ok: true };
   },
+  /** Save the page; `html` is the rendered page (logged-in pages work). */
   librarySave: (m) =>
-    apiFetch("POST", "/v1/portal/library", { url: m.url, selection: m.selection || "", origin: { kind: "browser" } }),
+    apiFetch("POST", "/v1/portal/library", {
+      url: m.url,
+      selection: m.selection || "",
+      html: m.html || "",
+      title: m.title || "",
+      origin: { kind: "browser" },
+    }),
+  libraryLookup: (m) => apiFetch("GET", `/v1/portal/library/lookup?${q({ url: m.url })}`),
+  /** A Day check from the page: {text, date: today|tomorrow|YYYY-MM-DD, source}. */
+  taskCreate: (m) =>
+    apiFetch("POST", "/v1/planner/checks", {
+      text: m.text || "",
+      date: m.date || "today",
+      source: m.source || null,
+    }),
+  /** Ask Pawn: a portal chat about the page, then the portal on it. */
+  ask: async (m) => {
+    const quote = String(m.quote || "").trim();
+    const origin = { kind: "web", ref: m.url, title: m.title || "" };
+    if (quote) origin.quote = quote;
+    if (m.html) origin.html = m.html;
+    else if (m.page_text) origin.page_text = m.page_text;
+    const title = quote ? `“${quote.slice(0, 50)}${quote.length > 50 ? "…" : ""}”` : m.title ? `Ask: ${m.title}` : "Ask about a page";
+    const chat = await apiFetch("POST", "/v1/portal/chats", { title, origin });
+    await openPortal(`#/chat/${encodeURIComponent(chat.id)}${m.question ? `?${q({ draft: m.question })}` : ""}`);
+    return { id: chat.id };
+  },
 };
+
+/** Focus the portal tab (or open one) on *hash*. */
+async function openPortal(hash) {
+  const { portalUrl } = await loadSettings();
+  const base = portalUrl.replace(/#.*$/, "");
+  const url = `${base}${hash || ""}`;
+  const tabs = await chrome.tabs.query({});
+  const tab = tabs.find((t) => String(t.url || "").split("#")[0] === base);
+  if (tab?.id != null) {
+    await chrome.tabs.update(tab.id, { url, active: true });
+    if (tab.windowId != null) await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+    return;
+  }
+  await chrome.tabs.create({ url, active: true });
+}
 
 /** Tell every page and the rail that notes changed (they refetch what they show). */
 function notesChanged(url) {
@@ -239,11 +286,16 @@ async function clip(mode) {
   }
 }
 
-async function startNote() {
+/** Start a selection-bar action (note | task | ask | library) in the page. */
+async function startAction(act) {
   const tab = await activeContentTab();
   await ensureCompanion(tab);
-  await chrome.tabs.sendMessage(tab.id, { type: "pawn-note-start" });
+  const res = await chrome.tabs.sendMessage(tab.id, { type: "pawn-action", act });
+  if (res && res.ok === false) throw new Error(res.error || `${act} failed`);
+  return res?.data ?? null;
 }
+
+const startNote = () => startAction("note");
 
 function benign(err) {
   return /cancelled|too small|already in progress/i.test(String(err?.message || err));
@@ -254,6 +306,9 @@ function benign(err) {
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({ id: MENU_NOTE, title: "Pawn: note on selection", contexts: ["selection"] });
+    chrome.contextMenus.create({ id: MENU_TASK, title: "Pawn: task from selection", contexts: ["selection"] });
+    chrome.contextMenus.create({ id: MENU_ASK, title: "Pawn: ask about this", contexts: ["selection", "page"] });
+    chrome.contextMenus.create({ id: MENU_LIBRARY, title: "Pawn: save page to library", contexts: ["selection", "page"] });
     chrome.contextMenus.create({ id: MENU_CLIP, title: "Pawn: clip a region", contexts: ["page", "image"] });
   });
   // Chrome: the toolbar button opens the rail.
@@ -265,12 +320,15 @@ if (!chrome.sidePanel?.setPanelBehavior) {
 }
 
 chrome.contextMenus.onClicked.addListener((info) => {
-  const run = info.menuItemId === MENU_CLIP ? clip("region") : startNote();
-  run.catch((err) => benign(err) || console.warn("Pawn:", err));
+  const act = PAGE_ACTIONS[info.menuItemId];
+  const run = info.menuItemId === MENU_CLIP ? clip("region") : act ? startAction(act) : null;
+  run?.catch((err) => benign(err) || console.warn("Pawn:", err));
 });
 
+// Commands share the menu ids (pawn-note, pawn-task, pawn-ask, pawn-library, pawn-clip).
 chrome.commands?.onCommand.addListener((command) => {
-  const run = command === "pawn-clip" ? clip("region") : command === "pawn-note" ? startNote() : null;
+  const act = PAGE_ACTIONS[command];
+  const run = command === MENU_CLIP ? clip("region") : act ? startAction(act) : null;
   run?.catch((err) => benign(err) || console.warn("Pawn:", err));
 });
 
@@ -294,6 +352,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return reply(clip(msg.mode === "visible" ? "visible" : "region"));
     case "pawn-note-start":
       return reply(startNote());
+    case "pawn-action":
+      return reply(startAction(String(msg.act || "note")));
     case "pawn-open":
       return reply(openAt(String(msg.url || ""), String(msg.noteId || "")));
     case "pawn-open-portal":
@@ -317,3 +377,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return false;
   }
 });
+
+// Browsing history recorder (Trail). Firefox loads it from background.scripts.
+if (typeof importScripts === "function") {
+  try {
+    importScripts("trail.js");
+  } catch (err) {
+    console.warn("Pawn: trail unavailable", err);
+  }
+}

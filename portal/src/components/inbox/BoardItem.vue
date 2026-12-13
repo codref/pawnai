@@ -4,7 +4,8 @@
 // they affect you and the impact actions (Remind me / Track / Not my concern).
 import { computed } from "vue";
 import type { InboxItem, ItemAction } from "@/api";
-import { expiryLabel, kindLabel, kindTone, mentionsOf } from "@/lib/inbox";
+import { expiryLabel, kindLabel, kindTone, mentionsOf, webSourceOf } from "@/lib/inbox";
+import WebSourceLink from "@/components/WebSourceLink.vue";
 import { relativeTime, fullTime } from "@/lib/time";
 import { vTarget, type Target } from "@/lib/targets";
 import { DND_INBOX_ITEMS, DND_NODES, setDragLabel } from "@/lib/dnd";
@@ -64,6 +65,7 @@ function onDragStart(ev: DragEvent): void {
       <span class="text-muted age" :title="fullTime(item.created_at)">{{ relativeTime(item.created_at) }}</span>
     </div>
     <div class="text q-mt-xs">{{ item.text }}</div>
+    <div v-if="webSourceOf(item)" class="text-caption text-muted q-mt-xs ellipsis"><WebSourceLink :item="item" /></div>
     <div v-if="reason" class="text-caption text-muted q-mt-xs">
       <q-icon name="link" size="12px" /> {{ reason }}
     </div>

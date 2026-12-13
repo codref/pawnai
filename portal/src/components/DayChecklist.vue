@@ -10,6 +10,7 @@ import { dayFromNow, nextMonday, nextWorkingDay, sourceLabel } from "@/lib/inbox
 import { vTarget, type Target } from "@/lib/targets";
 import { openFile, openSession } from "@/router";
 import { useInboxStore } from "@/stores/inbox";
+import WebSourceLink from "@/components/WebSourceLink.vue";
 
 const props = defineProps<{ date: string; checks: PlannerCheck[] }>();
 const emit = defineEmits<{ changed: [] }>();
@@ -94,6 +95,7 @@ function target(c: PlannerCheck): Target {
           >
             {{ sourceLabel(c) }}
           </button>
+          <WebSourceLink :item="c" />
         </div>
       </div>
       <q-btn flat dense round size="sm" icon="more_horiz" aria-label="Check options">

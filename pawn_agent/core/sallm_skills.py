@@ -72,7 +72,10 @@ CONVERSE = Skill(
         "for them. If the user has not asked you to create the tasks, propose and stop.\n"
         '"Turn this into tasks, Edo\'s board" creates one task note per action '
         "with assignee Edo and a .base board. It is not a Markdown checklist at "
-        "Pawn/Boards/Edo's Board.md. Headings in the source are projects."
+        "Pawn/Boards/Edo's Board.md. Headings in the source are projects.\n"
+        "For a web page the user read or visited ('that article about X last "
+        "week', 'the pricing page I had open'), search their browsing history "
+        "with web_history_search, then web_page_show --id ID for its text."
     ),
     tools=None,
 )
@@ -864,6 +867,9 @@ LIBRARY = Skill(
         "pass --tags or --collection when they name them.\n"
         "When the user's question is about their own meetings or notes, use "
         "knowledge_search too; the library is reading material, not decisions.\n"
+        "Pages the user only visited (not saved) are in their browsing history: "
+        "web_history_search --query '…' (--since/--until YYYY-MM-DD, --domain), then "
+        "web_page_show --id ID for the text.\n"
         "Play / listen: when the user names what to play (latest article, a "
         "collection, a title, my music), call media_play right away and answer with "
         "its 'Say:' line only. When the request is vague ('something about X'), call "
@@ -875,6 +881,8 @@ LIBRARY = Skill(
         "library_search",
         "library_read",
         "library_save",
+        "web_history_search",
+        "web_page_show",
         "media_play",
         "media_find",
         "media_control",

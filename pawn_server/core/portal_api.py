@@ -155,6 +155,13 @@ def sort_chats(chats: list[PortalChat], sort: str, order: str) -> list[PortalCha
     )
 
 
+def _origin_out(origin: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """A chat's origin for clients: without the stored page text (web origins)."""
+    if not origin or "page_text" not in origin:
+        return origin
+    return {k: v for k, v in origin.items() if k != "page_text"}
+
+
 def _chat_out(chat: PortalChat, *, message_count: Optional[int] = None) -> dict[str, Any]:
     out = {
         "id": chat.id,
@@ -167,7 +174,7 @@ def _chat_out(chat: PortalChat, *, message_count: Optional[int] = None) -> dict[
         "archived": chat.archived,
         "parent_chat_id": chat.parent_chat_id,
         "fork_from_message_id": chat.fork_from_message_id,
-        "origin": chat.origin,
+        "origin": _origin_out(chat.origin),
         "title_auto": bool(chat.title_auto),
         "tags_auto": bool(chat.tags_auto),
         "last_message_at": _iso(chat.last_message_at),
@@ -1099,14 +1106,25 @@ def _web_origin(cfg: Any, origin: dict[str, Any]) -> tuple[Optional[str], list[d
             "Its library note (summary, the user's notes, the article) is attached.",
             [{"path": item["note_path"], "inline": True}],
         )
+    supplied = bool(str(origin.get("page_text") or "").strip() or str(origin.get("html") or "").strip())
     try:
-        read = lp.read_page(url, cfg=cfg)
+        if supplied:
+            # Sent by the browser companion: works for logged-in/intranet pages.
+            read = lp.read_supplied(
+                url,
+                html=str(origin.get("html") or ""),
+                text=str(origin.get("page_text") or ""),
+                title=str(origin.get("title") or ""),
+            )
+        else:
+            read = lp.read_page(url, cfg=cfg)
     except Exception as exc:  # noqa: BLE001 — still answer from what the user says
         return f"The user is asking about the web page {url} (it could not be read: {exc}).", []
     body = str(read.get("markdown") or read.get("text") or "")
     cut = len(body) > WEB_ORIGIN_CHARS
+    how = "as the user's browser showed it" if supplied else "read by Pawn's browser"
     lines = [
-        "The user is asking about this web page (read by Pawn's browser; not saved in the library).",
+        f"The user is asking about this web page ({how}; not saved in the library).",
         f"Title: {read.get('title') or ''}",
         f"URL: {read.get('url') or url}",
     ]
@@ -1116,6 +1134,44 @@ def _web_origin(cfg: Any, origin: dict[str, Any]) -> tuple[Optional[str], list[d
         lines.append(f"Published: {read['published']}")
     lines += ["", "Article:", body[:WEB_ORIGIN_CHARS] + ("\n[… cut]" if cut else "")]
     return "\n".join(lines), []
+
+
+def _quote_unless_in(origin: dict[str, Any], message: str) -> dict[str, Any]:
+    """*origin* without its quote when the user's message already carries it
+    (the composer was prefilled with it as a blockquote)."""
+    quote = " ".join(str(origin.get("quote") or "").split())
+    if not quote:
+        return origin
+    plain = " ".join(re.sub(r"(?m)^\s*>\s?", "", message or "").split())
+    return {**origin, "quote": ""} if quote in plain else origin
+
+
+def _web_origin_stored(origin: dict[str, Any]) -> dict[str, Any]:
+    """A web origin as stored on the chat: page HTML sent by the browser
+    companion is reduced to its article text (``page_text``, capped), so the
+    chat row never holds megabytes of markup."""
+    from pawn_server.core import link_preview as lp  # noqa: PLC0415
+
+    out = dict(origin)
+    html = str(out.pop("html", "") or "")
+    text = str(out.get("page_text") or "")
+    if len(html) > lp.MAX_SUPPLIED_HTML:
+        raise HTTPException(status_code=413, detail="page HTML is larger than 2 MB")
+    if html.strip():
+        try:
+            read = lp.read_supplied(
+                str(out.get("ref") or ""), html=html, text=text, title=str(out.get("title") or "")
+            )
+            text = str(read.get("markdown") or read.get("text") or "")
+            if read.get("title") and not out.get("title"):
+                out["title"] = read["title"]
+        except lp.PreviewError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if text.strip():
+        out["page_text"] = text[:WEB_ORIGIN_CHARS]
+    else:
+        out.pop("page_text", None)
+    return out
 
 
 def _origin_context(
@@ -1406,6 +1462,8 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
 
     @router.post("/chats", status_code=201)
     def chats_create(body: ChatCreate, cfg: Any = Depends(get_cfg)) -> dict:
+        if body.origin and body.origin.get("kind") == "web":
+            body.origin = _web_origin_stored(body.origin)
         with _get_session(cfg.db_dsn) as db:
             if body.folder_id and db.get(PortalChatFolder, body.folder_id) is None:
                 raise HTTPException(status_code=404, detail="Folder not found")
@@ -1551,7 +1609,9 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
         )
         if count == 0 and origin and not board and not item_task:
             # First turn of a side chat: ground it in what it was spawned from.
-            quote, origin_notes = await asyncio.to_thread(_origin_context, origin, cfg)
+            quote, origin_notes = await asyncio.to_thread(
+                _origin_context, _quote_unless_in(origin, body.message), cfg
+            )
             selection = selection or quote
             notes = origin_notes + [
                 n for n in notes if n["path"] not in {o["path"] for o in origin_notes}

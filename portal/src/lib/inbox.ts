@@ -363,3 +363,28 @@ export function touchesInbox(key: string): boolean {
     key === "Goals.md"
   );
 }
+
+/** The web page a check came from (browser companion Task: `payload.source`). */
+export interface WebSource {
+  url: string;
+  title: string;
+  quote: string;
+  host: string;
+}
+
+export function webSourceOf(item: Pick<InboxItem, "payload">): WebSource | null {
+  const raw = item.payload?.source;
+  if (!raw || typeof raw !== "object") return null;
+  const src = raw as Record<string, unknown>;
+  const url = typeof src.url === "string" ? src.url.trim() : "";
+  if (!/^https?:\/\//i.test(url)) return null;
+  let host = "";
+  try {
+    host = new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    return null;
+  }
+  const title = typeof src.title === "string" ? src.title.trim() : "";
+  const quote = typeof src.quote === "string" ? src.quote.trim() : "";
+  return { url, title, quote, host };
+}

@@ -899,7 +899,7 @@ const sectionCount = (s: InboxSection) =>
       <div class="col scroll q-px-md q-py-sm">
         <div v-if="!inbox.captures.length && !inbox.loadingVault" class="text-center text-muted q-mt-xl">
           <q-icon name="travel_explore" size="40px" />
-          <div class="q-mt-sm">No research captures waiting. Send snippets from the browser extension's Research target.</div>
+          <div class="q-mt-sm">No research captures waiting. They come from the Thunderbird add-on's Research target; browser companion notes are under More → Web notes.</div>
         </div>
         <template v-for="g in groupByDay(inbox.captures, (c) => c.created)" :key="g.key">
           <div class="group-label text-caption text-muted q-mt-sm q-mb-xs">{{ g.label }} · {{ g.rows.length }}</div>

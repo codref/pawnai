@@ -157,9 +157,9 @@ function openAnnotation(a: Annotation): void {
   if (a.target_kind === "file") openFile(a.target_ref);
   else if (a.target_kind === "clip") openClip(a.target_ref);
   else if (a.target_kind === "web") {
-    // A note dropped from the browser companion: open the page itself.
+    // A note dropped from the browser companion: open the page in the reader,
+    // which paints its notes; the focus request below scrolls to this one.
     openPreview(a.target_ref);
-    return;
   } else if (a.target_kind === "message" && a.context?.chat_id) {
     openChat(a.context.chat_id);
     chats.requestFocus(a.context.chat_id, a.target_ref);

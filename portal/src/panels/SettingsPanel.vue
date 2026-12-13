@@ -80,6 +80,7 @@ const GROUP_HINTS: Record<string, string> = {
   emergence: "Observation layer, subjects, night shift and provocations.",
   boards: "Pawn's shifts on boards: autonomy, budgets and when a board concludes or stalls.",
   library: "Saved articles: tagging, summaries, narrations and link checks.",
+  browser: "Trail, the browsing history from the browser companion: on/off, retention, never-record list.",
   speech: "Narration voices, XTTS-v2 (cloned voices, licence) and Kokoro.",
   status: "Server version, database migration and queues.",
   activity: "Schedules, fires, the coworker crons and background runs.",

@@ -4,8 +4,9 @@
 // inside the cyberpunk frame. Body text stays plain and high-contrast; the
 // neon lives only in the frame, the meta strip and the controls.
 // Shared by the link preview popup, web tabs and the Library.
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import MarkdownView from "./MarkdownView.vue";
+import AnnotationLayer from "./AnnotationLayer.vue";
 import { hostOf } from "@/lib/linkPreview";
 import { readerPrefs } from "@/lib/reader";
 
@@ -26,7 +27,16 @@ const props = defineProps<{
   error?: string;
   /** Vault key when showing a saved note (wikilinks resolve from it). */
   fromKey?: string;
+  /** Page refs (canonical URL first) whose browser companion notes are painted on the text. */
+  webRefs?: string[];
 }>();
+
+const bodyWrap = ref<HTMLElement | null>(null);
+const webRefs = computed(() => [...new Set((props.webRefs ?? []).filter(Boolean))]);
+
+function bodyRoot(): HTMLElement | null {
+  return bodyWrap.value?.querySelector<HTMLElement>("[data-pawn-anchor-root]") ?? null;
+}
 const emit = defineEmits<{ (e: "navigate", url: string): void; (e: "retry"): void; (e: "page"): void }>();
 
 const meta = computed(() => {
@@ -84,7 +94,10 @@ function onLinkClick(ev: MouseEvent, url: string): void {
       </div>
 
       <template v-else>
-        <MarkdownView v-if="markdown" class="reader__body" :source="markdown" :from-key="fromKey" />
+        <div v-if="markdown" ref="bodyWrap" class="reader__annot">
+          <MarkdownView class="reader__body" :source="markdown" :from-key="fromKey" />
+          <AnnotationLayer v-if="webRefs.length" kind="web" :refs="webRefs" :root-for="bodyRoot" mode="inline" />
+        </div>
         <div v-else class="reader__term">&gt; no article text found<span class="reader__caret">_</span></div>
         <div v-if="truncated" class="reader__note">[… cut; open the page for the rest]</div>
         <q-expansion-item
@@ -107,6 +120,9 @@ function onLinkClick(ev: MouseEvent, url: string): void {
 </template>
 
 <style scoped>
+.reader__annot {
+  position: relative;
+}
 .reader {
   --reader-serif: "Iowan Old Style", "Palatino Linotype", Palatino, Charter, "Source Serif Pro", Georgia, serif;
   height: 100%;

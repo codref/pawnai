@@ -294,3 +294,53 @@ def test_plan_section_and_prep_job_status(env: SimpleNamespace) -> None:
     update_vault_task(env.dsn, "job-1", status="done")
     done = build_day(env.cfg, "2026-11-27", store=env.store)
     assert done["events"][0]["prep_job_status"] is None
+
+
+def test_check_with_web_source(env: SimpleNamespace) -> None:
+    """Browser companion Task: a check keeps the page it came from."""
+    from pawn_agent.utils.db import CoworkerItem
+
+    engine = sa.create_engine(env.dsn)
+    Base.metadata.create_all(engine, tables=[CoworkerItem.__table__])
+    engine.dispose()
+    with TestClient(api_server.create_app(env.cfg)) as client:
+        made = client.post(
+            "/v1/planner/checks",
+            json={
+                "text": "Reply to the RFC",
+                "date": "2026-12-14",
+                "source": {
+                    "url": "https://example.org/rfc#comments",
+                    "title": "  The   RFC ",
+                    "quote": "Comments close Friday.",
+                    "junk": "dropped",
+                },
+            },
+            headers=AUTH,
+        )
+        assert made.status_code == 201, made.text
+        item = made.json()["item"]
+        assert item["payload"] == {
+            "check_day": "2026-12-14",
+            "source": {
+                "url": "https://example.org/rfc#comments",
+                "title": "The RFC",
+                "quote": "Comments close Friday.",
+            },
+        }
+        # No typed text: the selection becomes the check.
+        quoted = client.post(
+            "/v1/planner/checks",
+            json={"source": {"url": "https://example.org/a", "quote": "Ship   the beta"}},
+            headers=AUTH,
+        ).json()["item"]
+        assert quoted["text"] == "Ship the beta"
+        # Not a web page: the source is ignored, the check stays.
+        plain = client.post(
+            "/v1/planner/checks",
+            json={"text": "x", "source": {"url": "javascript:alert(1)"}},
+            headers=AUTH,
+        ).json()["item"]
+        assert "source" not in plain["payload"]
+        empty = client.post("/v1/planner/checks", json={"text": " "}, headers=AUTH)
+        assert empty.status_code == 422

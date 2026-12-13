@@ -26,7 +26,7 @@ const PawnDevice = (() => {
   let streamAbort = null;
   let streaming = false;
   /** Page script API versions this worker expects (bump with the script). */
-  const PAGE_API = { "pawn.connector.copilot": 3, "pawn.connector.outlook": 1 };
+  const PAGE_API = { "pawn.connector.copilot": 4, "pawn.connector.outlook": 1 };
   const queues = { outlook: Promise.resolve(), copilot: Promise.resolve() };
 
   // ── Activity log ───────────────────────────────────────────────────────────

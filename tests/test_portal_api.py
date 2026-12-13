@@ -696,3 +696,53 @@ def test_side_chat_speaker_origin_inlines_people_note(env: SimpleNamespace) -> N
         prompt = env.prompts[0]["prompt"]
         assert "Ada" in prompt
         assert "[[People/Ada]]" in prompt
+
+
+def test_side_chat_web_origin_uses_page_sent_by_the_browser(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Browser companion Ask: the page HTML/text it sends grounds the chat,
+    so logged-in pages work; Pawn's own browser is not asked."""
+    from pawn_server.core import link_preview as lp
+
+    def no_read(*_a: Any, **_k: Any) -> dict[str, Any]:
+        raise AssertionError("read_page must not run when the page was sent")
+
+    monkeypatch.setattr(lp, "read_page", no_read)
+    para = " ".join(["The quarterly roadmap moves the launch to March for the EU."] * 10)
+    html = (
+        "<html><head><title>Roadmap (internal)</title></head>"
+        f"<body><nav>menu</nav><article><p>{para}</p></article></body></html>"
+    )
+    with TestClient(api_server.create_app(env.cfg)) as client:
+        side = _chat(
+            client,
+            origin={
+                "kind": "web",
+                "ref": "https://intra.example/roadmap",
+                "quote": "launch to March",
+                "html": html,
+            },
+        )
+        # The HTML is reduced to text on the chat; clients never see it.
+        assert "html" not in side["origin"] and "page_text" not in side["origin"]
+        assert side["origin"]["quote"] == "launch to March"
+        _say(client, side["id"], "> launch to March\n\nWhy?")
+        prompt = env.prompts[0]["prompt"]
+        assert "as the user's browser showed it" in prompt
+        assert "launch to March for the EU" in prompt
+        assert "https://intra.example/roadmap" in prompt
+
+        text_only = _chat(
+            client,
+            origin={"kind": "web", "ref": "https://intra.example/t", "page_text": "Plain body words."},
+        )
+        _say(client, text_only["id"], "Summarize")
+        assert "Plain body words." in env.prompts[1]["prompt"]
+
+        big = client.post(
+            "/v1/portal/chats",
+            headers=AUTH,
+            json={"origin": {"kind": "web", "ref": "https://x.example/", "html": "x" * 2_000_001}},
+        )
+        assert big.status_code == 413

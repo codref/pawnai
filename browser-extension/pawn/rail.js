@@ -8,7 +8,7 @@ const $ = (id) => document.getElementById(id);
 const COLOR = { yellow: "#ffd500", green: "#4caf50", blue: "#2196f3", pink: "#e91e63", purple: "#9c27b0" };
 const isFirefox = location.protocol === "moz-extension:";
 
-const state = { tab: null, page: null, orphans: [], recentQ: "" };
+const state = { tab: null, page: null, orphans: [], recentQ: "", pane: "notes", trailQ: "" };
 
 async function api(op, extra) {
   const res = await chrome.runtime.sendMessage({ type: "pawn-api", op, ...(extra || {}) });
@@ -96,6 +96,7 @@ async function refreshPage() {
   list.innerHTML = "";
   $("page-empty").hidden = true;
   setLibrary(null);
+  setPageTrail(null);
   if (!web) return;
   try {
     const page = await api("page", { url: tab.url });
@@ -106,6 +107,7 @@ async function refreshPage() {
     for (const n of page.notes || []) list.append(noteItem(n, { lost: orphans.has(n.id) }));
     $("page-empty").hidden = (page.notes || []).length > 0;
     setLibrary(page.library);
+    setPageTrail(page.trail);
     setStatus("on");
   } catch (err) {
     setStatus(/token|401/i.test(String(err.message)) ? "unset" : "off");
@@ -119,6 +121,151 @@ function setLibrary(item) {
   btn.innerHTML = item ? "In library ✓" : "<b>L</b>ibrary";
   btn.title = item ? `Saved ${ago(item.saved_at || item.created_at)} — open the library in the portal` : "Save this page to the Pawn library";
 }
+
+function setPageTrail(t) {
+  $("page-trail").hidden = !t;
+  if (!t) return;
+  const n = t.visit_count;
+  const mins = Math.round((t.dwell_total_s || 0) / 60);
+  $("page-trail-text").textContent =
+    `${n} visit${n === 1 ? "" : "s"} · first seen ${ago(t.first_seen)}${mins ? ` · ${mins} min read` : ""}`;
+}
+
+$("btn-forget-site").addEventListener("click", async () => {
+  const host = state.tab ? hostOf(state.tab.url).replace(/^www\./, "") : "";
+  if (!host || !confirm(`Forget every visit to ${host} from your Pawn history?`)) return;
+  try {
+    const got = await api("trailForget", { domain: host });
+    notice(`Forgot ${got.visits} visit(s) on ${host}`, true);
+    setPageTrail(null);
+    if (state.pane === "trail") refreshTrail();
+  } catch (err) {
+    notice(String(err.message || err));
+  }
+});
+
+// ── Trail (browsing history) ────────────────────────────────────────────────
+function startOfDay(d) {
+  const x = new Date(d);
+  x.setHours(0, 0, 0, 0);
+  return x;
+}
+
+function dayLabel(iso) {
+  const d = startOfDay(new Date(iso));
+  const today = startOfDay(new Date());
+  const diff = Math.round((today - d) / 86400000);
+  if (diff === 0) return "TODAY";
+  if (diff === 1) return "YESTERDAY";
+  return d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }).toUpperCase();
+}
+
+function visitItem(page, { when, snippet = "" }) {
+  const li = document.createElement("li");
+  li.className = "note visit";
+  const time = when ? new Date(when).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+  li.innerHTML = `
+    <div class="t">${esc(page.title || page.domain)}</div>
+    ${snippet ? `<div class="s">${esc(snippet)}</div>` : ""}
+    <div class="meta">
+      <span class="where">${esc(page.domain)}</span>
+      ${page.visit_count > 1 ? `<span>${page.visit_count}×</span>` : ""}
+      <span>${esc(time)}</span>
+    </div>
+    <button class="x" title="Delete this page from your history">✕</button>`;
+  li.title = page.open_url || page.url;
+  li.addEventListener("click", () => bg("pawn-open", { url: page.open_url || page.url }).catch((e) => notice(String(e.message || e))));
+  li.querySelector(".x").addEventListener("click", async (ev) => {
+    ev.stopPropagation();
+    try {
+      await api("trailPageDelete", { id: page.id });
+      li.remove();
+    } catch (err) {
+      notice(String(err.message || err));
+    }
+  });
+  return li;
+}
+
+async function refreshTrail() {
+  const list = $("trail");
+  const head = $("trail-head");
+  try {
+    const status = await api("trailStatus");
+    paintRecording(status);
+    const rows = [];
+    if (state.trailQ) {
+      const data = await api("trailSearch", { q: state.trailQ, limit: 40 });
+      head.textContent = `${data.pages.length} page(s), best first`;
+      for (const p of data.pages) rows.push(visitItem(p, { when: p.last_seen, snippet: p.snippet }));
+    } else {
+      const from = startOfDay(Date.now() - 6 * 86400000).toISOString();
+      const data = await api("trailVisits", { from, limit: 200 });
+      head.textContent = status.recording
+        ? `last 7 days${status.pending ? ` · ${status.pending} waiting to sync` : ""}`
+        : "recording is off";
+      let day = "";
+      const seen = new Set();
+      for (const v of data.visits) {
+        const label = dayLabel(v.visited_at);
+        if (label !== day) {
+          day = label;
+          seen.clear();
+          const li = document.createElement("li");
+          li.className = "day";
+          li.textContent = label;
+          rows.push(li);
+        }
+        if (seen.has(v.page.id)) continue; // one line per page per day
+        seen.add(v.page.id);
+        rows.push(visitItem(v.page, { when: v.visited_at }));
+      }
+    }
+    list.replaceChildren(...rows);
+    $("trail-empty").hidden = rows.length > 0;
+    $("trail-empty").textContent = state.trailQ ? "No page matches." : "Nothing recorded yet.";
+  } catch (err) {
+    list.innerHTML = "";
+    head.textContent = String(err.message || err);
+  }
+}
+
+function paintRecording(status) {
+  const on = !!status?.recording && status.server_enabled !== false;
+  $("recording").checked = !!status?.recording;
+  $("rec-label").textContent = status?.server_enabled === false ? "Recording (off on server)" : on ? "● Recording" : "Recording";
+  $("recording").closest(".rec").classList.toggle("on", on);
+}
+
+$("recording").addEventListener("change", async (ev) => {
+  try {
+    await api("trailSetRecording", { on: ev.target.checked });
+    paintRecording(await api("trailStatus"));
+    if (state.pane === "trail") refreshTrail();
+  } catch (err) {
+    notice(String(err.message || err));
+  }
+});
+
+function showPane(name) {
+  state.pane = name;
+  for (const p of ["notes", "trail"]) {
+    $(`pane-${p}`).hidden = p !== name;
+    $(`tab-${p}`).classList.toggle("on", p === name);
+    $(`tab-${p}`).setAttribute("aria-selected", String(p === name));
+  }
+  if (name === "trail") refreshTrail();
+}
+
+$("tab-notes").addEventListener("click", () => showPane("notes"));
+$("tab-trail").addEventListener("click", () => showPane("trail"));
+
+let trailTimer = 0;
+$("trail-q").addEventListener("input", (ev) => {
+  state.trailQ = ev.target.value.trim();
+  clearTimeout(trailTimer);
+  trailTimer = setTimeout(refreshTrail, 300);
+});
 
 // ── Recent ──────────────────────────────────────────────────────────────────
 async function refreshRecent() {
@@ -142,6 +289,16 @@ $("btn-note").addEventListener("click", async () => {
   }
 });
 
+for (const act of ["task", "ask"]) {
+  $(`btn-${act}`).addEventListener("click", async () => {
+    try {
+      await bg("pawn-action", { act });
+    } catch (err) {
+      notice(String(err.message || err));
+    }
+  });
+}
+
 $("btn-clip").addEventListener("click", async () => {
   try {
     await bg("pawn-clip", { mode: "region" });
@@ -160,8 +317,9 @@ $("btn-library").addEventListener("click", async () => {
   btn.disabled = true;
   btn.textContent = "Saving…";
   try {
-    const st = await bg("pawn-tab-message", { payload: { type: "pawn-page-state" } }).catch(() => null);
-    const res = await api("librarySave", { url: state.tab.url, selection: st?.selection || "" });
+    // The page saves itself: it sends its rendered HTML (logged-in pages work).
+    const res = await bg("pawn-action", { act: "library" });
+    if (!res?.item) throw new Error("Not saved");
     setLibrary(res.item);
     if (state.page) state.page.library = res.item;
     notice(res.created ? "Saved to the library" : "Already in the library — refreshed", true);
@@ -309,6 +467,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 async function refreshAll() {
   await refreshPage();
   await refreshRecent();
+  if (state.pane === "trail") await refreshTrail();
 }
 
 chrome.tabs.onActivated.addListener(() => refreshPage());
@@ -332,4 +491,5 @@ chrome.runtime.onMessage.addListener((msg) => {
   await refreshAll();
   await loadSettingsForm();
   await initActivity();
+  paintRecording(await api("trailStatus").catch(() => null));
 })();

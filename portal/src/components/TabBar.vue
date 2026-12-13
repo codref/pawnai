@@ -42,6 +42,8 @@ function title(tab: Tab): string {
   if (tab.kind === "drops") return "Drops";
   if (tab.kind === "brainmap") return tab.ref === "wall" ? "Case wall" : "Brainmap";
   if (tab.kind === "library") return "Library";
+  if (tab.kind === "webnotes") return "Web notes";
+  if (tab.kind === "trail") return "Trail";
   if (tab.kind === "web") return hostOf(tab.ref);
   return baseName(tab.ref);
 }
@@ -74,6 +76,8 @@ function icon(tab: Tab): string {
   if (tab.kind === "drops") return "bolt";
   if (tab.kind === "brainmap") return tab.ref === "wall" ? "view_quilt" : "hub";
   if (tab.kind === "library") return "local_library";
+  if (tab.kind === "webnotes") return "sticky_note_2";
+  if (tab.kind === "trail") return "route";
   if (tab.kind === "web") return "public";
   if (/\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(tab.ref)) return "image";
   if (/\.pdf$/i.test(tab.ref)) return "picture_as_pdf";

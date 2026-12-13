@@ -2,7 +2,10 @@
  * Pawn Companion in the page: the selection bar, the note editor, note cards
  * and the highlights of notes already dropped here.
  *
- * Select text → a small bar appears (N = note, C = clip, Esc = away). A note
+ * Select text → a small bar appears (N = note, T = task, A = ask, L = library,
+ * C = clip, Esc = away). Task makes a Day check, Ask opens a portal chat on
+ * the passage, Library saves the page (its rendered HTML, so logged-in pages
+ * work) with the passage as the highlight. A note
  * is a portal annotation on the page (POST /v1/web/notes through the
  * background): the text-quote anchor is measured on document.body's
  * textContent with the portal's own anchoring code (content/anchoring.js),
@@ -20,6 +23,11 @@
   const CONTEXT = 32;
   const COLORS = ["yellow", "green", "blue", "pink", "purple"];
   const QUOTE_SHOWN = 280;
+  const QUOTE_MAX = 4000;
+  /** The server takes at most this much page HTML; past it the text is sent. */
+  const HTML_MAX = 2_000_000;
+  const TEXT_MAX = 200_000;
+  const KEYS = { n: "note", t: "task", a: "ask", l: "library", c: "clip" };
 
   const state = {
     settings: { popover: true, quietHosts: [], portalUrl: "", serverUrl: "" },
@@ -46,6 +54,9 @@
   root.innerHTML = `<style>${css()}</style>
     <div class="bar" hidden>
       <button data-act="note" title="Note on this (N)"><b>N</b>ote</button>
+      <button data-act="task" title="Make it a Day check (T)"><b>T</b>ask</button>
+      <button data-act="ask" title="Ask Pawn about this in the portal (A)"><b>A</b>sk</button>
+      <button data-act="library" title="Save the page to the library, this passage highlighted (L)"><b>L</b>ibrary</button>
       <button data-act="clip" title="Clip a region (C)"><b>C</b>lip</button>
     </div>
     <div class="card" hidden></div>
@@ -62,9 +73,19 @@
   bar.addEventListener("mousedown", (ev) => ev.preventDefault()); // keep the selection
   bar.addEventListener("click", (ev) => {
     const act = ev.target.closest("button")?.dataset.act;
-    if (act === "note") openEditor({ range: state.range });
-    if (act === "clip") clipRegion();
+    if (act) runAction(act, state.range);
   });
+
+  /** One of the bar's actions on *range* (null: the page as a whole). */
+  function runAction(act, range) {
+    bar.hidden = true;
+    if (act === "note") openEditor({ range });
+    else if (act === "task") openTask(range);
+    else if (act === "ask") openAsk(range);
+    else if (act === "library") return saveToLibrary(range);
+    else if (act === "clip") clipRegion();
+    return Promise.resolve(null);
+  }
 
   function esc(s) {
     return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -142,11 +163,10 @@
     (ev) => {
       if (bar.hidden || ev.ctrlKey || ev.metaKey || ev.altKey || editable(document.activeElement)) return;
       const k = ev.key.toLowerCase();
-      if (k === "n" || k === "c" || k === "escape") {
+      if (KEYS[k] || k === "escape") {
         ev.preventDefault();
         ev.stopPropagation();
-        if (k === "n") openEditor({ range: state.range });
-        else if (k === "c") clipRegion();
+        if (KEYS[k]) runAction(KEYS[k], state.range);
         else bar.hidden = true;
       }
     },
@@ -264,6 +284,165 @@
         save();
       }
     };
+  }
+
+  // ── Page content for the server ───────────────────────────────────────────
+  /** The rendered page: HTML when it fits the server's cap, else its text. */
+  function pageContent() {
+    let html = "";
+    try {
+      html = document.documentElement.outerHTML;
+    } catch (_) {
+      html = "";
+    }
+    if (html && html.length <= HTML_MAX) return { html };
+    return { page_text: (document.body?.innerText || "").slice(0, TEXT_MAX) };
+  }
+
+  function quoteOf(range) {
+    return (range ? range.toString() : "").trim().slice(0, QUOTE_MAX);
+  }
+
+  function quoteBlock(quote) {
+    return quote ? `<blockquote>${esc(quote.length > QUOTE_SHOWN ? quote.slice(0, QUOTE_SHOWN) + "…" : quote)}</blockquote>` : "";
+  }
+
+  /** Shared shell for the Task / Ask cards: Enter submits, Esc closes. */
+  function openCard({ tag, quote, rect, inner, placeholder, submit }) {
+    card.innerHTML = `
+      <header><span class="tag">${tag}</span><span class="host">${esc(location.hostname)}</span></header>
+      ${quoteBlock(quote)}
+      <textarea rows="2" placeholder="${esc(placeholder)}"></textarea>
+      ${inner || ""}
+      <footer>
+        <span class="err"></span>
+        <button class="ghost" data-act="cancel">Esc</button>
+        <button class="go" data-act="save">${tag === "ASK PAWN" ? "Open ⏎" : "Add ⏎"}</button>
+      </footer>`;
+    const ta = card.querySelector("textarea");
+    const err = card.querySelector(".err");
+    place(card, rect);
+    ta.focus();
+    let busy = false;
+    const close = () => {
+      card.hidden = true;
+      card.innerHTML = "";
+    };
+    const go = async () => {
+      if (busy) return;
+      busy = true;
+      err.textContent = "";
+      card.classList.add("busy");
+      try {
+        await submit(ta.value.trim());
+        close();
+      } catch (e) {
+        err.textContent = String(e.message || e);
+      } finally {
+        busy = false;
+        card.classList.remove("busy");
+      }
+    };
+    card.onkeydown = (ev) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        close();
+      } else if (ev.key === "Enter" && !ev.shiftKey && ev.target === ta) {
+        ev.preventDefault();
+        go();
+      }
+    };
+    return { close, go, err, ta };
+  }
+
+  function localDay(offset) {
+    const d = new Date();
+    d.setDate(d.getDate() + offset);
+    const p = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  }
+
+  // ── Task: a Day check ─────────────────────────────────────────────────────
+  function openTask(range) {
+    const quote = quoteOf(range);
+    let day = "today";
+    const ui = openCard({
+      tag: "TASK",
+      quote,
+      rect: range ? range.getBoundingClientRect() : null,
+      placeholder: quote ? "What to check (empty: the passage)…" : "What to check…",
+      inner: `<div class="chips">
+          <button class="chip on" data-day="today">Today</button>
+          <button class="chip" data-day="tomorrow">Tomorrow</button>
+          <input class="chip date" type="date" min="${localDay(0)}" title="Pick a date">
+        </div>`,
+      submit: async (text) => {
+        if (!text && !quote) throw new Error("write something");
+        await api("taskCreate", {
+          text: text || quote,
+          date: day,
+          source: { url: location.href, title: document.title, quote },
+        });
+        window.getSelection()?.removeAllRanges();
+        flash(`CHECK // ${day.toUpperCase()}`);
+      },
+    });
+    const chips = card.querySelectorAll(".chip");
+    const pick = (value, el) => {
+      day = value;
+      chips.forEach((c) => c.classList.toggle("on", c === el));
+    };
+    card.onclick = (ev) => {
+      const chip = ev.target.closest("button.chip");
+      if (chip) {
+        pick(chip.dataset.day, chip);
+        card.querySelector(".date").value = "";
+        ui.ta.focus();
+        return;
+      }
+      const act = ev.target.closest("button")?.dataset.act;
+      if (act === "cancel") ui.close();
+      if (act === "save") ui.go();
+    };
+    const dateInput = card.querySelector(".date");
+    dateInput.addEventListener("change", () => {
+      if (dateInput.value) pick(dateInput.value, dateInput);
+    });
+  }
+
+  // ── Ask: a portal chat on the passage ─────────────────────────────────────
+  function openAsk(range) {
+    const quote = quoteOf(range);
+    const ui = openCard({
+      tag: "ASK PAWN",
+      quote,
+      rect: range ? range.getBoundingClientRect() : null,
+      placeholder: "Your question (optional, you can write it in the portal)…",
+      submit: async (question) => {
+        await api("ask", { url: location.href, title: document.title, quote, question, ...pageContent() });
+        window.getSelection()?.removeAllRanges();
+        flash("ASKING // PORTAL");
+      },
+    });
+    card.onclick = (ev) => {
+      const act = ev.target.closest("button")?.dataset.act;
+      if (act === "cancel") ui.close();
+      if (act === "save") ui.go();
+    };
+  }
+
+  // ── Library: save the page ────────────────────────────────────────────────
+  async function saveToLibrary(range) {
+    const selection = quoteOf(range);
+    flash("SAVING…");
+    try {
+      const res = await api("librarySave", { url: location.href, title: document.title, selection, ...pageContent() });
+      flash(res?.created ? "SAVED // LIBRARY" : "LIBRARY // REFRESHED");
+      return res;
+    } catch (e) {
+      flash(String(e.message || e), "bad");
+      throw e;
+    }
   }
 
   // ── Note card (click on a highlight) ──────────────────────────────────────
@@ -437,10 +616,22 @@
       case "pawn-ping":
         sendResponse({ ok: true });
         return false;
+      case "pawn-page-content":
+        // Trail: the rendered page of a visit the user stayed on.
+        sendResponse({ ok: true, ...pageContent() });
+        return false;
       case "pawn-note-start":
         openEditor({ range: currentRange() });
         sendResponse({ ok: true });
         return false;
+      case "pawn-action": {
+        // From the context menu, a command or the rail.
+        const range = currentRange() || (bar.hidden ? null : state.range);
+        Promise.resolve(runAction(String(msg.act || "note"), range))
+          .then((data) => sendResponse({ ok: true, data }))
+          .catch((e) => sendResponse({ ok: false, error: String(e.message || e) }));
+        return true;
+      }
       case "pawn-note-image":
         openEditor({ image: msg.image });
         sendResponse({ ok: true });
@@ -535,6 +726,10 @@ footer { display: flex; align-items: center; gap: 4px; margin-top: 8px; }
 .dot.yellow { background: #ffd500; } .dot.green { background: #4caf50; } .dot.blue { background: #2196f3; }
 .dot.pink { background: #e91e63; } .dot.purple { background: #9c27b0; }
 .err { color: var(--hot); font-size: 12px; flex: 1; text-align: right; }
+.chips { display: flex; gap: 4px; margin-top: 8px; align-items: center; }
+.chip { border: 1px solid var(--line); color: var(--muted); padding: 5px 8px; }
+.chip.on { color: var(--neon); border-color: var(--neon); box-shadow: 0 0 6px rgba(92,225,255,.35); }
+input.chip.date { background: #070b10; font: 12px "Share Tech Mono", ui-monospace, monospace; color-scheme: dark; }
 .go { color: #070b10; background: var(--neon); border-color: var(--neon); }
 .go:hover { background: var(--neon); box-shadow: 0 0 10px var(--neon); text-shadow: none; }
 .ghost { color: var(--muted); }

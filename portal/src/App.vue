@@ -15,6 +15,8 @@ import {
   openBrainmap,
   openDay,
   openDrops,
+  openWebNotes,
+  openTrail,
   openInbox,
   openLibrary,
   openPulses,
@@ -125,6 +127,8 @@ function onGlobalKey(ev: KeyboardEvent): void {
     b: () => openBrowser(),
     q: () => openDrops(),
     l: () => openLibrary(),
+    n: () => openWebNotes(),
+    h: () => openTrail(),
     w: () => openBrainmap("wall"),
   };
   if (!go[key]) return;
@@ -213,6 +217,16 @@ function signOut(): void {
                 <q-item-section avatar><q-icon :name="ICONS.library" /></q-item-section>
                 <q-item-section>Library</q-item-section>
                 <q-item-section side class="text-caption text-muted">g l</q-item-section>
+              </q-item>
+              <q-item v-close-popup clickable @click="openWebNotes()">
+                <q-item-section avatar><q-icon name="sticky_note_2" /></q-item-section>
+                <q-item-section>Web notes</q-item-section>
+                <q-item-section side class="text-caption text-muted">g n</q-item-section>
+              </q-item>
+              <q-item v-close-popup clickable @click="openTrail()">
+                <q-item-section avatar><q-icon name="route" /></q-item-section>
+                <q-item-section>Trail (history)</q-item-section>
+                <q-item-section side class="text-caption text-muted">g h</q-item-section>
               </q-item>
               <q-item v-close-popup clickable @click="openSpeakers()">
                 <q-item-section avatar><q-icon :name="ICONS.speakers" /></q-item-section>

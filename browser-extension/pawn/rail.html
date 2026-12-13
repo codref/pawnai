@@ -47,25 +47,45 @@
       <div id="page" class="page">
         <div id="page-title" class="page-title">—</div>
         <div id="page-host" class="page-host mono"></div>
+        <div id="page-trail" class="page-trail mono" hidden>
+          <span id="page-trail-text"></span>
+          <button id="btn-forget-site" class="link mini" title="Delete every visit to this site from your history">forget site</button>
+        </div>
       </div>
       <div class="actions">
         <button id="btn-note" class="act" title="Note on the selection, or on the page (Alt+Shift+N)"><b>N</b>ote</button>
-        <button id="btn-clip" class="act" title="Clip a region (Alt+Shift+C)"><b>C</b>lip</button>
+        <button id="btn-task" class="act" title="A Day check from the selection or typed text (Alt+Shift+T)"><b>T</b>ask</button>
+        <button id="btn-ask" class="act" title="Ask Pawn about the selection or the page, in the portal (Alt+Shift+A)"><b>A</b>sk</button>
         <button id="btn-library" class="act" title="Save this page to the Pawn library"><b>L</b>ibrary</button>
+        <button id="btn-clip" class="act" title="Clip a region (Alt+Shift+C)"><b>C</b>lip</button>
       </div>
       <ul id="page-notes" class="notes"></ul>
-      <p id="page-empty" class="hint" hidden>No notes here yet. Select text and press <kbd>N</kbd>.</p>
+      <p id="page-empty" class="hint" hidden>No notes here yet. Select text and press <kbd>N</kbd> (or <kbd>T</kbd> task, <kbd>A</kbd> ask, <kbd>L</kbd> library).</p>
     </section>
 
     <section class="block grow">
-      <h2><span>RECENT</span></h2>
-      <input id="recent-q" class="search" type="search" placeholder="Search your notes…" />
-      <ul id="recent" class="notes"></ul>
-      <p id="recent-empty" class="hint" hidden>Nothing yet.</p>
+      <h2 class="tabs" role="tablist">
+        <button id="tab-notes" class="tab on" role="tab" aria-selected="true">RECENT</button>
+        <button id="tab-trail" class="tab" role="tab" aria-selected="false">TRAIL</button>
+      </h2>
+      <div id="pane-notes" class="pane">
+        <input id="recent-q" class="search" type="search" placeholder="Search your notes…" />
+        <ul id="recent" class="notes"></ul>
+        <p id="recent-empty" class="hint" hidden>Nothing yet.</p>
+      </div>
+      <div id="pane-trail" class="pane" hidden>
+        <input id="trail-q" class="search" type="search" placeholder="Search pages you visited: words or what it was about…" />
+        <p id="trail-head" class="hint mono"></p>
+        <ul id="trail" class="notes"></ul>
+        <p id="trail-empty" class="hint" hidden>Nothing recorded yet.</p>
+      </div>
     </section>
 
     <footer class="bottom">
       <button id="btn-portal" class="link">Open portal ↗</button>
+      <label class="rec" title="Record visited pages to your Pawn history (Trail)">
+        <input id="recording" type="checkbox" /> <span id="rec-label">Recording</span>
+      </label>
     </footer>
 
     <script src="rail.js"></script>

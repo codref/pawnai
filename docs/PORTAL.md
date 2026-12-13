@@ -104,6 +104,14 @@ Any element marked `v-target` gets a shared context menu (`portal/src/lib/action
 
 A highlight plus a note on any message, file, clip or item (`portal_annotations`, `/v1/portal/annotations`). The anchor is a text-quote selector `{exact, prefix, suffix}` with a `{start, end}` offset hint, computed in `lib/targets.ts`. On every render `lib/anchoring.ts` re-anchors it: exact match, then whitespace-normalized, then a prefix/suffix bridge, then the offset hint. If all of those fail the annotation shows as **orphaned** in the margin. It is never dropped. `lib/highlights.ts` paints highlights with the CSS Custom Highlight API, so the rendered DOM is never wrapped. An annotation can link to a side chat (`side_chat_id`, with `origin.annotation_id` on the chat).
 
+### Web notes
+
+Notes made with the browser companion (`target_kind: web`, docs/BROWSER_COMPANION.md) have their own tool tab, **Web notes** (More menu, `g n`, `#/webnotes`; `panels/WebNotesPanel.vue`, helpers `lib/webNotes.ts`). It lists them grouped by page, newest page first, with server search (`GET /v1/web/notes?q=`, newest 500) and tag chips (a parent tag matches its sub-tags). Each page opens in the link preview, a `web` tab or your own browser; each note can be edited, recoloured, retagged or deleted through `PATCH|DELETE /v1/web/notes/{id}`. The reader view (`ReaderView.vue`, prop `webRefs` = the page's canonical URL, read URL and requested URL) paints the page's web notes on the article text with an inline `AnnotationLayer`: the extension's anchor was measured on the live page, so the quote is found again by exact / normalized / context match (the offset hint only counts when context matches) and is listed as orphaned otherwise. Clicking a note's quote in Web notes, or a web note in search, opens the reader and scrolls to it. Edits on either side are mirrored (`annotations.applyLocal`).
+
+### Trail
+
+The browsing history recorded by the browser companion (docs/BROWSER_COMPANION.md#trail) has a tool tab, **Trail** (More → Trail, `g h`, `#/trail`; `panels/TrailPanel.vue`, helpers `lib/trail.ts`). Without a query it is a timeline: Today / 7 days / 30 days / All, grouped by local day, one line per page per day (time of the latest visit, visits that day, time in front, an icon when the text was kept). With a query it calls `GET /v1/web/search` and lists pages best first with a snippet. A domain link filters to that site. Each row opens the page in the link preview, a `web` tab or the browser, shows its kept text and visits, or deletes the page. **Forget…** removes the last hour or the filtered site; each day has **Forget day**. Settings → **Browser history** holds `web_trail.*` (on/off, text threshold, retention, never-record list, semantic index).
+
 ## File index and tags
 
 `pawn_server/core/file_index.py` extracts searchable text into `portal_file_index`: Markdown and plain text, PDF (`pypdf`), DOCX (`python-docx`), and a one-line caption for images when the background model is vision-enabled (`portal.index_images`). Files over `portal.index_max_bytes` are skipped. Portal writes index the file immediately. `pawn-server serve` also reconciles the whole bucket every `portal.index_interval_seconds` (0 disables the loop), to catch Obsidian Sync and agent writes. `POST /v1/portal/files/reindex` forces a full pass.
@@ -148,7 +156,7 @@ The Inbox tab replaces the plugin's Inbox and has three chips:
   - Mute, bulk mute and session mute are reversible and show an **Undo** toast; delete keeps its confirm dialog. Multi-select offers Check, Keep, Mute (Unmute in the Muted scope) and Delete. Planned and done checks show under Closed.
   - Keyboard (the keyboard icon lists them): `j`/`k` move, `c` check, `e` keep, `m` mute or unmute, `M` mute the whole session, `t` task, `#` delete, `x` select, `b` show or hide background, `o` open session, `z` undo the last mute.
 - **Ideas.** `Ideas/*.md` notes with `status: inbox` (`GET/POST /v1/portal/inbox/ideas`). Keep sets `status: later`. Goal parks a thread in `Goals.md`. Task writes a TaskNotes note. Drop sets `status: dropped`. A quick-capture box writes a new idea.
-- **Captures.** Research inbox atoms under `capture.inbox_dir` (`GET /v1/portal/inbox/captures`), filed or ignored through `POST /v1/captures/file`.
+- **Captures.** Research inbox atoms under `capture.inbox_dir` (`GET /v1/portal/inbox/captures`), filed or ignored through `POST /v1/captures/file`. Only the Thunderbird add-on writes these now; browser companion notes live in the **Web notes** tab (see [Annotations](#annotations)).
 
 `GET /v1/portal/inbox/counts` feeds the header badge (inbox + approvals lanes), which refreshes live from vault events.
 

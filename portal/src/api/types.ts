@@ -24,6 +24,8 @@ export interface ChatOrigin {
   board?: string;
   /** Web page side chats (kind `web`): the saved library item, when there is one. */
   library_id?: string;
+  /** Web page side chats: the page title (browser companion Ask). */
+  title?: string;
 }
 
 export interface Chat {
@@ -2641,6 +2643,86 @@ export interface EmergenceSubjectDetail {
 
 export type EmergenceStatus = "active" | "dismissed" | "done" | "parked" | "resolved" | "open";
 
+// ── Web notes (browser companion; docs/BROWSER_COMPANION.md) ──
+
+/** A note made with the browser companion: a portal annotation with `target_kind: web`. */
+export interface WebNote {
+  id: string;
+  /** Canonical page URL (the annotation's target_ref). */
+  url: string;
+  /** The URL the note was made on. */
+  page_url: string;
+  page_title: string;
+  anchor: TextAnchor | null;
+  /** The highlighted text, "" for a page-level note. */
+  quote: string;
+  body_md: string;
+  tags: string[];
+  color: string | null;
+  side_chat_id: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+// ── Trail (browsing history from the browser companion) ──
+
+export interface TrailRange {
+  /** ISO timestamps; visits in [from, to). */
+  from?: string;
+  to?: string;
+  domain?: string;
+}
+
+export interface TrailPage {
+  id: string;
+  /** Canonical URL. */
+  url: string;
+  /** The URL last visited (open this one). */
+  open_url: string;
+  title: string;
+  domain: string;
+  first_seen: string | null;
+  last_seen: string | null;
+  visit_count: number;
+  dwell_total_s: number;
+  /** Readable text was kept (searchable by meaning). */
+  has_text: boolean;
+  indexed: boolean;
+  library_id: string | null;
+  snippet?: string;
+  score?: number;
+}
+
+export interface TrailVisit {
+  id: string;
+  visited_at: string;
+  left_at: string | null;
+  dwell_s: number;
+  referrer: string | null;
+  transition: string | null;
+  device: string | null;
+  page: TrailPage;
+}
+
+export interface TrailPageDetail extends TrailPage {
+  text: string;
+  visits: { visited_at: string; dwell_s: number; referrer: string | null; device: string | null }[];
+}
+
+export interface TrailConfig {
+  enabled: boolean;
+  dwell_text_s: number;
+  denylist: string[];
+  retention_days: number;
+}
+
+/** Omitted fields stay. */
+export interface WebNotePatch {
+  body_md?: string;
+  tags?: string[];
+  color?: string | null;
+}
+
 // ── Drops (quick text drops on a nested timeline; docs/PORTAL.md "Drops") ──
 
 export type DropStatus = "raw" | "proposed" | "nested";
@@ -3155,6 +3237,16 @@ export interface PortalApi {
   acceptDrop(id: string): Promise<Drop>;
   rejectDrop(id: string): Promise<Drop>;
   promoteDrop(id: string): Promise<{ promoted: string }>;
+
+  listWebNotes(params?: { q?: string; limit?: number }): Promise<WebNote[]>;
+  listTrailVisits(params?: TrailRange & { q?: string; limit?: number }): Promise<TrailVisit[]>;
+  searchTrail(q: string, params?: TrailRange & { limit?: number }): Promise<TrailPage[]>;
+  getTrailPage(id: string): Promise<TrailPageDetail>;
+  deleteTrailPage(id: string): Promise<void>;
+  forgetTrail(body: { domain?: string; from?: string; to?: string }): Promise<{ visits: number; pages: number }>;
+  trailConfig(): Promise<TrailConfig>;
+  patchWebNote(id: string, body: WebNotePatch): Promise<WebNote>;
+  deleteWebNote(id: string): Promise<void>;
 
   listSpeakers(params?: { q?: string; include_inactive?: boolean }): Promise<SpeakerSummary[]>;
   getSpeaker(id: string): Promise<SpeakerDetail>;

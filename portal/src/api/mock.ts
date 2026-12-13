@@ -8,6 +8,7 @@ import { MockBoards } from "./mockBoards";
 import { MockDrops } from "./mockDrops";
 import { MockPulses } from "./mockPulses";
 import { MockSkills } from "./mockSkills";
+import { MockTrail } from "./mockTrail";
 import { GRADIENT_KEYS as MOCK_GRADIENTS, SWATCH_KEYS as MOCK_SWATCHES } from "@/lib/palette";
 import {
   HttpError,
@@ -143,6 +144,14 @@ import {
   type DropPatch,
   type DropReceipt,
   type DropsTimeline,
+  type WebNote,
+  type WebNotePatch,
+  type TrailConfig,
+  type TrailPage,
+  type TrailPageDetail,
+  type TrailRange,
+  type TrailVisit,
+  type TextAnchor,
   type PlannerDay,
   type PlannerEvent,
   type PlannerEventCreate,
@@ -594,6 +603,7 @@ export class MockApi implements PortalApi {
   private brain = new MockBrainmap(() => this.items);
   private boards = new MockBoards(() => this.brain.graph());
   private drops = new MockDrops();
+  private trail = new MockTrail();
   private pulses = new MockPulses();
   private skills = new MockSkills();
   private overrides: Record<string, unknown> = {};
@@ -852,6 +862,31 @@ export class MockApi implements PortalApi {
       anchor: { exact: "the old marketing budget", prefix: "We cut ", suffix: " in half.", start: 300, end: 324 },
       body_md: "This sentence was removed from the analysis: shows as orphaned.",
       tags: [],
+      color: "pink",
+    });
+    const page = (url: string, title: string) => ({ page: { url, title } });
+    ann({
+      target_kind: "web",
+      target_ref: "https://example.com/blog/local-first",
+      anchor: { exact: "sync is a feature, not a product", prefix: "Remember that ", suffix: ".", start: 812, end: 844, ...page("https://example.com/blog/local-first", "Local-first software, five years on") },
+      body_md: "Good framing for the vault sync section. #reading/sync",
+      tags: ["reading/sync"],
+      color: "yellow",
+    });
+    ann({
+      target_kind: "web",
+      target_ref: "https://example.com/blog/local-first",
+      anchor: { exact: "far less studied", prefix: "relatively new, and therefore ", suffix: ".", start: 2210, end: 2226, ...page("https://example.com/blog/local-first", "Local-first software, five years on") },
+      body_md: "Worth a note in the security review.",
+      tags: [],
+      color: "blue",
+    });
+    ann({
+      target_kind: "web",
+      target_ref: "https://news.example.org/acme-q4",
+      anchor: { exact: "Acme moves its launch to November", prefix: "", suffix: " after supplier delays", start: 0, end: 33, ...page("https://news.example.org/acme-q4?utm_source=feed", "Acme delays Q4 launch") },
+      body_md: "Check with Ana whether this changes our plan.",
+      tags: ["work/acme"],
       color: "pink",
     });
     this.publish(["Pawn/Today.md"], "coworker");
@@ -3864,6 +3899,77 @@ export class MockApi implements PortalApi {
   async promoteDrop(id: string): Promise<{ promoted: string }> {
     this.drops.patch(id, { extract: true });
     return { promoted: id };
+  }
+
+  private webNote(a: Annotation): WebNote {
+    const { page, ...anchor } = (a.anchor ?? {}) as TextAnchor & { page?: { url?: string; title?: string } };
+    return {
+      id: a.id,
+      url: a.target_ref,
+      page_url: page?.url || a.target_ref,
+      page_title: page?.title || "",
+      anchor: anchor.exact ? anchor : null,
+      quote: anchor.exact || "",
+      body_md: a.body_md,
+      tags: [...a.tags],
+      color: a.color,
+      side_chat_id: a.side_chat_id,
+      created_at: a.created_at,
+      updated_at: a.updated_at,
+    };
+  }
+
+  async listWebNotes(p: { q?: string; limit?: number } = {}): Promise<WebNote[]> {
+    await sleep(20);
+    const needle = (p.q ?? "").trim().toLowerCase();
+    return this.annotations
+      .filter((a) => a.target_kind === "web")
+      .map((a) => this.webNote(a))
+      .filter((n) => !needle || [n.body_md, n.quote, n.page_title, n.url, ...n.tags].join(" ").toLowerCase().includes(needle))
+      .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
+      .slice(0, p.limit ?? 50);
+  }
+
+  async listTrailVisits(p: TrailRange & { q?: string; limit?: number } = {}): Promise<TrailVisit[]> {
+    await sleep(30);
+    return this.trail.list(p);
+  }
+
+  async searchTrail(q: string, p: TrailRange & { limit?: number } = {}): Promise<TrailPage[]> {
+    await sleep(60);
+    return this.trail.search(q, p);
+  }
+
+  async getTrailPage(id: string): Promise<TrailPageDetail> {
+    return this.trail.get(id);
+  }
+
+  async deleteTrailPage(id: string): Promise<void> {
+    this.trail.remove(id);
+  }
+
+  async forgetTrail(body: { domain?: string; from?: string; to?: string }): Promise<{ visits: number; pages: number }> {
+    return this.trail.forget(body);
+  }
+
+  async trailConfig(): Promise<TrailConfig> {
+    return this.trail.config();
+  }
+
+  async patchWebNote(id: string, body: WebNotePatch): Promise<WebNote> {
+    const a = this.annotation(id);
+    if (a.target_kind !== "web") throw new HttpError(404, "Web note not found");
+    if (body.body_md !== undefined) a.body_md = body.body_md;
+    if (body.tags !== undefined) a.tags = cleanTags(body.tags);
+    if ("color" in body) a.color = body.color ?? null;
+    a.updated_at = nowIso();
+    return this.webNote(a);
+  }
+
+  async deleteWebNote(id: string): Promise<void> {
+    const a = this.annotation(id);
+    if (a.target_kind !== "web") throw new HttpError(404, "Web note not found");
+    this.annotations = this.annotations.filter((x) => x.id !== id);
   }
 
   async plannerRange(from: string, to: string): Promise<PlannerRange> {
