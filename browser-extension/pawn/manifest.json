@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Pawn Capture",
-  "version": "0.3.11",
-  "description": "Capture snippets into the Pawn vault and chat with Pawn about the page.",
+  "name": "Pawn Companion",
+  "version": "0.4.0",
+  "description": "Drop notes on any page, clip regions and send them to Pawn.",
   "permissions": [
     "activeTab",
     "tabs",
@@ -19,23 +19,17 @@
   "content_scripts": [
     {
       "matches": [
-        "*://teams.microsoft.com/*",
-        "*://*.teams.microsoft.com/*",
-        "*://teams.live.com/*",
-        "*://*.teams.live.com/*",
-        "*://teams.cloud.microsoft/*",
-        "*://*.teams.cloud.microsoft/*",
-        "*://*.cloud.microsoft/*"
+        "http://*/*",
+        "https://*/*"
       ],
       "js": [
-        "content/adapters/teams.js",
-        "content/overlays.js"
+        "content/anchoring.js",
+        "content/companion.js"
       ],
       "css": [
-        "content/overlay.css"
+        "content/highlights.css"
       ],
-      "run_at": "document_idle",
-      "all_frames": true
+      "run_at": "document_idle"
     },
     {
       "matches": [
@@ -65,25 +59,33 @@
     "service_worker": "background.js"
   },
   "side_panel": {
-    "default_path": "sidepanel.html"
+    "default_path": "rail.html"
   },
   "action": {
-    "default_title": "Pawn Capture",
+    "default_title": "Pawn Companion",
     "default_icon": {
       "16": "icons/icon-16.png",
       "48": "icons/icon-48.png",
       "128": "icons/icon-128.png"
     }
   },
+  "commands": {
+    "pawn-note": {
+      "suggested_key": {
+        "default": "Alt+Shift+N"
+      },
+      "description": "Note on the selected text"
+    },
+    "pawn-clip": {
+      "suggested_key": {
+        "default": "Alt+Shift+C"
+      },
+      "description": "Clip a region of the page"
+    }
+  },
   "icons": {
     "16": "icons/icon-16.png",
     "48": "icons/icon-48.png",
     "128": "icons/icon-128.png"
-  },
-  "browser_specific_settings": {
-    "gecko": {
-      "id": "pawn-capture@pawnai.local",
-      "strict_min_version": "121.0"
-    }
   }
 }

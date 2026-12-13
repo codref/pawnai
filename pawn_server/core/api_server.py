@@ -1048,6 +1048,11 @@ from pawn_server.core.drops_api import build_router as _build_drops_router  # no
 
 app.include_router(_build_drops_router(_get_cfg, _require_token))
 
+# Browser companion (/v1/web) — notes on web pages; docs/BROWSER_COMPANION.md.
+from pawn_server.core.web_api import build_router as _build_web_router  # noqa: E402
+
+app.include_router(_build_web_router(_get_cfg, _require_token))
+
 # Edge API (/v1/pawn/edge) — stateless model calls for desktop assistants.
 from pawn_server.core.edge_api import build_router as _build_edge_router  # noqa: E402
 

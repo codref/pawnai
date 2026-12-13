@@ -240,7 +240,7 @@ export interface Clip {
   updated_at: string | null;
 }
 
-export type AnnotationKind = "message" | "file" | "item" | "session" | "clip" | "capture" | "event";
+export type AnnotationKind = "message" | "file" | "item" | "session" | "clip" | "capture" | "event" | "web";
 
 /** Where a search hit's annotation lives (search results only). */
 export interface AnnotationContext {

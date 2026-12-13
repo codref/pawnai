@@ -5,7 +5,8 @@ MailExtension (Thunderbird 128+) that appends ordered message and image snippets
 to a vault note. There is no chat UI — continue in Obsidian or Matrix after Sync
 Engine pulls the note.
 
-This client posts to the same `POST /v1/captures` API as the browser extension.
+This client posts to `POST /v1/captures` (the browser extension used it too until
+it became the Pawn Companion, see [BROWSER_COMPANION.md](BROWSER_COMPANION.md)).
 Targets, research enrich, and vault layout are documented in
 [BROWSER_CAPTURE.md](BROWSER_CAPTURE.md).
 

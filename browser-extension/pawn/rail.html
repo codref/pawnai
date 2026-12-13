@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Pawn Companion</title>
+    <link rel="stylesheet" href="theme.css" />
+    <link rel="stylesheet" href="rail.css" />
+  </head>
+  <body>
+    <header class="top">
+      <span class="mark" aria-hidden="true">♟</span>
+      <span class="brand">PAWN<em>//</em>COMPANION</span>
+      <span id="status" class="status is-off" title="Server"></span>
+      <button id="btn-settings" class="icon" title="Settings" aria-expanded="false">⚙</button>
+    </header>
+
+    <section id="settings" class="settings" hidden>
+      <label>Server URL <input id="server-url" type="url" placeholder="http://127.0.0.1:8000" /></label>
+      <label>API token <input id="api-token" type="password" placeholder="api.token from pawnai.yaml" /></label>
+      <label>Portal URL <input id="portal-url" type="url" placeholder="(server)/portal/" /></label>
+      <label class="check"><input id="popover" type="checkbox" /> Show the bar when I select text</label>
+      <label class="check"><input id="quiet-here" type="checkbox" /> …but not on <span id="quiet-host">this site</span></label>
+      <div id="lend-row">
+        <label class="check"><input id="lend" type="checkbox" /> Lend this browser to Pawn (Outlook calendar, Copilot)</label>
+        <p id="lend-status" class="hint"></p>
+      </div>
+      <div class="row">
+        <button id="btn-save-settings" class="go">Save</button>
+        <span id="settings-msg" class="hint"></span>
+      </div>
+      <p id="version" class="hint mono"></p>
+      <details id="activity" class="activity">
+        <summary>Activity <span id="activity-count" class="hint"></span></summary>
+        <div class="row">
+          <button type="button" id="activity-copy">Copy</button>
+          <button type="button" id="activity-clear">Clear</button>
+        </div>
+        <ol id="activity-list" class="activity-list"></ol>
+      </details>
+    </section>
+
+    <p id="notice" class="notice" hidden></p>
+
+    <section class="block">
+      <h2><span>THIS PAGE</span></h2>
+      <div id="page" class="page">
+        <div id="page-title" class="page-title">—</div>
+        <div id="page-host" class="page-host mono"></div>
+      </div>
+      <div class="actions">
+        <button id="btn-note" class="act" title="Note on the selection, or on the page (Alt+Shift+N)"><b>N</b>ote</button>
+        <button id="btn-clip" class="act" title="Clip a region (Alt+Shift+C)"><b>C</b>lip</button>
+        <button id="btn-library" class="act" title="Save this page to the Pawn library"><b>L</b>ibrary</button>
+      </div>
+      <ul id="page-notes" class="notes"></ul>
+      <p id="page-empty" class="hint" hidden>No notes here yet. Select text and press <kbd>N</kbd>.</p>
+    </section>
+
+    <section class="block grow">
+      <h2><span>RECENT</span></h2>
+      <input id="recent-q" class="search" type="search" placeholder="Search your notes…" />
+      <ul id="recent" class="notes"></ul>
+      <p id="recent-empty" class="hint" hidden>Nothing yet.</p>
+    </section>
+
+    <footer class="bottom">
+      <button id="btn-portal" class="link">Open portal ↗</button>
+    </footer>
+
+    <script src="rail.js"></script>
+  </body>
+</html>

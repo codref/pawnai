@@ -280,7 +280,7 @@ async function forget(i: ExtensionInstall): Promise<void> {
         First time: open <span class="mono">chrome://extensions</span>, turn on <b>Developer mode</b>,
         <b>Load unpacked</b> and pick the <span class="mono">pawn-capture</span> folder.
       </li>
-      <li>In the extension's side panel → Settings, set this server's URL and your API token.</li>
+      <li>In the extension's rail (side panel) → ⚙ Settings, set this server's URL and your API token.</li>
       <li>After an update, press <b>Reload</b> above (or the reload icon in <span class="mono">chrome://extensions</span>).</li>
     </ol>
     <div class="text-caption text-muted">

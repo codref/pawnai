@@ -8,8 +8,9 @@ Design and the findings behind it: [plans/CONNECTORS.md](plans/CONNECTORS.md).
 
 ## Setup
 
-1. Load the Pawn extension in Chrome or Edge (`browser-extension/pawn/`,
-   *Load unpacked*) and set **Server URL** and **API token** in its settings.
+1. Load the Pawn Companion extension in Chrome or Edge (`browser-extension/pawn/`,
+   *Load unpacked*) and set **Server URL** and **API token** in the rail's
+   settings (⚙). See [BROWSER_COMPANION.md](BROWSER_COMPANION.md).
 2. Tick **Lend this browser to Pawn (Outlook calendar, Copilot)**. The
    extension registers as a device (`kind: desktop`, platform
    `pawn-extension`, capability `connector`), reports presence every 30 s and

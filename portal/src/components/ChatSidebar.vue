@@ -17,6 +17,7 @@ import { notifyError } from "@/lib/errors";
 import { loadJson, saveJson } from "@/lib/storage";
 import { fullTime, relativeTime } from "@/lib/time";
 import { colorOf } from "@/lib/highlights";
+import { openPreview } from "@/lib/linkPreview";
 import type { TreeItem } from "@/lib/tree";
 import { vTarget, type Target } from "@/lib/targets";
 import { useBoardsStore } from "@/stores/boards";
@@ -155,7 +156,11 @@ function openAnnotation(a: Annotation): void {
   const annotations = useAnnotationsStore();
   if (a.target_kind === "file") openFile(a.target_ref);
   else if (a.target_kind === "clip") openClip(a.target_ref);
-  else if (a.target_kind === "message" && a.context?.chat_id) {
+  else if (a.target_kind === "web") {
+    // A note dropped from the browser companion: open the page itself.
+    openPreview(a.target_ref);
+    return;
+  } else if (a.target_kind === "message" && a.context?.chat_id) {
     openChat(a.context.chat_id);
     chats.requestFocus(a.context.chat_id, a.target_ref);
   } else if (a.side_chat_id) {

@@ -54,7 +54,7 @@ from pawn_server.core.portal_models import (
 logger = logging.getLogger(__name__)
 
 CHAT_SORTS = ("updated", "created", "name", "tag")
-TARGET_KINDS = ("message", "file", "item", "session", "clip", "capture", "event")
+TARGET_KINDS = ("message", "file", "item", "session", "clip", "capture", "event", "web")
 _TITLE_LEN = 80
 _TEXT_SUFFIXES = (".md", ".txt", ".json", ".yaml", ".yml", ".csv", ".base", ".canvas")
 
@@ -316,6 +316,9 @@ def _annotation_context(db: Session, anns: list[PortalAnnotation]) -> dict[str, 
             out[a.id] = {"label": clips[a.target_ref].title or "Clip"}
         elif a.target_kind == "file":
             out[a.id] = {"label": a.target_ref.rsplit("/", 1)[-1]}
+        elif a.target_kind == "web":
+            page = (a.anchor or {}).get("page") or {}
+            out[a.id] = {"label": page.get("title") or a.target_ref, "url": a.target_ref}
     return out
 
 

@@ -26,7 +26,7 @@ from typing import Any, Optional
 
 #: Folder name inside the zip (``Load unpacked`` → this folder).
 ZIP_ROOT = "pawn-capture"
-_TOP_FILES = ("background.js", "sidepanel.html", "sidepanel.css", "sidepanel.js")
+_TOP_FILES = ("background.js", "rail.html", "rail.css", "rail.js", "theme.css")
 _DIRS = ("content", "connectors", "icons")
 _MANIFESTS = {"chrome": "manifest.json", "firefox": "manifest.firefox.json"}
 #: An install that said hello this recently counts as running.
