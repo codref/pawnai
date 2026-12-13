@@ -690,6 +690,12 @@ def parse_event_note(text: str, *, path: str = "") -> dict[str, Any]:
         "prep_at": _meta_str(meta.get("prep_at")),
         "focus": _meta_bool(meta.get("focus")),
         "focus_before": _meta_int(meta.get("focus_before"), 0),
+        # Outlook mirror (pawn_server/core/connectors/calendar_sync.py).
+        "cancelled": _meta_bool(meta.get("cancelled")),
+        "my_response": _meta_str(meta.get("my_response")),
+        "show_as": _meta_str(meta.get("show_as")),
+        "outlook_key": _meta_str(meta.get("outlook_key")),
+        "synced_at": _meta_str(meta.get("synced_at")),
         "path": path,
         "body": rest,
         "prep": prep,

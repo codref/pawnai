@@ -148,6 +148,15 @@ TOOLS: dict[str, ToolSpec] = {
         result_max=200_000,
         summary="record the steps the user shows in a tab (Watch me), or let them mark a page area",
     ),
+    # Site connectors (docs/CONNECTORS.md): the Pawn browser extension reads
+    # Outlook / Copilot in the user's own browser and returns typed JSON.
+    "connector": ToolSpec(
+        "connector",
+        action=False,
+        json_args=True,
+        result_max=1_500_000,
+        summary="run a site connector operation (Outlook calendar, Copilot) in the user's browser",
+    ),
 }
 
 #: Device kinds. Phones are woken over UnifiedPush; desktops hold an SSE stream.
@@ -593,7 +602,17 @@ _JSON_VALIDATORS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "browse_run": _validate_browse_run,
     "browse_flow": _validate_browse_flow,
     "browse_demonstrate": _validate_browse_demonstrate,
+    "connector": lambda raw: _validate_connector(raw),
 }
+
+
+def _validate_connector(raw: dict[str, Any]) -> dict[str, Any]:
+    from pawn_server.core.connectors import ConnectorError, validate_call  # noqa: PLC0415
+
+    try:
+        return validate_call(raw)
+    except ConnectorError as exc:
+        raise CommandError(str(exc)) from exc
 
 
 def validate_args(tool: str, args: Optional[dict[str, Any]]) -> dict[str, Any]:
@@ -948,6 +967,10 @@ def post_progress(dsn: str, device_id: str, command_id: str, result: dict[str, A
 def describe(view: dict[str, Any]) -> str:
     """Readable observation for the model."""
     tool, status = view["tool"], view["status"]
+    if tool == "connector":
+        from pawn_server.core.connectors import describe_view  # noqa: PLC0415
+
+        return describe_view(view)
     if tool.startswith("browse_"):
         from pawn_server.core.browser.commands import describe_browse  # noqa: PLC0415
 

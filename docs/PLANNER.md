@@ -112,6 +112,14 @@ link need the server; Focus works offline via frontmatter.
 `/event <title> [when]` writes a manual event (no model turn), e.g.
 `/event Coffee with Ada 2026-10-29T09:00`.
 
+## Outlook sync (connector)
+
+`calendar_sync` (chat, skill `day_plan` / `m365`), `POST /v1/planner/sync` or
+`connectors.outlook.sync_cron` mirrors the Outlook calendar into event notes
+through the browser extension: `source: outlook`, keyed by `outlook_key`,
+prep and links kept, missing events marked `cancelled: true`. See
+[CONNECTORS.md](CONNECTORS.md).
+
 ## Outlook (browser extension)
 
 1. Open the meeting in Outlook Web.

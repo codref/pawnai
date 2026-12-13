@@ -278,6 +278,13 @@ Removes one marked block from the note and deletes its asset under
 calls this endpoint (local edit first; asset cleanup still runs if the
 markers are already gone).
 
+## Lend this browser (connectors)
+
+Settings → **Lend this browser to Pawn** turns the extension into a Pawn
+device that reads Outlook and asks Copilot for the agent (`copilot_ask`,
+`outlook_calendar`, `calendar_sync`). Chrome/Edge only. See
+[CONNECTORS.md](CONNECTORS.md).
+
 ## Build and deploy
 
 ```bash

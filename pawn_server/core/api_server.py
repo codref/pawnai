@@ -2236,6 +2236,23 @@ async def planner_day(
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
+@app.post("/v1/planner/sync", dependencies=[Depends(_require_token)])
+async def planner_sync(
+    days: int = Query(default=0, ge=0, le=28),
+    cfg: Any = Depends(_get_cfg),
+) -> dict:
+    """Mirror the Outlook calendar into event notes through the browser
+    extension's connector (docs/CONNECTORS.md). Waits for the browser."""
+    from pawn_server.core.connectors import ConnectorError  # noqa: PLC0415
+    from pawn_server.core.connectors import calendar_sync  # noqa: PLC0415
+
+    try:
+        report = await asyncio.to_thread(calendar_sync.sync, cfg, days=days or None)
+    except ConnectorError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return {**report, "text": calendar_sync.describe_sync(report)}
+
+
 @app.get("/v1/planner/events", dependencies=[Depends(_require_token)])
 async def planner_events_list(
     date_from: str = Query(default="", alias="from"),

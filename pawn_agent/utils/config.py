@@ -581,6 +581,45 @@ class PlannerConfig(BaseModel):
     events_dir: str = "{agent_root}/Events"
 
 
+class OutlookConnectorConfig(BaseModel):
+    """``connectors.outlook`` — calendar mirror from Outlook on the web."""
+
+    # Days mirrored from today (inclusive) by calendar_sync.
+    sync_days: int = Field(default=7, ge=1, le=28)
+    # Days (from today) whose meetings also get attendees and the join link
+    # (each one is opened in the Outlook tab, so keep it small).
+    detail_days: int = Field(default=2, ge=0, le=7)
+    # Cron (coworker.timezone) for the background sync inside ``pawn-server
+    # serve``; empty turns it off. It only runs while a browser lending the
+    # ``connector`` tool is present.
+    sync_cron: str = ""
+
+
+class CopilotConnectorConfig(BaseModel):
+    """``connectors.copilot`` — Microsoft 365 Copilot through its web page."""
+
+    # off: copilot_ask refuses. auto: questions go out as the agent asks them
+    # (the m365 skill only shares what the user asked to share).
+    autonomy: str = "auto"
+    # Longest wait for one answer.
+    timeout_s: float = Field(default=180.0, ge=20.0, le=600.0)
+
+
+class ConnectorsConfig(BaseModel):
+    """``connectors:`` — typed site connectors run by the Pawn browser extension.
+
+    See docs/CONNECTORS.md. The extension lends the user's own browser (their
+    sign-ins) as a device offering the ``connector`` tool.
+    """
+
+    enabled: bool = True
+    # Which browser runs connectors: auto (freshest extension device), or a
+    # device name / id.
+    device: str = "auto"
+    outlook: OutlookConnectorConfig = Field(default_factory=OutlookConnectorConfig)
+    copilot: CopilotConnectorConfig = Field(default_factory=CopilotConnectorConfig)
+
+
 class DevicesConfig(BaseModel):
     """``devices:`` — phone bridge (pawn-assistant pushes context, runs tools).
 
@@ -1108,6 +1147,7 @@ class AgentConfig(PawnConfig):
     sessions: SessionsConfig = Field(default_factory=SessionsConfig)
     devices: DevicesConfig = Field(default_factory=DevicesConfig)
     browse: BrowseConfig = Field(default_factory=BrowseConfig)
+    connectors: ConnectorsConfig = Field(default_factory=ConnectorsConfig)
     edge: EdgeConfig = Field(default_factory=EdgeConfig)
     backup: BackupConfig = Field(default_factory=BackupConfig)
 

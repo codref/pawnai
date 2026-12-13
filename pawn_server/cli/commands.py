@@ -1623,6 +1623,11 @@ def serve(
 
         trash_task = asyncio.create_task(run_session_trash_loop(cfg))
         background = [warm_task, index_task, drops_task, media_task, effects_task, trash_task]
+        # Outlook mirror on connectors.outlook.sync_cron (docs/CONNECTORS.md).
+        if (cfg.connectors.outlook.sync_cron or "").strip():
+            from pawn_server.core.connectors.loop import run_calendar_sync_loop  # noqa: PLC0415
+
+            background.append(asyncio.create_task(run_calendar_sync_loop(cfg)))
         # Backups: full archives on backup.cron (docs/BACKUP.md).
         if with_backup:
             from pawn_server.core.backup.loop import run_backup_loop  # noqa: PLC0415

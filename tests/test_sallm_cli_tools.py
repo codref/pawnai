@@ -21,6 +21,10 @@ from pawn_agent.tools.delete_session import delete_session_impl
 def test_build_pawn_clitools_names() -> None:
     tools = build_pawn_clitools()
     assert set(tools) == {
+        "copilot_ask",
+        "outlook_calendar",
+        "calendar_sync",
+        "connectors_status",
         "media_play",
         "media_find",
         "media_control",

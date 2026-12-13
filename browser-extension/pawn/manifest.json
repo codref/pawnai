@@ -9,7 +9,8 @@
     "scripting",
     "contextMenus",
     "storage",
-    "sidePanel"
+    "sidePanel",
+    "alarms"
   ],
   "host_permissions": [
     "<all_urls>"
@@ -34,6 +35,29 @@
       ],
       "run_at": "document_idle",
       "all_frames": true
+    },
+    {
+      "matches": [
+        "*://outlook.cloud.microsoft/*",
+        "*://outlook.office.com/*",
+        "*://outlook.office365.com/*"
+      ],
+      "js": [
+        "connectors/outlook.main.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "*://copilot.cloud.microsoft/*",
+        "*://m365.cloud.microsoft/*"
+      ],
+      "js": [
+        "connectors/copilot.main.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
     }
   ],
   "background": {

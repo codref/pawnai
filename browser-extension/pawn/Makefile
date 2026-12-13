@@ -15,7 +15,7 @@ EXT_ID          := pawn-capture
 DIST_ZIP        := pawn-capture.zip
 DIST_ZIP_FF     := pawn-capture-firefox.zip
 DIST_FILES      := background.js sidepanel.html sidepanel.css sidepanel.js
-DIST_DIRS       := content icons
+DIST_DIRS       := content connectors icons
 
 .PHONY: help build bump-version icons check-dist package package-chrome package-firefox dist clean
 
@@ -56,6 +56,7 @@ check-dist:
 	@test -f content/overlays.js || { echo "missing content/overlays.js"; exit 1; }
 	@test -f content/overlay.css || { echo "missing content/overlay.css"; exit 1; }
 	@test -f content/adapters/teams.js || { echo "missing content/adapters/teams.js"; exit 1; }
+	@for f in connectors/device.js connectors/outlook.main.js connectors/copilot.main.js; do test -f $$f || { echo "missing $$f"; exit 1; }; done
 	@python3 -c "import json; json.load(open('manifest.json')); json.load(open('manifest.firefox.json')); print('manifests ok')"
 
 build: bump-version check-dist
@@ -65,14 +66,14 @@ _stage = \
 	rm -rf .dist/$(1); \
 	mkdir -p .dist/$(1); \
 	cp $(DIST_FILES) .dist/$(1)/; \
-	cp -R content icons .dist/$(1)/; \
+	cp -R content connectors icons .dist/$(1)/; \
 	cp $(2) .dist/$(1)/manifest.json
 
 package-chrome: check-dist
 	rm -rf .dist/$(EXT_ID) $(DIST_ZIP)
 	mkdir -p .dist/$(EXT_ID)
 	cp $(DIST_FILES) .dist/$(EXT_ID)/
-	cp -R content icons .dist/$(EXT_ID)/
+	cp -R content connectors icons .dist/$(EXT_ID)/
 	cp manifest.json .dist/$(EXT_ID)/manifest.json
 	cd .dist && zip -r ../$(DIST_ZIP) $(EXT_ID)
 	rm -rf .dist/$(EXT_ID)
@@ -82,7 +83,7 @@ package-firefox: check-dist
 	rm -rf .dist/$(EXT_ID) $(DIST_ZIP_FF)
 	mkdir -p .dist/$(EXT_ID)
 	cp $(DIST_FILES) .dist/$(EXT_ID)/
-	cp -R content icons .dist/$(EXT_ID)/
+	cp -R content connectors icons .dist/$(EXT_ID)/
 	cp manifest.firefox.json .dist/$(EXT_ID)/manifest.json
 	cd .dist && zip -r ../$(DIST_ZIP_FF) $(EXT_ID)
 	rm -rf .dist/$(EXT_ID)

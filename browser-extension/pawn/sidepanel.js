@@ -154,6 +154,8 @@ const el = {
   body: document.querySelector("#panel-capture .pawn-body"),
   serverUrl: document.getElementById("server-url"),
   apiToken: document.getElementById("api-token"),
+  lendBrowser: document.getElementById("lend-browser"),
+  lendStatus: document.getElementById("lend-status"),
   btnSaveSettings: document.getElementById("btn-save-settings"),
   btnClearOverlays: document.getElementById("btn-clear-overlays"),
   btnSelection: document.getElementById("btn-selection"),
@@ -552,6 +554,7 @@ function bind() {
   });
   el.btnSaveSettings.addEventListener("click", () => void saveSettings());
   el.btnClearOverlays?.addEventListener("click", () => void clearTeamsOverlays());
+  void initLendBrowser();
   el.btnSettings.addEventListener("click", () => {
     state.settingsOpen = !state.settingsOpen;
     syncSettingsUi();
@@ -630,6 +633,39 @@ async function saveSettings() {
     btn.classList.remove("is-busy");
     btn.textContent = prev;
   }
+}
+
+/** "Lend this browser to Pawn": site connectors run by connectors/device.js. */
+async function initLendBrowser() {
+  if (!el.lendBrowser) return;
+  if (typeof chrome.alarms === "undefined" || !chrome.runtime.getManifest().background?.service_worker) {
+    el.lendBrowser.disabled = true;
+    if (el.lendStatus) el.lendStatus.textContent = "Connectors need Chrome or Edge.";
+    return;
+  }
+  const { lendBrowser = false } = await chrome.storage.local.get("lendBrowser");
+  el.lendBrowser.checked = !!lendBrowser;
+  el.lendBrowser.addEventListener("change", () => {
+    void chrome.storage.local.set({ lendBrowser: el.lendBrowser.checked });
+  });
+  const paint = (status) => {
+    if (!el.lendStatus) return;
+    const s = status || {};
+    const last = s.last ? ` Last: ${s.last.op} ${s.last.status}.` : "";
+    const text = {
+      off: "Pawn cannot use this browser.",
+      online: "Pawn can read Outlook and ask Copilot here, signed in as you." + last,
+      error: `Not connected: ${s.message || "unknown error"}`,
+    }[s.state];
+    el.lendStatus.textContent = el.lendBrowser.checked ? text || "Connecting…" : "Pawn cannot use this browser.";
+  };
+  const { pawnDeviceStatus } = await chrome.storage.local.get("pawnDeviceStatus");
+  paint(pawnDeviceStatus);
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && (changes.pawnDeviceStatus || changes.lendBrowser)) {
+      void chrome.storage.local.get("pawnDeviceStatus").then((v) => paint(v.pawnDeviceStatus));
+    }
+  });
 }
 
 /** Drop sticky Teams badge cache and repaint from live vault anchors. */

@@ -3,6 +3,15 @@
  * Chrome MV3 loads this as a service worker; Firefox MV3 as background.scripts.
  */
 
+// Site connectors (docs/CONNECTORS.md): Chrome service worker only.
+if (typeof importScripts === "function") {
+  try {
+    importScripts("connectors/device.js");
+  } catch (err) {
+    console.warn("Pawn connectors unavailable:", err);
+  }
+}
+
 const MENU_SELECTION = "pawn-capture-selection";
 const MENU_REGION = "pawn-capture-region";
 
