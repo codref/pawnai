@@ -25,6 +25,7 @@ from sklearn.metrics.pairwise import cosine_distances
 from .config import (
     HUGGINGFACE_TOKEN,
     DIARIZATION_MODEL,
+    DIARIZATION_BACKEND,
     EMBEDDING_MODEL,
     DEVICE_TYPE,
 )
@@ -75,7 +76,8 @@ class DiarizationEngine:
 
     Args:
         device: ``cuda`` / ``cpu`` / ``auto``.
-        diarization_backend: ``pyannote`` or ``nemotron``.
+        diarization_backend: ``pyannote`` or ``nemotron``; the configured
+            ``models.diarization_backend`` when omitted.
         diarization_model: HF / NeMo model id for the chosen backend.
         embedding_model: voiceprint extractor id (TitaNet or pyannote).
         hf_token: Hugging Face token for gated pyannote models.
@@ -86,7 +88,7 @@ class DiarizationEngine:
         self,
         device: Optional[str] = None,
         *,
-        diarization_backend: str = "pyannote",
+        diarization_backend: Optional[str] = None,
         diarization_model: Optional[str] = None,
         embedding_model: Optional[str] = None,
         hf_token: Optional[str] = None,
@@ -97,7 +99,7 @@ class DiarizationEngine:
         else:
             self.device = torch.device(device)
 
-        self.diarization_backend_name = diarization_backend
+        self.diarization_backend_name = diarization_backend or DIARIZATION_BACKEND
         self.diarization_model_id = diarization_model or DIARIZATION_MODEL
         self.embedding_model_id = embedding_model or EMBEDDING_MODEL
         self.hf_token = hf_token if hf_token is not None else HUGGINGFACE_TOKEN

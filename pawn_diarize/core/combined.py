@@ -25,7 +25,7 @@ def transcribe_with_diarization(
     diarization_engine: Optional["DiarizationEngine"] = None,
     session_id: Optional[str] = None,
     identify_margin: float = 0.05,
-    diarization_backend: str = "pyannote",
+    diarization_backend: Optional[str] = None,
     diarization_model: Optional[str] = None,
     embedding_model: Optional[str] = None,
     hf_token: Optional[str] = None,

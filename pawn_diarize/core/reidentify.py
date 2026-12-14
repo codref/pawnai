@@ -205,7 +205,7 @@ def rediarize_session(
     threshold: float = 0.7,
     margin: float = 0.05,
     cross_file_threshold: float = 0.55,
-    diarization_backend: str = "pyannote",
+    diarization_backend: Optional[str] = None,
     diarization_model: Optional[str] = None,
     embedding_model: Optional[str] = None,
     hf_token: Optional[str] = None,

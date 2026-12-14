@@ -331,3 +331,16 @@ def test_diarize_config_reads_portal_speech_overrides(tmp_path, monkeypatch):
     assert (cfg.models.speech_device, cfg.models.speech_device_interactive) == ("gpu", "CUDA0")
     assert cfg.models.transcription_model != "not-this-one"
     assert speech_client.enabled() and os.environ[speech_client.INTERACTIVE_DEVICE_ENV] == "CUDA0"
+
+
+def test_queue_diarizer_follows_configured_backend(server, monkeypatch):
+    """The listener builds its engine from a device alone; it must not fall back to
+    pyannote, which sallama does not serve."""
+    from pawn_diarize.core import diarization
+    from pawn_diarize.core.queue_listener import ModelCache
+
+    monkeypatch.setattr(diarization, "DIARIZATION_BACKEND", "nemotron")
+    monkeypatch.setattr(diarization, "DIARIZATION_MODEL", "nvidia/Nemotron-3-Diarization")
+    eng = ModelCache().get_diarization_engine("cpu")
+    eng._initialize_models()
+    assert eng._backend.model_id == "nvidia/Nemotron-3-Diarization"

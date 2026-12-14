@@ -158,6 +158,7 @@ _defaults: DiarizeConfig = AppConfig()
 
 DEFAULT_DB_DSN: str = _defaults.db_dsn
 DIARIZATION_MODEL: str = _defaults.models.diarization_model
+DIARIZATION_BACKEND: str = _defaults.models.diarization_backend
 EMBEDDING_MODEL: str = _defaults.models.embedding_model
 TRANSCRIPTION_MODEL: str = _defaults.models.transcription_model
 TRANSCRIPTION_BACKEND: str = _defaults.models.transcription_backend
