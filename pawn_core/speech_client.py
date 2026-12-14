@@ -39,7 +39,7 @@ import logging
 import os
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Sequence, Union
 
 logger = logging.getLogger(__name__)
 
@@ -244,6 +244,8 @@ def synthesize(
     language: Optional[str] = None,
     model: str = "tts/kokoro",
     secondary_language: Optional[str] = None,
+    secondary_terms: Optional[Sequence[str]] = None,
+    native_terms: Optional[Sequence[str]] = None,
 ) -> bytes:
     """WAV bytes (24 kHz mono) from the server's Kokoro (on the batch device
     unless called inside :func:`interactive`). ``secondary_language="en"``:
@@ -253,6 +255,10 @@ def synthesize(
         body["language"] = language
     if secondary_language:
         body["secondary_language"] = secondary_language
+        if secondary_terms:
+            body["secondary_terms"] = list(secondary_terms)
+        if native_terms:
+            body["native_terms"] = list(native_terms)
     return _post("/v1/audio/speech", json=body).content
 
 

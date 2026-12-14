@@ -992,10 +992,26 @@ FIELDS: list[SettingField] = [
         "speech",
         "enum",
         "en: on /v1/audio/speech (the assistant's replies) Kokoro says English words "
-        "inside Italian (or other) text as English, e.g. deploy, timeout. Extra words: "
-        "a file named by $PAWN_TTS_MIX_TERMS where Kokoro runs. Empty: off.",
+        "inside Italian (or other) text as English, e.g. deploy, timeout. About 750 "
+        "IT, dev and office words are known already; add yours below. Empty: off.",
         choices=["", "en"],
         nullable=True,
+    ),
+    SettingField(
+        "models.tts_secondary_terms",
+        "Words said in English",
+        "speech",
+        "list",
+        "Always said in English when English words in replies is on, e.g. words that "
+        "are also Italian (file, code, data, case). Wins over the shipped list.",
+    ),
+    SettingField(
+        "models.tts_native_terms",
+        "Words kept in the reply language",
+        "speech",
+        "list",
+        "Never said in English, even when they look English or are in the shipped "
+        "list (e.g. a name, or a word you say the Italian way).",
     ),
     SettingField(
         "models.tts_device",

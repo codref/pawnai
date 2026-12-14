@@ -120,3 +120,16 @@ def test_kokoro_gets_secondary_language_from_config_or_request(kokoro: FakeKokor
     assert kokoro.calls[-1]["secondary_language"] is None  # the request turns it off
     assert _post(_cfg(), voice="if_sara", secondary_language="en").status_code == 200
     assert kokoro.calls[-1]["secondary_language"] == "en"
+
+
+def test_kokoro_gets_word_lists_from_config_or_request(kokoro: FakeKokoro, spoken) -> None:
+    cfg = _cfg()
+    cfg.tts_secondary_language = "en"
+    cfg.tts_secondary_terms = ["code", " "]
+    cfg.tts_native_terms = []
+    assert _post(cfg, voice="if_sara", language="it").status_code == 200
+    assert kokoro.calls[-1]["secondary_terms"] == ["code"]
+    assert kokoro.calls[-1]["native_terms"] is None
+    assert _post(cfg, voice="if_sara", secondary_terms=[], native_terms=["deploy"]).status_code == 200
+    assert kokoro.calls[-1]["secondary_terms"] is None  # the request's own (empty) list wins
+    assert kokoro.calls[-1]["native_terms"] == ["deploy"]

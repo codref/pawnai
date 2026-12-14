@@ -263,6 +263,9 @@ class SpeechRequest(BaseModel):
     # "en": English words in non-English text said as English (Kokoro);
     # falls back to models.tts_secondary_language; "" turns it off.
     secondary_language: Optional[str] = None
+    # Extra words said in English / kept; fall back to models.tts_*_terms.
+    secondary_terms: Optional[list[str]] = None
+    native_terms: Optional[list[str]] = None
 
 
 class JobCreateRequest(BaseModel):
@@ -735,6 +738,12 @@ def _get_tts_engine(cfg: Any) -> Any:
                     voice=cfg.tts_voice,
                 )
     return _tts_engine
+
+
+def _terms(given: Optional[list[str]], cfg: Any, setting: str) -> Optional[list[str]]:
+    """The request's word list, else the server's (``models.tts_*_terms``)."""
+    words = given if given is not None else list(getattr(cfg, setting, None) or [])
+    return [w for w in (str(x).strip() for x in words) if w] or None
 
 
 def _check_xtts_speech(cfg: Any) -> None:
@@ -1432,6 +1441,8 @@ async def audio_speech(
                     language_id=body.language or cfg.tts_language,
                     voice=body.voice,
                     secondary_language=second or None,
+                    secondary_terms=_terms(body.secondary_terms, cfg, "tts_secondary_terms"),
+                    native_terms=_terms(body.native_terms, cfg, "tts_native_terms"),
                 )
 
         wav_bytes: bytes = await loop.run_in_executor(None, speak)

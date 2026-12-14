@@ -56,6 +56,10 @@ class ModelsConfig(BaseModel):
     # "en": on /v1/audio/speech (the edge assistant's replies), English words
     # in non-English text are said as English (pawn_core.tts_mix). Kokoro only.
     tts_secondary_language: Optional[str] = None
+    # Extra words always said in English / kept in the reply language, on top
+    # of pawn_core/tts_mix_terms.txt (portal: Speech → word lists).
+    tts_secondary_terms: list[str] = Field(default_factory=list)
+    tts_native_terms: list[str] = Field(default_factory=list)
     tts_device: Optional[str] = (
         None  # None → fall back to global device.type; use "cpu" if CUDA unavailable
     )

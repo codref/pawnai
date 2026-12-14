@@ -1293,6 +1293,14 @@ class AgentConfig(PawnConfig):
         return self.models.tts_secondary_language or ""
 
     @property
+    def tts_secondary_terms(self) -> list[str]:
+        return list(self.models.tts_secondary_terms or [])
+
+    @property
+    def tts_native_terms(self) -> list[str]:
+        return list(self.models.tts_native_terms or [])
+
+    @property
     def tts_device(self) -> str:
         return self.models.tts_device or self.device.resolved
 

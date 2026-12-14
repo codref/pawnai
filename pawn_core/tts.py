@@ -204,37 +204,36 @@ class TTSEngine:
             return self._pipelines[key]
 
     def _run(
-        self, lang_code: str, device: str, text: str, voice_id: str, speed: float, mix: Optional[str] = None
+        self, lang_code: str, device: str, text: str, voice_id: str, speed: float, mix: Optional[tuple] = None
     ) -> list:
         pipeline = self._get_pipeline(lang_code, device)
         if mix:
-            return self._run_mixed(pipeline, text, voice_id, speed)
+            return self._run_mixed(pipeline, text, voice_id, speed, mix)
         return [
             result.audio
             for result in pipeline(text, voice=voice_id, speed=speed)  # type: ignore[operator]
             if result.audio is not None
         ]
 
-    def _mix_tools(self) -> Tuple[object, object]:
-        """``(english_g2p, detector)``, built once (misaki's English G2P, no model)."""
+    def _english_g2p(self) -> object:
+        """misaki's English G2P (no model), built once."""
         if "en" not in self._mix:
             with self._lock:
                 if "en" not in self._mix:
                     from misaki import en  # noqa: PLC0415
                     from misaki.espeak import EspeakFallback  # noqa: PLC0415
 
-                    from pawn_core.tts_mix import Detector  # noqa: PLC0415
+                    self._mix["en"] = en.G2P(trf=False, british=False, fallback=EspeakFallback(british=False))
+        return self._mix["en"]
 
-                    g2p = en.G2P(trf=False, british=False, fallback=EspeakFallback(british=False))
-                    self._mix["en"] = (g2p, Detector.default())
-        return self._mix["en"]  # type: ignore[return-value]
-
-    def _run_mixed(self, pipeline: object, text: str, voice_id: str, speed: float) -> list:
+    def _run_mixed(self, pipeline: object, text: str, voice_id: str, speed: float, mix: tuple) -> list:
         """Speak *text* with English words phonemized as English (tts_mix),
-        one sentence at a time; a sentence too long for Kokoro goes the plain way."""
-        from pawn_core.tts_mix import mixed_phonemes, sentences  # noqa: PLC0415
+        one sentence at a time; a sentence too long for Kokoro goes the plain way.
+        *mix*: ``(language, english_words, native_words)``."""
+        from pawn_core.tts_mix import Detector, mixed_phonemes, sentences  # noqa: PLC0415
 
-        en_g2p, detector = self._mix_tools()
+        en_g2p = self._english_g2p()
+        detector = Detector.default(mix[1], mix[2])
         native = lambda t: pipeline.g2p(t)[0] or ""  # type: ignore[attr-defined]  # noqa: E731
         english = lambda t: en_g2p(t)[0] or ""  # type: ignore[operator]  # noqa: E731
         audio: list = []
@@ -299,6 +298,8 @@ class TTSEngine:
         language_id: Optional[str] = None,
         voice: Optional[str] = None,
         secondary_language: Optional[str] = None,
+        secondary_terms: Optional[Sequence[str]] = None,
+        native_terms: Optional[Sequence[str]] = None,
     ) -> bytes:
         """Convert *text* to speech and return raw WAV bytes (24 000 Hz, mono).
 
@@ -318,6 +319,9 @@ class TTSEngine:
             ``"en"``: English words inside non-English text are spoken with
             English phonemes (:mod:`pawn_core.tts_mix`). Ignored for English
             text and for other values.
+        secondary_terms / native_terms:
+            Extra words always said in English / kept in *language_id*, on top
+            of the shipped list (the portal's word lists).
 
         Returns
         -------
@@ -336,11 +340,14 @@ class TTSEngine:
             return speech_client.synthesize(
                 text, voice or self.voice, speed=speed, language=language_id or self.language_id,
                 secondary_language=secondary_language,
+                secondary_terms=secondary_terms,
+                native_terms=native_terms,
             )
 
         lang_code = self._resolve_lang(language_id or self.language_id)
         voice_id = self._resolve_voice(voice or self.voice)
-        mix = mix_language(lang_code, secondary_language)
+        mixing = mix_language(lang_code, secondary_language)
+        mix = (mixing, tuple(secondary_terms or ()), tuple(native_terms or ())) if mixing else None
         if not self.device.startswith("cuda"):
             chunks = self._run(lang_code, self.device, text, voice_id, speed, mix)
         else:
@@ -354,7 +361,7 @@ class TTSEngine:
         return buf.getvalue()
 
     def _run_cuda(
-        self, lang_code: str, text: str, voice_id: str, speed: float, mix: Optional[str] = None
+        self, lang_code: str, text: str, voice_id: str, speed: float, mix: Optional[tuple] = None
     ) -> list:
         """Run on a GPU, moving to another GPU and then to CPU on out-of-memory."""
         if time.monotonic() < self._cpu_fallback_until:

@@ -10,14 +10,16 @@ import pytest
 
 from pawn_core import tts_mix
 from pawn_core.tts import TTSEngine, mix_language
-from pawn_core.tts_mix import Detector, load_terms, mixed_phonemes, sentences
+from pawn_core.tts_mix import IT_KEEP, Detector, load_terms, mixed_phonemes, sentences
 
 LEXICON = {"deploy", "log", "build", "load", "balancer", "rollback", "release", "per", "con", "come",
            "sale", "file", "serve", "test", "in", "idea", "area", "merge", "review", "timer"}
 
 
 def _det(**kw: Any) -> Detector:
-    return Detector(is_english_word=LEXICON.__contains__, **kw)
+    """Small lexicon, the shipped word list, plus *kw* lists."""
+    en = set(tts_mix.EN_TERMS) | set(kw.pop("always_en", ()))
+    return Detector(is_english_word=LEXICON.__contains__, always_en=en, **kw)
 
 
 def _words(text: str, det: Detector | None = None) -> list[str]:
@@ -47,6 +49,13 @@ def test_acronyms_elisions_and_camelcase() -> None:
     assert _words("Apri una pull-request e fai il merge.") == ["pull-request", "merge"]
 
 
+def test_glue_words_join_english_runs() -> None:
+    det = Detector.default()  # the real English lexicon
+    assert _words("Un test end to end e un proof of concept.", det) == ["test end to end", "proof of concept"]
+    assert _words("Il test, to be done.", det) == ["test"]  # not between English words
+    assert _words("Vado to Milano.", det) == []
+
+
 def test_lists_override_rules() -> None:
     det = _det(always_en=["file"], always_it=["deploy"])
     assert _words("Il deploy del file.", det) == ["file"]
@@ -65,7 +74,11 @@ def test_default_detector_reads_env_terms(tmp_path, monkeypatch) -> None:
     path.write_text("codice\n", encoding="utf-8")
     monkeypatch.setenv(tts_mix.TERMS_ENV, str(path))
     monkeypatch.setattr(tts_mix, "english_lexicon", lambda: frozenset())
-    assert _words("Il codice.", Detector.default()) == ["codice"]
+    tts_mix._default_detector.cache_clear()
+    try:
+        assert _words("Il codice.", Detector.default()) == ["codice"]
+    finally:
+        tts_mix._default_detector.cache_clear()
 
 
 def native(text: str) -> str:
@@ -124,7 +137,11 @@ def test_engine_speaks_mixed_sentences_by_phonemes(monkeypatch) -> None:
     engine = TTSEngine(device="cpu", language_id="it", voice="if_sara")
     pipeline = FakePipeline()
     monkeypatch.setattr(engine, "_get_pipeline", lambda lang, device=None: pipeline)
-    monkeypatch.setattr(engine, "_mix_tools", lambda: (lambda t: (english(t), None), _det()))
+    monkeypatch.setattr(engine, "_english_g2p", lambda: (lambda t: (english(t), None)))
+    picked: list = []
+    monkeypatch.setattr(
+        tts_mix.Detector, "default", classmethod(lambda cls, en=(), it=(): picked.append((en, it)) or _det())
+    )
     monkeypatch.setattr("pawn_core.speech_client.enabled", lambda: False)
 
     wav = engine.synthesize("Faccio il deploy. Ciao a tutti.", language_id="it", secondary_language="en")
@@ -136,6 +153,10 @@ def test_engine_speaks_mixed_sentences_by_phonemes(monkeypatch) -> None:
     engine.synthesize("Faccio il deploy.", language_id="it")
     assert pipeline.tokens == [] and pipeline.plain == ["Faccio il deploy."]
 
+    engine.synthesize("Il code.", language_id="it", secondary_language="en",
+                      secondary_terms=["code"], native_terms=["deploy"])
+    assert picked[-1] == (("code",), ("deploy",))
+
 
 def test_engine_sends_secondary_language_to_sallama(monkeypatch) -> None:
     seen: dict = {}
@@ -146,11 +167,43 @@ def test_engine_sends_secondary_language_to_sallama(monkeypatch) -> None:
     engine = TTSEngine(device="cpu", language_id="it", voice="if_sara")
     assert engine.synthesize("Il deploy.", secondary_language="en") == b"W"
     assert seen["secondary_language"] == "en" and seen["language"] == "it"
+    assert "secondary_terms" not in seen
+    engine.synthesize("Il code.", secondary_language="en", secondary_terms=["code"], native_terms=["x"])
+    assert seen["secondary_terms"] == ["code"] and seen["native_terms"] == ["x"]
     seen.clear()
     engine.synthesize("Ciao.")
     assert "secondary_language" not in seen
 
 
+#: Everyday Italian words the shipped list must not force into English.
+ITALIAN = ["file", "code", "data", "case", "base", "note", "more", "scala", "mobile", "media", "porta",
+           "fine", "male", "come", "sale", "demo", "video", "audio", "state", "stage", "zone", "rate",
+           "mode", "remote", "scale", "replica", "agile", "schema", "invite", "sudo", "parse", "promise",
+           "clone", "retro", "menu", "lambda", "safari", "modem", "monitor", "compose", "ci", "ai", "a"]
+
+
+def test_shipped_list() -> None:
+    assert len(tts_mix.EN_TERMS) > 500
+    assert {"deploy", "pipeline", "database", "meeting", "feedback", "kubernetes"} <= tts_mix.EN_TERMS
+    assert not set(ITALIAN) & tts_mix.EN_TERMS
+    assert not tts_mix.EN_TERMS & IT_KEEP
+
+
+def test_word_lists_layer_shipped_file_then_request(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "terms.txt"
+    path.write_text("code\n!meeting\n", encoding="utf-8")
+    monkeypatch.setenv(tts_mix.TERMS_ENV, str(path))
+    monkeypatch.setattr(tts_mix, "english_lexicon", lambda: frozenset())
+    tts_mix._default_detector.cache_clear()
+    try:
+        det = Detector.default()
+        assert det.is_english("code") and not det.is_english("meeting") and det.is_english("deploy")
+        det = Detector.default(["Meeting"], ["code", "deploy"])  # the request wins
+        assert det.is_english("meeting") and not det.is_english("code") and not det.is_english("deploy")
+    finally:
+        tts_mix._default_detector.cache_clear()
+
+
 @pytest.mark.parametrize("word", sorted(tts_mix.EN_TERMS))
 def test_listed_terms_are_english(word: str) -> None:
-    assert _det().is_english(word)
+    assert Detector.default().is_english(word)
