@@ -728,3 +728,27 @@ def test_decide_ollama_failure_is_502(monkeypatch: pytest.MonkeyPatch) -> None:
     }
     resp = _client().post("/v1/pawn/edge/decide", json=body, headers=AUTH)
     assert resp.status_code == 502 and "not found" in resp.text
+
+
+def test_warm_xtts_voice_speaks_through_xtts(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pawn_core import speech_client
+    from pawn_server.core import narration
+
+    spoken: list[dict] = []
+    monkeypatch.setattr(speech_client, "enabled", lambda: True)
+    monkeypatch.setattr(
+        narration, "speak_text", lambda cfg, text, **kw: spoken.append({"text": text, **kw}) or (b"", 0.0, "", "", "")
+    )
+    monkeypatch.setattr(api_server, "_get_tts_engine", lambda cfg: pytest.fail("Kokoro must not load"))
+    cfg = _cfg()
+    cfg.tts = SimpleNamespace(xtts=SimpleNamespace(enabled=True, speaker=""))
+    with _client(cfg) as client:
+        resp = client.post(
+            "/v1/pawn/edge/warm", json={"parts": ["tts"], "voice": "xtts:@Ana Florence"}, headers=AUTH
+        )
+        assert resp.status_code == 200
+        deadline = time.monotonic() + 3
+        while not spoken and time.monotonic() < deadline:
+            time.sleep(0.02)
+    assert spoken and spoken[0]["voice"] == "xtts:@Ana Florence"
+    assert spoken[0]["lang"] == "it"

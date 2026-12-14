@@ -987,6 +987,17 @@ FIELDS: list[SettingField] = [
         apply="restart",
     ),
     SettingField(
+        "models.tts_secondary_language",
+        "English words in replies",
+        "speech",
+        "enum",
+        "en: on /v1/audio/speech (the assistant's replies) Kokoro says English words "
+        "inside Italian (or other) text as English, e.g. deploy, timeout. Extra words: "
+        "a file named by $PAWN_TTS_MIX_TERMS where Kokoro runs. Empty: off.",
+        choices=["", "en"],
+        nullable=True,
+    ),
+    SettingField(
         "models.tts_device",
         "Kokoro device",
         "speech",

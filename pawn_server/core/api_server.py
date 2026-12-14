@@ -256,10 +256,13 @@ class SpeechRequest(BaseModel):
 
     model: str
     input: str
-    voice: str = "alloy"  # accepted for OpenAI compat; ignored
+    voice: str = "alloy"  # OpenAI alias, Kokoro id, or "xtts:<voice>" (XTTS-v2 on sallama)
     response_format: str = "wav"  # wav | mp3 | opus | aac | flac | pcm
     speed: float = 1.0  # 0.25 – 4.0
     language: Optional[str] = None  # BCP-47 code, e.g. "en", "it", "fr"; falls back to config
+    # "en": English words in non-English text said as English (Kokoro);
+    # falls back to models.tts_secondary_language; "" turns it off.
+    secondary_language: Optional[str] = None
 
 
 class JobCreateRequest(BaseModel):
@@ -732,6 +735,36 @@ def _get_tts_engine(cfg: Any) -> Any:
                     voice=cfg.tts_voice,
                 )
     return _tts_engine
+
+
+def _check_xtts_speech(cfg: Any) -> None:
+    """422 unless an ``xtts:`` voice can be spoken in real time: XTTS enabled
+    and run by sallama (``models.speech_server``). The in-process fallback
+    starts a worker and loads the model per job, far too slow for a reply."""
+    from pawn_core import speech_client  # noqa: PLC0415
+    from pawn_core import tts_engines as te  # noqa: PLC0415
+
+    if not te.xtts_enabled(cfg):
+        raise HTTPException(status_code=422, detail="xtts is off; set tts.xtts.enabled: true")
+    if not speech_client.enabled():
+        raise HTTPException(
+            status_code=422, detail="xtts voices on /v1/audio/speech need models.speech_server (sallama)"
+        )
+
+
+def _speak_xtts(cfg: Any, text: str, language: Optional[str], voice: str) -> bytes:
+    """WAV (24 kHz mono) of *text* with an ``xtts:`` voice (``xtts:@Ana Florence``
+    built-in, ``xtts:davide`` cloned), through sallama's ``tts/xtts-v2``.
+    ``speed`` does not apply: XTTS has no rate control."""
+    from pawn_server.core import narration  # noqa: PLC0415
+
+    if not text or not text.strip():
+        raise ValueError("Input text must not be empty.")
+    try:
+        wav, *_ = narration.speak_text(cfg, text, lang=language or "", voice=voice)
+    except narration.NarrationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return wav
 
 
 def _require_token(
@@ -1356,6 +1389,9 @@ async def audio_speech(
     ``voice`` accepts OpenAI aliases (``"alloy"``, ``"echo"`` …) or native
     Kokoro IDs (``"af_heart"``, ``"am_echo"`` …); defaults to
     ``models.tts_voice``.  ``model`` is accepted for OpenAI compat but ignored.
+    An ``xtts:`` voice (``"xtts:@Ana Florence"``, ``"xtts:davide"``) is spoken
+    by XTTS-v2 on sallama instead (needs ``tts.xtts.enabled`` and
+    ``models.speech_server``); it ignores ``speed``.
 
     ``response_format`` controls audio encoding:
 
@@ -1370,20 +1406,37 @@ async def audio_speech(
     loop = asyncio.get_running_loop()
     _schedule_tts_idle_reset(loop, cfg.tts_idle_timeout_minutes * 60)
 
+    from pawn_core import speech_client  # noqa: PLC0415
+    from pawn_core import tts_engines as te  # noqa: PLC0415
+
+    voice_engine, _ = te.parse_voice(body.voice)
+    if voice_engine == "xtts":
+        _check_xtts_speech(cfg)
+
+    second = (
+        body.secondary_language
+        if body.secondary_language is not None
+        else getattr(cfg, "tts_secondary_language", "")
+    )
+
     try:
-        engine = _get_tts_engine(cfg)
-        from pawn_core import speech_client  # noqa: PLC0415
+        engine = None if voice_engine == "xtts" else _get_tts_engine(cfg)
 
         def speak() -> bytes:
             with speech_client.interactive():  # replies someone waits for (edge assistant)
+                if engine is None:
+                    return _speak_xtts(cfg, body.input, body.language or cfg.tts_language, body.voice)
                 return engine.synthesize(
                     body.input,
                     speed=body.speed,
                     language_id=body.language or cfg.tts_language,
                     voice=body.voice,
+                    secondary_language=second or None,
                 )
 
         wav_bytes: bytes = await loop.run_in_executor(None, speak)
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.error("TTS synthesis error: %s", exc, exc_info=True)
         raise HTTPException(status_code=500, detail=f"Speech synthesis failed: {exc}") from exc

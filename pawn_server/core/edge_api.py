@@ -99,6 +99,9 @@ class WarmRequest(BaseModel):
     models: list[str] = Field(default_factory=list)
     # Whisper size or ``parakeet`` for ``asr``; empty → edge.asr_model.
     asr_model: Optional[str] = None
+    # The voice replies will use; an ``xtts:`` voice warms XTTS-v2 in sallama
+    # instead of Kokoro. Empty → models.tts_voice.
+    voice: Optional[str] = None
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -828,11 +831,20 @@ def build_router(
             complete(messages=[{"role": "user", "content": "ok"}], max_tokens=1, **kwargs)
             logger.info("edge warm: %s ready", model_id or "(background)")
 
-    def _warm_tts(cfg: Any, _body: WarmRequest) -> None:
+    def _warm_tts(cfg: Any, body: WarmRequest) -> None:
+        from pawn_core import speech_client  # noqa: PLC0415
+        from pawn_core import tts_engines as te  # noqa: PLC0415
+
+        if te.parse_voice(body.voice)[0] == "xtts":
+            if te.xtts_enabled(cfg) and speech_client.enabled():
+                from pawn_server.core import narration  # noqa: PLC0415
+
+                with speech_client.interactive():
+                    narration.speak_text(cfg, "Ok, ci sono.", lang=getattr(cfg, "tts_language", "") or "", voice=body.voice or "")
+            return
         if get_tts_engine is None:
             return
         engine = get_tts_engine(cfg)
-        from pawn_core import speech_client  # noqa: PLC0415
 
         if speech_client.enabled():  # load Kokoro in sallama, where replies are spoken
             with speech_client.interactive():

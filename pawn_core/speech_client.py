@@ -238,13 +238,21 @@ def warm_command(size: str) -> None:
 
 
 def synthesize(
-    text: str, voice: str, speed: float = 1.0, language: Optional[str] = None, model: str = "tts/kokoro"
+    text: str,
+    voice: str,
+    speed: float = 1.0,
+    language: Optional[str] = None,
+    model: str = "tts/kokoro",
+    secondary_language: Optional[str] = None,
 ) -> bytes:
     """WAV bytes (24 kHz mono) from the server's Kokoro (on the batch device
-    unless called inside :func:`interactive`)."""
+    unless called inside :func:`interactive`). ``secondary_language="en"``:
+    English words in the text are said as English (pawn_core.tts_mix)."""
     body = {"model": model, "input": text, "voice": voice, "speed": speed, "response_format": "wav"}
     if language:
         body["language"] = language
+    if secondary_language:
+        body["secondary_language"] = secondary_language
     return _post("/v1/audio/speech", json=body).content
 
 

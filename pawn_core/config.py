@@ -53,6 +53,9 @@ class ModelsConfig(BaseModel):
     model_idle_timeout_minutes: float = 10.0
     tts_language: str = "en"  # BCP-47 code, e.g. "en", "it", "fr"
     tts_voice: str = "af_heart"  # Kokoro voice ID or OpenAI alias
+    # "en": on /v1/audio/speech (the edge assistant's replies), English words
+    # in non-English text are said as English (pawn_core.tts_mix). Kokoro only.
+    tts_secondary_language: Optional[str] = None
     tts_device: Optional[str] = (
         None  # None → fall back to global device.type; use "cpu" if CUDA unavailable
     )

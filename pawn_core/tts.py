@@ -37,6 +37,9 @@ _DEFAULT_SAMPLE_RATE = 24000  # Kokoro native output rate
 # them), synthesise on CPU for this long before looking at the GPUs again.
 _CPU_FALLBACK_SECONDS = 600.0
 
+# Kokoro reads at most 510 phoneme tokens at once.
+_MAX_PHONEMES = 500
+
 # Free memory a GPU needs before Kokoro is loaded there: weights, CUDA
 # context and decoder activations come to roughly 1.5-2 GiB.
 _MIN_FREE_MIB = 1536
@@ -121,6 +124,14 @@ _VOICE_MAP: Dict[str, str] = {
 }
 
 
+def mix_language(lang_code: str, secondary_language: Optional[str]) -> Optional[str]:
+    """``"en"`` when English words should be mixed into *lang_code* speech."""
+    second = (secondary_language or "").strip().lower().replace("_", "-").split("-")[0]
+    if second == "en" and lang_code not in ("a", "b"):
+        return "en"
+    return None
+
+
 class TTSEngine:
     """Wraps Kokoro :class:`KPipeline` for text-to-speech synthesis.
 
@@ -154,6 +165,7 @@ class TTSEngine:
         self._gpu_device: Optional[str] = None
         self._cpu_fallback_until = 0.0
         self._lock = threading.Lock()
+        self._mix: Dict[str, object] = {}  # lang → English G2P / detector (tts_mix)
 
     # ------------------------------------------------------------------
     # Properties
@@ -191,13 +203,53 @@ class TTSEngine:
                 logger.info("Kokoro pipeline lang_code=%s ready", lang_code)
             return self._pipelines[key]
 
-    def _run(self, lang_code: str, device: str, text: str, voice_id: str, speed: float) -> list:
+    def _run(
+        self, lang_code: str, device: str, text: str, voice_id: str, speed: float, mix: Optional[str] = None
+    ) -> list:
         pipeline = self._get_pipeline(lang_code, device)
+        if mix:
+            return self._run_mixed(pipeline, text, voice_id, speed)
         return [
             result.audio
             for result in pipeline(text, voice=voice_id, speed=speed)  # type: ignore[operator]
             if result.audio is not None
         ]
+
+    def _mix_tools(self) -> Tuple[object, object]:
+        """``(english_g2p, detector)``, built once (misaki's English G2P, no model)."""
+        if "en" not in self._mix:
+            with self._lock:
+                if "en" not in self._mix:
+                    from misaki import en  # noqa: PLC0415
+                    from misaki.espeak import EspeakFallback  # noqa: PLC0415
+
+                    from pawn_core.tts_mix import Detector  # noqa: PLC0415
+
+                    g2p = en.G2P(trf=False, british=False, fallback=EspeakFallback(british=False))
+                    self._mix["en"] = (g2p, Detector.default())
+        return self._mix["en"]  # type: ignore[return-value]
+
+    def _run_mixed(self, pipeline: object, text: str, voice_id: str, speed: float) -> list:
+        """Speak *text* with English words phonemized as English (tts_mix),
+        one sentence at a time; a sentence too long for Kokoro goes the plain way."""
+        from pawn_core.tts_mix import mixed_phonemes, sentences  # noqa: PLC0415
+
+        en_g2p, detector = self._mix_tools()
+        native = lambda t: pipeline.g2p(t)[0] or ""  # type: ignore[attr-defined]  # noqa: E731
+        english = lambda t: en_g2p(t)[0] or ""  # type: ignore[operator]  # noqa: E731
+        audio: list = []
+        for sentence in sentences(text):
+            spans = detector.spans(sentence)  # type: ignore[attr-defined]
+            if spans:
+                ps = mixed_phonemes(sentence, spans, native, english)
+                if 0 < len(ps) <= _MAX_PHONEMES:
+                    results = pipeline.generate_from_tokens(tokens=ps, voice=voice_id, speed=speed)  # type: ignore[attr-defined]
+                    audio.extend(r.audio for r in results if r.audio is not None)
+                    continue
+            audio.extend(
+                r.audio for r in pipeline(sentence, voice=voice_id, speed=speed) if r.audio is not None  # type: ignore[operator]
+            )
+        return audio
 
     def _drop_device(self, device: str) -> None:
         """Free the pipelines on *device* (after an OOM) so others get the memory."""
@@ -246,6 +298,7 @@ class TTSEngine:
         speed: float = 1.0,
         language_id: Optional[str] = None,
         voice: Optional[str] = None,
+        secondary_language: Optional[str] = None,
     ) -> bytes:
         """Convert *text* to speech and return raw WAV bytes (24 000 Hz, mono).
 
@@ -261,6 +314,10 @@ class TTSEngine:
         voice:
             Voice identifier — OpenAI name or native Kokoro ID.  Falls back to
             the engine's default when ``None``.
+        secondary_language:
+            ``"en"``: English words inside non-English text are spoken with
+            English phonemes (:mod:`pawn_core.tts_mix`). Ignored for English
+            text and for other values.
 
         Returns
         -------
@@ -277,15 +334,17 @@ class TTSEngine:
 
         if speech_client.enabled():
             return speech_client.synthesize(
-                text, voice or self.voice, speed=speed, language=language_id or self.language_id
+                text, voice or self.voice, speed=speed, language=language_id or self.language_id,
+                secondary_language=secondary_language,
             )
 
         lang_code = self._resolve_lang(language_id or self.language_id)
         voice_id = self._resolve_voice(voice or self.voice)
+        mix = mix_language(lang_code, secondary_language)
         if not self.device.startswith("cuda"):
-            chunks = self._run(lang_code, self.device, text, voice_id, speed)
+            chunks = self._run(lang_code, self.device, text, voice_id, speed, mix)
         else:
-            chunks = self._run_cuda(lang_code, text, voice_id, speed)
+            chunks = self._run_cuda(lang_code, text, voice_id, speed, mix)
         if not chunks:
             raise RuntimeError("Kokoro pipeline produced no audio output.")
 
@@ -294,16 +353,18 @@ class TTSEngine:
         sf.write(buf, audio_np, _DEFAULT_SAMPLE_RATE, format="WAV")
         return buf.getvalue()
 
-    def _run_cuda(self, lang_code: str, text: str, voice_id: str, speed: float) -> list:
+    def _run_cuda(
+        self, lang_code: str, text: str, voice_id: str, speed: float, mix: Optional[str] = None
+    ) -> list:
         """Run on a GPU, moving to another GPU and then to CPU on out-of-memory."""
         if time.monotonic() < self._cpu_fallback_until:
-            return self._run(lang_code, "cpu", text, voice_id, speed)
+            return self._run(lang_code, "cpu", text, voice_id, speed, mix)
 
         tried: List[str] = []
         device = self._gpu_device or self._pick_gpu()
         while device is not None:
             try:
-                chunks = self._run(lang_code, device, text, voice_id, speed)
+                chunks = self._run(lang_code, device, text, voice_id, speed, mix)
                 self._gpu_device = device
                 return chunks
             except Exception as exc:
@@ -320,7 +381,7 @@ class TTSEngine:
             )
         self._gpu_device = None
         self._cpu_fallback_until = time.monotonic() + _CPU_FALLBACK_SECONDS
-        return self._run(lang_code, "cpu", text, voice_id, speed)
+        return self._run(lang_code, "cpu", text, voice_id, speed, mix)
 
     def unload(self) -> None:
         """Release all cached pipeline weights from GPU/CPU memory.
