@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from pawn_core import tts_mix
-from pawn_core.tts import TTSEngine, mix_language
+from pawn_core.tts import TTSEngine, flowing_text, mix_language
 from pawn_core.tts_mix import IT_KEEP, Detector, load_terms, mixed_phonemes, sentences
 
 LEXICON = {"deploy", "log", "build", "load", "balancer", "rollback", "release", "per", "con", "come",
@@ -207,3 +207,35 @@ def test_word_lists_layer_shipped_file_then_request(tmp_path, monkeypatch) -> No
 @pytest.mark.parametrize("word", sorted(tts_mix.EN_TERMS))
 def test_listed_terms_are_english(word: str) -> None:
     assert Detector.default().is_english(word)
+
+
+@pytest.mark.parametrize(
+    "text, lang, expected",
+    [
+        ("Un file è, in pratica, un blocco.", "i", "Un file è in pratica un blocco."),
+        ('Il computer "memorizza" qualcosa.', "i", "Il computer memorizza qualcosa."),
+        ("Lo chiamano «backup», cioè copia.", "i", "Lo chiamano backup cioè copia."),
+        ("Costa 3,5 euro, più IVA.", "i", "Costa 3,5 euro più IVA."),  # decimal comma stays
+        ("Un'immagine, un programma — non c'è differenza: ok.", "i", "Un'immagine un programma — non c'è differenza: ok."),
+        ("Ciao, mondo,", "e", "Ciao mondo"),
+        ('Hello, "world".', "a", 'Hello, "world".'),  # English pauses well: unchanged
+        ("Hello, world.", "b", "Hello, world."),
+    ],
+)
+def test_flowing_text(text: str, lang: str, expected: str) -> None:
+    assert flowing_text(text, lang) == expected
+
+
+def test_engine_reads_italian_without_clause_commas(monkeypatch) -> None:
+    engine = TTSEngine(device="cpu", language_id="it", voice="if_sara")
+    pipeline = FakePipeline()
+    monkeypatch.setattr(engine, "_get_pipeline", lambda lang, device=None: pipeline)
+    monkeypatch.setattr(engine, "_english_g2p", lambda: (lambda t: (english(t), None)))
+    monkeypatch.setattr(tts_mix.Detector, "default", classmethod(lambda cls, en=(), it=(): _det()))
+    monkeypatch.setattr("pawn_core.speech_client.enabled", lambda: False)
+
+    engine.synthesize('Ciao, il "timer" va.', language_id="it")
+    assert pipeline.plain == ["Ciao il timer va."]
+
+    engine.synthesize("Faccio il deploy, poi esco.", language_id="it", secondary_language="en")
+    assert pipeline.tokens == ["<faccio> <il> [deploy] <poi> <esco> <.>"]

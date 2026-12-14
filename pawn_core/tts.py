@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import io
 import logging
+import re
 import threading
 import time
 import subprocess
@@ -132,6 +133,20 @@ def mix_language(lang_code: str, secondary_language: Optional[str]) -> Optional[
     return None
 
 
+_CLAUSE_COMMA = re.compile(r",(?=\s|$)")
+_DOUBLE_QUOTES = re.compile(r"[\"“”„«»]")
+
+
+def flowing_text(text: str, lang_code: str) -> str:
+    """*text* as Kokoro reads it best in a non-English language: no clause
+    commas (its espeak-based voices end the sentence at a comma and start
+    over) and no double quotes (a pause around the quoted word). Decimal
+    commas ("3,5") and apostrophes stay; English (a/b) is unchanged."""
+    if lang_code in ("a", "b"):
+        return text
+    return _DOUBLE_QUOTES.sub("", _CLAUSE_COMMA.sub("", text))
+
+
 class TTSEngine:
     """Wraps Kokoro :class:`KPipeline` for text-to-speech synthesis.
 
@@ -207,6 +222,7 @@ class TTSEngine:
         self, lang_code: str, device: str, text: str, voice_id: str, speed: float, mix: Optional[tuple] = None
     ) -> list:
         pipeline = self._get_pipeline(lang_code, device)
+        text = flowing_text(text, lang_code)
         if mix:
             return self._run_mixed(pipeline, text, voice_id, speed, mix)
         return [
