@@ -127,7 +127,9 @@ async def run_agent_turn(
         run_writes.install(cfg)
 
         with (
-            lineage_env(run_id, depth=depth, event_id=event_id or run_id),
+            lineage_env(
+                run_id, depth=depth, event_id=event_id or run_id, model=recorded or chosen
+            ),
             usage_scope(
                 source=source,
                 purpose="agent_turn",

@@ -20,9 +20,33 @@ from pawn_agent.utils.config import AgentConfig, load_config
 def load_agent_config(config_path: Optional[str] = None) -> AgentConfig:
     """Load config; prefer explicit --config, else cwd yaml / env defaults."""
     cfg = load_config(config_path)
+    _apply_parent_model(cfg)
     _install_usage(cfg)
     _install_run_writes(cfg)
     return cfg
+
+
+def _apply_parent_model(cfg: AgentConfig) -> None:
+    """Run on the calling turn's model (``PAWN_PARENT_MODEL``) rather than the yaml default.
+
+    A tool that calls an LLM itself would otherwise make a local model server unload the
+    turn's model to load another one, and back, for every call.
+    """
+    import os  # noqa: PLC0415
+
+    model = (os.environ.get("PAWN_PARENT_MODEL") or "").strip()
+    if not model:
+        return
+    try:
+        from pawn_agent.utils.model_catalog import (  # noqa: PLC0415
+            apply_model_selection,
+            catalog_model_or_none,
+        )
+
+        if catalog_model_or_none(cfg, model):
+            apply_model_selection(cfg, model)
+    except Exception:  # noqa: BLE001 - keep the default model
+        pass
 
 
 def _install_usage(cfg: AgentConfig) -> None:

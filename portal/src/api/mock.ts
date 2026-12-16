@@ -1365,7 +1365,7 @@ export class MockApi implements PortalApi {
       }
       list.push(reply);
       chat.last_message_at = nowIso();
-      h.onMessage?.({ id: reply.id, seq: reply.seq, role: "assistant" });
+      h.onMessage?.({ id: reply.id, seq: reply.seq, role: "assistant", model: reply.model });
       if (list.length === 2 && chat.title_auto !== false) {
         // Mimic background auto-naming after the first answer.
         await sleep(500, signal);

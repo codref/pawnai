@@ -498,7 +498,7 @@ export interface VaultEvents {
 export interface ChatStreamHandlers {
   onProgress?: (text: string, kind?: string) => void;
   onAnswer?: (content: string) => void;
-  onMessage?: (msg: { id: string; seq: number; role: string }) => void;
+  onMessage?: (msg: { id: string; seq: number; role: string; model?: string | null }) => void;
   onFiles?: (paths: string[], runId: string | null) => void;
   onJob?: (job: Record<string, unknown>) => void;
   /** Auto-naming changed the chat's title / tags after the answer. */

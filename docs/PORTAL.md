@@ -59,6 +59,8 @@ The **Resources** strip under the chat header (`ResourceDock.vue`, next to the p
 
 ### Archiving messages
 
+Each answer's time line also names the model that wrote it (`gemma4:26b`, full catalog id in the tooltip). The composer's picker is only what your next message will use. Turns store `portal_messages.model` (the requested id, else the background model); messages without one (voice mirrors, older turns) show the model their `agent_runs` row recorded, looked up by `run_id` when the chat is served.
+
 Long chats (a pulse that posts into a chat every hour, say) can archive their old part. In the composer, `/archive 2026-12-01` hides every message created before that day (your local midnight); `/archive 30d` or `/archive 2w` hides those older than that; `/unarchive` brings them all back. The commands run in the portal and never start a model turn. Archived messages get `portal_messages.archived_at` (migration 0058) and are left out of `GET /v1/portal/chats/{id}` unless `?include_archived=true`; the response carries `archived_messages` and `archived_until`, and the chat shows a bar ("N archived messages") with **Show** / **Hide** / **Unarchive**. Search still finds them (hits are marked `archived`); opening such a hit reveals the archived part and scrolls to the message. API: `POST /v1/portal/chats/{id}/archive {before}` (`YYYY-MM-DD`, ISO timestamp, or `Nd`/`Nw`) and `POST …/unarchive`. Archiving only changes what the portal shows: the agent's own memory of the conversation (sallm) is untouched.
 
 ## Link preview

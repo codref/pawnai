@@ -3653,6 +3653,13 @@ async def pawn_voice(body: PawnVoiceRequest, cfg: Any = Depends(_get_cfg)) -> St
                 yield _sse_event("error", {"message": data})
             elif event == "result":
                 run_id = data.run_id
+                logger.info(
+                    "pawn voice %r: run %s access=%s model=%s",
+                    conversation,
+                    run_id,
+                    voice.access,
+                    used["model"] or "(background)",
+                )
                 speech, screen, controls = split_voice_reply(
                     voice_answer_body(data.response or ""),
                     lang[:2],
@@ -3678,6 +3685,7 @@ async def pawn_voice(body: PawnVoiceRequest, cfg: Any = Depends(_get_cfg)) -> St
                     answer=speech,
                     display=screen or None,
                     run_id=run_id,
+                    model=used["model"] or None,
                 )
         done: dict[str, Any] = {
             "conversation": conversation,

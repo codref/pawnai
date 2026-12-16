@@ -225,6 +225,7 @@ export function dispatchChatEvent(ev: SseEvent, h: ChatStreamHandlers): void {
         id: String(data.id ?? ""),
         seq: Number(data.seq ?? 0),
         role: String(data.role ?? ""),
+        model: data.model ? String(data.model) : null,
       });
       break;
     case "files":

@@ -253,3 +253,15 @@ def test_expired_blacklist_is_purged(dsn: str) -> None:
     engine.dispose()
     assert not is_ip_blacklisted(dsn, "198.51.100.1")
     assert list_ip_blacklist(dsn) == []
+
+
+def test_not_found_with_valid_token_never_counted(client: TestClient, dsn: str) -> None:
+    # A portal page asking for many pruned pulse events must not lock its user out.
+    authed = {"Authorization": "Bearer tok"}
+    for i in range(10):
+        assert client.get(f"/no-such-path-{i}", headers=authed).status_code == 404
+    assert not is_ip_blacklisted(dsn, "testclient")
+    wrong = {"Authorization": "Bearer nope"}
+    for i in range(3):
+        client.get(f"/no-such-path-{i}", headers=wrong)
+    assert is_ip_blacklisted(dsn, "testclient")

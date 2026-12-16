@@ -98,6 +98,9 @@ def build_pawn_clitools() -> dict[str, CliTool]:
         "session_analyze": CliTool(
             name="session_analyze",
             argv=_cli_argv("session_analyze.py"),
+            # One LLM pass over a whole transcript: a long session on a local model
+            # takes minutes, not the default 60 s.
+            timeout=240,
             summary=(
                 "Run the standard structured session analysis and persist it "
                 "to the database. "

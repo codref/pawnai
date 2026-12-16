@@ -110,7 +110,11 @@ assistants: GET /v1/assistants/wake/models/current → download when the sha256 
 Each voice turn appends the user message and the answer (with any `display`
 text) to a portal chat whose `conversation_key` is the `voice:` key. The
 chat sits in the `Voice` folder and is tagged `voice` plus the device name.
-After a hand-off the same chat continues. Set
+After a hand-off the same chat continues. Both messages carry
+`context.origin = {source: "voice", device, access}`, where `access` is the
+level that turn ran with (`chat` | `full`). The `voice_threads` row keeps
+only the latest turn's, and the server log has one
+`pawn voice … access=… model=…` line per turn. Set
 `devices.mirror_voice_to_portal: false` to turn this off. If the mirror
 fails, the error is logged and the voice turn is unaffected.
 

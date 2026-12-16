@@ -77,6 +77,8 @@ interface UiMessage {
   note?: string;
   archived?: boolean;
   created_at?: string | null;
+  /** Catalog id that answered (assistant messages). */
+  model?: string | null;
 }
 
 let localSeq = 0;
@@ -132,7 +134,14 @@ function toUi(m: ChatDetail["messages"][number]): UiMessage {
     context: m.context ?? {},
     archived: !!m.archived,
     created_at: m.created_at,
+    model: m.model,
   };
+}
+
+/** "ollama@gemma4:26b" → "gemma4:26b"; the full id is in the tooltip. */
+function modelLabel(id: string): string {
+  const at = id.indexOf("@");
+  return at >= 0 ? id.slice(at + 1) : id;
 }
 
 // ── time stamps ──────────────────────────────────────────────────────────
@@ -486,6 +495,7 @@ async function send(attached: File[] = []): Promise<void> {
             r.id = m.id;
             r.seq = m.seq;
             r.created_at = new Date().toISOString();
+            r.model = m.model ?? null;
             release();
           }
         },
@@ -902,6 +912,9 @@ onBeforeUnmount(() => {
             <div v-if="m.created_at" class="msg-time" :class="{ 'text-right': m.role === 'user' }">
               {{ stampOf(m) }}
               <q-tooltip :delay="500">{{ fullTime(m.created_at) }}</q-tooltip>
+              <template v-if="m.role === 'assistant' && m.model">
+                · <span class="msg-model">{{ modelLabel(m.model) }}<q-tooltip :delay="500">Answered by {{ m.model }}</q-tooltip></span>
+              </template>
             </div>
             <div v-if="m.role === 'user'" class="bubble-user">
               <div class="user-text" data-pawn-anchor-root>{{ m.content }}</div>
@@ -1057,6 +1070,9 @@ onBeforeUnmount(() => {
 .user-text {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.msg-model {
+  font-family: var(--pawn-mono, monospace);
 }
 .bubble-assistant {
   position: relative;

@@ -248,6 +248,41 @@ def _message_out(msg: PortalMessage) -> dict[str, Any]:
     }
 
 
+def _background_model(cfg: Any) -> Optional[str]:
+    """The catalog id a turn without a model ran on (best effort)."""
+    try:
+        from pawn_agent.utils.model_catalog import get_background_model  # noqa: PLC0415
+
+        return get_background_model(cfg) or None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _messages_out(db: Session, msgs: list[PortalMessage]) -> list[dict[str, Any]]:
+    """Serialized messages; an assistant message with no ``model`` gets the one its agent run
+    recorded (voice mirrors and turns on the background model never stored it)."""
+    out = [_message_out(m) for m in msgs]
+    missing = {m.run_id for m in msgs if m.role == "assistant" and m.run_id and not m.model}
+    if not missing:
+        return out
+    try:
+        from pawn_agent.utils.db import AgentRun  # noqa: PLC0415
+
+        with db.begin_nested():
+            run_models = dict(
+                db.execute(
+                    select(AgentRun.id, AgentRun.model).where(AgentRun.id.in_(missing))
+                ).all()
+            )
+    except Exception as exc:  # noqa: BLE001 - no agent_runs table: leave models empty
+        logger.debug("portal: run models not looked up: %s", exc)
+        return out
+    for item in out:
+        if not item["model"] and item["role"] == "assistant" and item["run_id"]:
+            item["model"] = run_models.get(item["run_id"]) or None
+    return out
+
+
 def _folder_out(folder: PortalChatFolder) -> dict[str, Any]:
     return {
         "id": folder.id,
@@ -1331,10 +1366,10 @@ class PortalMirrorHooks:
             content,
             context=ctx,
             run_id=run_id,
-            model=(self.body.model or "").strip() or None,
+            model=(self.body.model or "").strip() or _background_model(self.cfg),
         )
         events: list[tuple[str, dict]] = [
-            ("message", {"id": msg.id, "seq": msg.seq, "role": "assistant"})
+            ("message", {"id": msg.id, "seq": msg.seq, "role": "assistant", "model": msg.model})
         ]
         try:
             update = await asyncio.wait_for(
@@ -1547,7 +1582,7 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
             msgs = _messages(db, chat_id, archived=include_archived)
             side = list(db.scalars(select(PortalChat).where(PortalChat.parent_chat_id == chat_id)))
             out = _chat_out(chat, message_count=len(msgs))
-            out["messages"] = [_message_out(m) for m in msgs]
+            out["messages"] = _messages_out(db, msgs)
             out.update(_archive_state(db, chat_id))
             out["side_chats"] = [_chat_out(c) for c in side]
             out["pulse_count"] = _pulse_count(db, chat)
@@ -1589,7 +1624,7 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
             chat = _get_chat(db, chat_id)
             msgs = [m for m in _messages(db, chat_id) if m.seq > after_seq]
             return {
-                "data": [_message_out(m) for m in msgs],
+                "data": _messages_out(db, msgs),
                 "last_message_at": _iso(chat.last_message_at),
             }
 
