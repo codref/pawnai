@@ -24,6 +24,8 @@ class AgentRunResult:
 
     run_id: str
     response: str
+    # Catalog id the turn ran on (what ``agent_runs.model`` records).
+    model: Optional[str] = None
 
 
 async def run_agent_turn(
@@ -116,7 +118,7 @@ async def run_agent_turn(
         if images and not model_is_vision(effective_cfg, recorded or chosen):
             reply = vision_refusal(source)
             update_agent_run(cfg.db_dsn, run_id, "completed", response=reply)
-            return AgentRunResult(run_id=run_id, response=reply)
+            return AgentRunResult(run_id=run_id, response=reply, model=recorded or chosen or None)
 
         vault_paths: list[str] = []
         turn_prompt = await _with_pulse_brief(cfg, session_id, prompt)
@@ -155,7 +157,7 @@ async def run_agent_turn(
             except ImageRejected as exc:
                 reply = str(exc)
                 update_agent_run(cfg.db_dsn, run_id, "completed", response=reply)
-                return AgentRunResult(run_id=run_id, response=reply)
+                return AgentRunResult(run_id=run_id, response=reply, model=recorded or chosen or None)
         update_agent_run(cfg.db_dsn, run_id, "completed", response=reply)
         # The journal sees every tool's writes; the stdout parse is the fallback.
         journaled = await asyncio.to_thread(run_writes.keys_for_run, cfg.db_dsn, run_id)
@@ -165,7 +167,7 @@ async def run_agent_turn(
         # Optional Phase-4 hook: propose People/ facts from interactive chat.
         if source in {"matrix", "api", "cli", "chat"} and prompt:
             await _maybe_propose_people_from_chat(cfg, prompt, session_id or run_id)
-        return AgentRunResult(run_id=run_id, response=reply)
+        return AgentRunResult(run_id=run_id, response=reply, model=recorded or chosen or None)
     except Exception as exc:
         update_agent_run(cfg.db_dsn, run_id, "failed", error=str(exc))
         raise

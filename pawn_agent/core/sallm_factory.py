@@ -113,6 +113,10 @@ def build_sallm_agent(
     )
 
     compiled = load_profile_from_config(selection.profile)
+    native = getattr(selection, "native_tools", None)
+    if compiled is not None and native is not None:
+        # Catalog ``native_tools`` wins over the profile's ``budgets.native_run_tool``.
+        compiled.budgets = {**compiled.budgets, "native_run_tool": bool(native)}
 
     logger.debug(
         "Building sallm Agent conversation_id=%r model=%s api_base=%s state_dir=%s profile=%s",

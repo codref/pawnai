@@ -140,6 +140,11 @@ class ProviderModelConfig(BaseModel):
     model: Optional[str] = None
     # Chat turns may attach images only when this is true.
     vision: bool = False
+    # Offer the model sallm's native ``run`` function (provider-side tool calling) instead of
+    # describing tools only as text. Turn on for models trained on their own call format
+    # (Qwen / Bonsai on Ollama) that otherwise mix ``<tool_call>`` markup into ```run blocks.
+    # None keeps the profile's ``budgets.native_run_tool``.
+    native_tools: Optional[bool] = None
     # Optional price per 1M tokens (any currency) for the Usage & analytics page.
     price_input: Optional[float] = None
     price_output: Optional[float] = None

@@ -50,6 +50,8 @@ class ModelSelection:
     reasoning: Optional[str] = None
     # OpenRouter only. ``balanced`` | ``nitro`` | ``floor`` | ``exacto``.
     route: Optional[str] = None
+    # Catalog ``native_tools``: overrides the profile's ``native_run_tool`` when set.
+    native_tools: Optional[bool] = None
 
 
 @dataclass(frozen=True)
@@ -68,6 +70,7 @@ class CatalogEntry:
     vision: bool = False
     price_input: Optional[float] = None
     price_output: Optional[float] = None
+    native_tools: Optional[bool] = None
 
     def selection(self) -> ModelSelection:
         return ModelSelection(
@@ -80,6 +83,7 @@ class CatalogEntry:
             provider=self.provider,
             reasoning=self.reasoning,
             route=self.route,
+            native_tools=self.native_tools,
         )
 
 
@@ -539,6 +543,7 @@ def _catalog_from_providers(cfg: Any, providers: dict[str, Any]) -> list[Catalog
                     vision=bool(getattr(item, "vision", False)),
                     price_input=getattr(item, "price_input", None),
                     price_output=getattr(item, "price_output", None),
+                    native_tools=getattr(item, "native_tools", None),
                 )
             )
     if not entries:
