@@ -1173,6 +1173,9 @@ async def chat_completions(
         cfg, _last_user_message(messages), registry=_sallm_registry
     )
     if resolved.mode == "reply":
+        _sallm_registry.note_exchange(
+            session_id, _last_user_message(messages), resolved.text, cfg
+        )
         if req.stream:
             return StreamingResponse(
                 _stream_sse(resolved.text, req.model), media_type="text/event-stream"
@@ -3229,6 +3232,7 @@ def pawn_chat_stream(
 
         resolved = await resolve_chat_message(cfg, message, registry=_sallm_registry)
         if resolved.mode == "reply":
+            _sallm_registry.note_exchange(conversation, message, resolved.text, cfg)
             async for chunk in _answer(resolved.text):
                 yield chunk
             yield _sse_event("done", {"conversation": conversation})

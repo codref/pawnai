@@ -21,6 +21,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Command replies kept in chat memory are cut here (``/inbox`` can be long).
+_EXCHANGE_REPLY_MAX = 4000
+
 
 def _agent_fingerprint(cfg: AgentConfig, voice: "Optional[VoiceProfile]" = None) -> tuple:
     """Fields that require a new sallm Agent when they change."""
@@ -341,11 +344,35 @@ class SallmChatSession:
             return "\n".join(tool_lines) + "\n\n" + answer
         return answer
 
+    def record_exchange(self, user_text: str, reply: str) -> None:
+        """Add an exchange answered without the model to this chat's memory (sync)."""
+        from sallm.messages import assistant, user  # noqa: PLC0415
+
+        reply = trim_reply(reply)
+        agent = self._agent
+        if agent.repo is not None:
+            append_exchange(agent.repo, self.conversation_id, user_text, reply)
+        agent.messages.extend([user(user_text), assistant(reply)])
+
     async def reset(self) -> None:
         """Wipe durable memory for this conversation id (SQLite + vectors)."""
         self.last_metrics = {}
         self.last_vault_paths = []
         await asyncio.to_thread(self._agent.clear)
+
+
+def trim_reply(reply: str) -> str:
+    """Trim a long command reply so it does not crowd the context."""
+    if len(reply) <= _EXCHANGE_REPLY_MAX:
+        return reply
+    return reply[:_EXCHANGE_REPLY_MAX].rstrip() + "\n… (shortened)"
+
+
+def append_exchange(repo: Any, conversation_id: str, user_text: str, reply: str) -> None:
+    """Store one user/assistant pair in sallm's SQLite transcript (sync)."""
+    repo.ensure_session(conversation_id)
+    repo.append_message(conversation_id, role="user", content=user_text)
+    repo.append_message(conversation_id, role="assistant", content=reply)
 
 
 def step_limit_notice(agent: Any) -> str:
@@ -416,6 +443,7 @@ async def run_sallm_chat(
         if resolved.mode == "reply":
             if text.split()[0].lower() == "/model":
                 _apply_background_to_session(cfg, session)
+            await asyncio.to_thread(session.record_exchange, text, resolved.text)
             emit(resolved.text)
             continue
         if text.startswith("/") and not resolved.rewritten:

@@ -75,3 +75,56 @@ def test_registry_evict_all() -> None:
     registry._locks["a"] = asyncio.Lock()
     assert registry.evict_all() == 1
     assert registry._sessions == {}
+
+
+def _messages(cfg, session_id: str) -> list[tuple[str, str]]:
+    from sallm.state.repository import SessionRepository
+
+    from pawn_agent.core.sallm_factory import resolve_state_dir
+
+    repo = SessionRepository(resolve_state_dir(cfg) / "state.db")
+    try:
+        return [(m.role, m.content) for m in repo.list_messages(session_id)]
+    finally:
+        repo.close()
+
+
+def test_note_exchange_is_stored_without_a_live_session(tmp_path) -> None:
+    cfg = _cfg(tmp_path)
+    registry = SallmSessionRegistry()
+
+    async def _go() -> None:
+        registry.note_exchange("chat:1", "check abcd1234", "No item abcd1234.", cfg)
+        await asyncio.gather(*registry._notes)
+
+    asyncio.run(_go())
+    assert registry._sessions == {}
+    assert _messages(cfg, "chat:1") == [
+        ("user", "check abcd1234"),
+        ("assistant", "No item abcd1234."),
+    ]
+
+
+def test_note_exchange_reaches_a_live_agent_after_its_turn(tmp_path) -> None:
+    from sallm.state.repository import SessionRepository
+
+    from pawn_agent.core.sallm_session import SallmChatSession
+
+    cfg = _cfg(tmp_path)
+    registry = SallmSessionRegistry()
+    repo = SessionRepository(tmp_path / ".sallm" / "state.db")
+    agent = MagicMock(session_id="chat:1", repo=repo, messages=[])
+    registry._sessions["chat:1"] = SallmChatSession(agent, cfg)
+
+    async def _go() -> None:
+        async with registry._session_lock("chat:1"):  # a turn is running
+            registry.note_exchange("chat:1", "/inbox", "x" * 9000, cfg)
+            await asyncio.sleep(0.05)
+            assert agent.messages == []
+        await asyncio.gather(*registry._notes)
+
+    asyncio.run(_go())
+    assert [m["role"] for m in agent.messages] == ["user", "assistant"]
+    reply = agent.messages[1]["content"]
+    assert len(reply) < 4100 and reply.endswith("(shortened)")
+    assert _messages(cfg, "chat:1") == [("user", "/inbox"), ("assistant", reply)]

@@ -14,10 +14,20 @@ import asyncio
 import logging
 from typing import Any, Callable, Optional
 
-from pawn_agent.core.sallm_factory import build_optional_tracer
-from pawn_agent.core.sallm_session import SallmChatSession
+from pawn_agent.core.sallm_factory import build_optional_tracer, resolve_state_dir
+from pawn_agent.core.sallm_session import SallmChatSession, append_exchange, trim_reply
 
 logger = logging.getLogger(__name__)
+
+
+def _store_exchange(cfg: Any, session_id: str, user_text: str, reply: str) -> None:
+    from sallm.state.repository import SessionRepository  # noqa: PLC0415
+
+    repo = SessionRepository(resolve_state_dir(cfg) / "state.db")
+    try:
+        append_exchange(repo, session_id, user_text, trim_reply(reply))
+    finally:
+        repo.close()
 
 
 class SallmSessionRegistry:
@@ -34,6 +44,7 @@ class SallmSessionRegistry:
         self._sessions: dict[str, SallmChatSession] = {}
         self._locks: dict[str, asyncio.Lock] = {}
         self._registry_lock = asyncio.Lock()
+        self._notes: set[asyncio.Task[None]] = set()
 
     def _session_lock(self, session_id: str) -> asyncio.Lock:
         if session_id not in self._locks:
@@ -111,6 +122,29 @@ class SallmSessionRegistry:
             if vault_paths_out is not None:
                 vault_paths_out.extend(getattr(session, "last_vault_paths", None) or [])
             return reply
+
+    def note_exchange(self, session_id: str, user_text: str, reply: str, cfg: Any) -> None:
+        """Remember an exchange answered without the model (triage, slash commands).
+
+        Without this the agent has never seen it, so a follow-up such as
+        "retry" makes no sense to it. Runs in the background: the write waits
+        for a turn in progress, the user's receipt does not. Never raises.
+        """
+        task = asyncio.create_task(self._note_exchange(session_id, user_text, reply, cfg))
+        self._notes.add(task)
+        task.add_done_callback(self._notes.discard)
+
+    async def _note_exchange(self, session_id: str, user_text: str, reply: str, cfg: Any) -> None:
+        try:
+            async with self._session_lock(session_id):
+                session = self._sessions.get(session_id)
+                if session is not None:
+                    await asyncio.to_thread(session.record_exchange, user_text, reply)
+                else:
+                    # No need to build an Agent; it loads the transcript later.
+                    await asyncio.to_thread(_store_exchange, cfg, session_id, user_text, reply)
+        except Exception:
+            logger.exception("could not record exchange for %s", session_id)
 
     async def reset(self, session_id: str, db_dsn: str = "") -> None:
         """Clear durable memory and drop the in-memory session."""

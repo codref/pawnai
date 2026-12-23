@@ -973,6 +973,7 @@ def _register_callbacks(client: Any, cfg: Any, registry: Any) -> None:
 
             resolved = await resolve_chat_message(cfg, prompt, registry=registry)
             if resolved.mode == "reply":
+                registry.note_exchange(session_id, prompt, resolved.text, cfg)
                 await client.room_typing(room.room_id, typing_state=True)
                 await _send_text(client, room.room_id, resolved.text)
                 return

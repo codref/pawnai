@@ -567,7 +567,7 @@ The plugin command **Quick capture** writes `Ideas/{date} {title}.md` in that sh
 
 ## From chat
 
-These commands work in `pawn-agent chat`, the plugin composer, Matrix (after `command_prefix`), and the HTTP chat endpoints. Triage words (`file`, `task`, `later`, `ignore`, `approve`, `reject`) work in those chats too when the loop is on.
+These commands work in `pawn-agent chat`, the plugin composer, Matrix (after `command_prefix`), and the HTTP chat endpoints. Triage words (`file`, `task`, `later`, `ignore`, `approve`, `reject`) work in those chats too when the loop is on. They count as commands only when an item id follows (`check a1b2c3d4`); "check the internet for …" goes to the agent. Command replies are added to the chat's agent memory, so follow-ups can refer to them.
 
 | Command | What it does |
 |---------|----------------|
