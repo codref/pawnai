@@ -136,6 +136,7 @@ defineExpose({ saveSelection });
       :item-id="item.id"
       :has-audio="!!item.audio_path"
       :status="item.narration_status"
+      :log="item.enrich_log"
       :seconds="item.audio_seconds"
       compact
       @narrate="listen"

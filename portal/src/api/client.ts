@@ -4,6 +4,14 @@
 import { SseParser, parseSseText, type SseEvent } from "./sse";
 import {
   HttpError,
+  type Share,
+  type ShareAccess,
+  type ShareCreate,
+  type ShareDoc,
+  type ShareLink,
+  type ShareList,
+  type SharePatch,
+  type ShareSource,
   type Annotation,
   type Board,
   type BoardCreate,
@@ -83,6 +91,8 @@ import {
   type FileContent,
   type FileListing,
   type FileStat,
+  type NoteCryptoParams,
+  type RecentEdit,
   type FileTags,
   type ReindexResult,
   type Folder,
@@ -133,6 +143,12 @@ import {
   type PlannerEventCreate,
   type PlannerEventPatch,
   type PlannerRange,
+  type PlayerControl,
+  type PlayerEdit,
+  type PlayerReport,
+  type PlayerState,
+  type Playlist,
+  type PlaylistDetail,
   type SessionAudioUrls,
   type SessionDetail,
   type SessionEnrollBody,
@@ -285,13 +301,14 @@ export class HttpApi implements PortalApi {
     return h;
   }
 
-  private async raw(method: string, path: string, body?: unknown, signal?: AbortSignal) {
+  private async raw(method: string, path: string, body?: unknown, signal?: AbortSignal, keepalive = false) {
     const isForm = body instanceof FormData;
     const resp = await fetch(`${this.base}${path}`, {
       method,
       headers: this.headers(body !== undefined && !isForm),
       body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
       signal,
+      keepalive,
     });
     if (resp.status === 401) this.onUnauthorized();
     if (!resp.ok) throw new HttpError(resp.status, await errorDetail(resp));
@@ -570,6 +587,87 @@ export class HttpApi implements PortalApi {
     return `${this.base}${got.url}`;
   }
 
+  mediaHref(path: string): string {
+    return path ? `${this.base}${path}` : "";
+  }
+
+  async libraryPlaylists(): Promise<Playlist[]> {
+    return (await this.json<{ playlists: Playlist[] }>("GET", "/v1/portal/library/playlists")).playlists;
+  }
+
+  libraryPlaylist(id: string): Promise<PlaylistDetail> {
+    return this.json("GET", `/v1/portal/library/playlists/${encodeURIComponent(id)}`);
+  }
+
+  libraryPlaylistCreate(name: string, itemIds: string[] = []): Promise<PlaylistDetail> {
+    return this.json("POST", "/v1/portal/library/playlists", { name, item_ids: itemIds });
+  }
+
+  async libraryPlaylistPatch(id: string, body: { name?: string; color?: string; position?: number }): Promise<void> {
+    await this.raw("PATCH", `/v1/portal/library/playlists/${encodeURIComponent(id)}`, body);
+  }
+
+  async libraryPlaylistDelete(id: string): Promise<void> {
+    await this.raw("DELETE", `/v1/portal/library/playlists/${encodeURIComponent(id)}`);
+  }
+
+  libraryPlaylistAdd(id: string, itemIds: string[], after?: string): Promise<PlaylistDetail & { added?: string[] }> {
+    return this.json("POST", `/v1/portal/library/playlists/${encodeURIComponent(id)}/entries`, {
+      item_ids: itemIds,
+      after: after ?? null,
+    });
+  }
+
+  libraryPlaylistRemove(id: string, entryIds: string[]): Promise<PlaylistDetail> {
+    return this.json("POST", `/v1/portal/library/playlists/${encodeURIComponent(id)}/entries/remove`, {
+      entry_ids: entryIds,
+    });
+  }
+
+  libraryPlaylistMove(id: string, entryId: string, after: string): Promise<PlaylistDetail> {
+    return this.json(
+      "PATCH",
+      `/v1/portal/library/playlists/${encodeURIComponent(id)}/entries/${encodeURIComponent(entryId)}`,
+      { after },
+    );
+  }
+
+  playerState(): Promise<PlayerState> {
+    return this.json("GET", "/v1/portal/player");
+  }
+
+  playerQueue(body: PlayerEdit): Promise<PlayerState> {
+    return this.json("POST", "/v1/portal/player/queue", body);
+  }
+
+  playerControl(body: PlayerControl): Promise<PlayerState> {
+    return this.json("POST", "/v1/portal/player/control", body);
+  }
+
+  playerClaim(clientId: string, name: string, play = true): Promise<PlayerState> {
+    return this.json("POST", "/v1/portal/player/claim", { client_id: clientId, name, play });
+  }
+
+  playerReport(body: PlayerReport): Promise<{ accepted: boolean }> {
+    return this.json("POST", "/v1/portal/player/report", body);
+  }
+
+  async playerStream(
+    clientId: string,
+    name: string,
+    onState: (s: PlayerState) => void,
+    signal: AbortSignal,
+  ): Promise<void> {
+    await this.streamFetch(
+      `/v1/portal/player/stream${qs({ client_id: clientId, name })}`,
+      undefined,
+      (ev) => {
+        if (ev.event === "state") onState(JSON.parse(ev.data) as PlayerState);
+      },
+      signal,
+    );
+  }
+
   async sourceClaims(url: string): Promise<string | null> {
     const got = await this.json<{ resolver: string | null }>("GET", `/v1/portal/sources/claims${qs({ url })}`);
     return got.resolver;
@@ -678,16 +776,34 @@ export class HttpApi implements PortalApi {
     return resp.blob();
   }
 
-  writeFile(key: string, content: string, etag: string): Promise<FileStat> {
-    return this.json<FileStat>("PUT", "/v1/portal/files/content", { key, content, etag });
+  async writeFile(key: string, content: string, etag: string, opts: { keepalive?: boolean } = {}): Promise<FileStat> {
+    const body = { key, content, etag };
+    const resp = await this.raw("PUT", "/v1/portal/files/content", body, undefined, opts.keepalive);
+    return (await resp.json()) as FileStat;
+  }
+
+  async recentEdits(limit = 8): Promise<RecentEdit[]> {
+    return (await this.json<{ files: RecentEdit[] }>("GET", `/v1/portal/files/recent-edits${qs({ limit })}`)).files;
+  }
+
+  async noteCrypto(): Promise<NoteCryptoParams | null> {
+    const { configured, ...params } = await this.json<{ configured: boolean } & NoteCryptoParams>(
+      "GET",
+      "/v1/portal/files/crypto",
+    );
+    return configured ? params : null;
+  }
+
+  async setNoteCrypto(params: NoteCryptoParams): Promise<void> {
+    await this.raw("PUT", "/v1/portal/files/crypto", params);
   }
 
   moveFile(src: string, dst: string, overwrite = false): Promise<FileStat> {
     return this.json<FileStat>("POST", "/v1/portal/files/move", { src, dst, overwrite });
   }
 
-  async deleteFile(key: string): Promise<void> {
-    await this.raw("DELETE", `/v1/portal/files${qs({ key })}`);
+  async deleteFile(key: string, purge = false): Promise<void> {
+    await this.raw("DELETE", `/v1/portal/files${qs({ key, purge: purge || undefined })}`);
   }
 
   uploadFile(file: File, folder = ""): Promise<FileStat> {
@@ -1151,6 +1267,39 @@ export class HttpApi implements PortalApi {
   async listWebNotes(params: { q?: string; limit?: number } = {}): Promise<WebNote[]> {
     const res = await this.json<{ notes: WebNote[] }>("GET", `/v1/web/notes${qs({ ...params })}`);
     return res.notes;
+  }
+
+  listShares(): Promise<ShareList> {
+    return this.json("GET", "/v1/portal/shares");
+  }
+
+  createShare(body: ShareCreate): Promise<ShareLink> {
+    return this.json("POST", "/v1/portal/shares", body);
+  }
+
+  previewShare(body: ShareSource): Promise<{ doc: ShareDoc; warnings: string[] }> {
+    return this.json("POST", "/v1/portal/shares/preview", body);
+  }
+
+  patchShare(id: string, body: SharePatch): Promise<{ share: Share; password: string | null }> {
+    return this.json("PATCH", `/v1/portal/shares/${encodeURIComponent(id)}`, body);
+  }
+
+  reissueShare(id: string): Promise<ShareLink> {
+    return this.json("POST", `/v1/portal/shares/${encodeURIComponent(id)}/reissue`);
+  }
+
+  revokeShare(id: string): Promise<{ share: Share }> {
+    return this.json("DELETE", `/v1/portal/shares/${encodeURIComponent(id)}`);
+  }
+
+  revokeAllShares(): Promise<{ revoked: number }> {
+    return this.json("POST", "/v1/portal/shares/revoke-all");
+  }
+
+  async shareAccess(id: string): Promise<ShareAccess[]> {
+    const res = await this.json<{ access: ShareAccess[] }>("GET", `/v1/portal/shares/${encodeURIComponent(id)}/access`);
+    return res.access;
   }
 
   async listTrailVisits(params: TrailRange & { q?: string; limit?: number } = {}): Promise<TrailVisit[]> {

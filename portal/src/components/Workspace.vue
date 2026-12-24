@@ -24,6 +24,7 @@ const SpeakersPanel = defineAsyncComponent(() => import("@/panels/SpeakersPanel.
 const PulsesPanel = defineAsyncComponent(() => import("@/panels/PulsesPanel.vue"));
 const WebNotesPanel = defineAsyncComponent(() => import("@/panels/WebNotesPanel.vue"));
 const TrailPanel = defineAsyncComponent(() => import("@/panels/TrailPanel.vue"));
+const SharesPanel = defineAsyncComponent(() => import("@/panels/SharesPanel.vue"));
 const LibraryPanel = defineAsyncComponent(() => import("@/panels/LibraryPanel.vue"));
 const AssistantsPanel = defineAsyncComponent(() => import("@/panels/AssistantsPanel.vue"));
 const BrowserPanel = defineAsyncComponent(() => import("@/panels/BrowserPanel.vue"));
@@ -64,6 +65,7 @@ function shown(t: Tab): boolean {
         <DropsPanel v-else-if="t.kind === 'drops'" :tab-id="t.id" />
         <WebNotesPanel v-else-if="t.kind === 'webnotes'" :tab-id="t.id" />
         <TrailPanel v-else-if="t.kind === 'trail'" :tab-id="t.id" />
+        <SharesPanel v-else-if="t.kind === 'shares'" />
         <CaseWall v-else-if="t.kind === 'brainmap' && t.ref === 'wall'" :tab-id="t.id" :active="shown(t)" />
         <BrainmapPanel v-else-if="t.kind === 'brainmap'" :board="t.ref" :tab-id="t.id" :active="shown(t)" />
         <WebPanel v-else-if="t.kind === 'web'" :url="t.ref" :tab-id="t.id" />

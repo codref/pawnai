@@ -126,7 +126,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -1079,8 +1079,10 @@ app.include_router(_build_extension_router(_get_cfg, _require_token))
 
 # Library: saved articles, tags, collections, narrations — docs/LIBRARY.md.
 from pawn_server.core.library_api import build_router as _build_library_router  # noqa: E402
+from pawn_server.core.player_api import build_router as _build_player_router  # noqa: E402
 
 app.include_router(_build_library_router(_get_cfg, _require_token))
+app.include_router(_build_player_router(_get_cfg, _require_token))
 
 # Sources: save what a link points to (podcast episodes) — docs/plans/SOURCES.md.
 from pawn_server.core.sources_api import build_router as _build_sources_router  # noqa: E402
@@ -1096,6 +1098,13 @@ app.include_router(_build_drops_router(_get_cfg, _require_token))
 from pawn_server.core.web_api import build_router as _build_web_router  # noqa: E402
 
 app.include_router(_build_web_router(_get_cfg, _require_token))
+
+# Share links ("dead drops"): public /v1/share and the owner's /v1/portal/shares.
+from pawn_server.core.shares_api import build_owner_router as _build_shares_router  # noqa: E402
+from pawn_server.core.shares_api import build_public_router as _build_share_router  # noqa: E402
+
+app.include_router(_build_share_router(_get_cfg))
+app.include_router(_build_shares_router(_get_cfg, _require_token))
 
 # Edge API (/v1/pawn/edge) — stateless model calls for desktop assistants.
 from pawn_server.core.edge_api import build_router as _build_edge_router  # noqa: E402
@@ -1854,6 +1863,30 @@ async def sessions_audio(
             status_code=exc.status_code, detail=str(exc), headers=exc.headers or None
         ) from exc
     return StreamingResponse(chunks, status_code=status, media_type=mime, headers=headers)
+
+
+@app.get("/v1/media/{item_id}/cover")
+async def media_cover(
+    item_id: str,
+    sig: str = Query(default=""),
+    exp: int = Query(default=0),
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(_security),
+    cfg: Any = Depends(_get_cfg),
+) -> Response:
+    """A library item's artwork. Bearer token or a signed link."""
+    from pawn_server.core import media  # noqa: PLC0415
+
+    token = str(getattr(cfg, "api_token", "") or "")
+    bearer_ok = bool(token) and credentials is not None and credentials.credentials == token
+    if token and not bearer_ok and not media.signature_ok(token, f"cover:{item_id}", exp, sig):
+        raise HTTPException(status_code=403 if sig else 401, detail="Cover link expired or invalid")
+    try:
+        data = await asyncio.to_thread(media.read_cover, cfg, item_id)
+    except media.MediaError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return Response(
+        content=data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"}
+    )
 
 
 @app.get("/v1/media/{item_id}")
@@ -3825,8 +3858,34 @@ def create_app(cfg: Any) -> FastAPI:
     return app
 
 
+# The share page is public and shares an origin with the portal (and its token),
+# so it may run only its own scripts and load nothing from elsewhere.
+_SHARE_PAGES = ("/s", "/portal/share.html")
+SHARE_PAGE_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data:; media-src 'self'; font-src 'self'; connect-src 'self'; "
+        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    ),
+    "Referrer-Policy": "no-referrer",
+    "X-Robots-Tag": "noindex, nofollow",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Cache-Control": "no-store",
+}
+
+
+@app.middleware("http")
+async def _share_page_headers(request: Request, call_next: Any) -> Any:
+    response = await call_next(request)
+    if request.url.path in _SHARE_PAGES:
+        response.headers.update(SHARE_PAGE_HEADERS)
+    return response
+
+
 def _mount_portal(cfg: Any) -> None:
     """Serve the built portal SPA at ``/portal`` (no-op until ``make portal``)."""
+    from fastapi.responses import FileResponse  # noqa: PLC0415
     from fastapi.staticfiles import StaticFiles  # noqa: PLC0415
 
     if any(getattr(route, "path", None) == "/portal" for route in app.routes):
@@ -3835,4 +3894,9 @@ def _mount_portal(cfg: Any) -> None:
     path = Path(raw)
     if not raw or not (path / "index.html").is_file():
         return
+    share_page = path / "share.html"
+    if share_page.is_file() and not any(getattr(r, "path", None) == "/s" for r in app.routes):
+        app.add_api_route(
+            "/s", lambda: FileResponse(share_page), methods=["GET"], include_in_schema=False
+        )
     app.mount("/portal", StaticFiles(directory=str(path), html=True), name="portal")

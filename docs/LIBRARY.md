@@ -120,6 +120,8 @@ quote out, since the message already carries it.
    opens with the source and author, uses short sentences and spoken
    signposts, closes on a one-line takeaway, and has no Markdown, URLs or
    tables. `clean_script` strips anything that slips through.
+   The call runs with reasoning off and a capped output; a reply cut off at
+   the cap fails the narration, and the player shows the reason.
 2. Speech: the voice is the one picked on Listen, else `library.voices[lang]`,
    else `library.default_voice`, else Kokoro's per-language default (ids are
    `engine:voice`, see [TTS.md](TTS.md#xtts-v2-and-cloned-voices)). Kokoro
@@ -235,6 +237,80 @@ notes (`(1:00:17) - Leaving OpenAI`).
 - CLI: `pawn-server sources resolve URL [--json]`, `pawn-server sources save
   URL [--collection] [--tags] [--background] [--guid --feed]`.
 
+## Player
+
+The portal has one player, the **Deck** (`components/deck/PlayerDeck.vue`,
+`stores/deck.ts`). It floats above every tab, so music goes on while you work
+elsewhere.
+
+- **Three sizes**: a chip (collapsed), a bar (artwork, transport, position,
+  volume, speed) and the console (bar plus spectrum and queue). `g m` opens
+  and collapses it. Drag its header to any corner; the queue's height is
+  adjustable. Narrow screens get a bottom bar and a full-height sheet.
+- **Queue**: double-click or **Play** replaces it; **Play next** and **Add to
+  queue** extend it. Drag rows to reorder, remove them, clear what has played,
+  or save the queue as a playlist. Shuffle, repeat off / all / one.
+- **Keys** while the Deck has focus: `space` play/pause, `←/→` seek 10 s,
+  `shift ←/→` previous/next track, `↑/↓` move in the queue, `enter` play,
+  `delete` remove, `esc` collapse. The system's media keys work too.
+- **One queue everywhere.** It lives on the server (table `player_queue`), so
+  another browser or a phone shows the same tracks at the same second. One
+  client at a time holds it and makes sound; the others are remotes and show
+  who is playing, with **Play here** to move the sound. A browser that may not
+  start audio by itself shows **Press to play**.
+- **Assistants** share it: what a device is asked to play becomes the queue, a
+  bare "play" on a device continues what you were hearing, and a command given
+  in the portal or to the agent reaches whoever holds it. Queue edits made in
+  the portal (reorder, remove, shuffle) do not rewrite the queue a device
+  already received; added tracks are appended to it.
+- **Spectrum**: real on wide screens with a mouse. On phones and tablets it is
+  decorative, because routing audio through Web Audio there can silence
+  playback when the screen locks.
+- Narrated articles play in the Deck too (the article's audio bar is a remote
+  for it). Meeting recordings keep their own player; starting one pauses the
+  other.
+
+API (`pawn_server/core/player_api.py`, `/v1/portal/player`): `GET ""`,
+`POST /queue {op, rev?, …}` (`replace|add|next|remove|move|clear|clear_played|
+shuffle|repeat`; a stale `rev` is 409), `POST /control {op}`, `POST /claim`,
+`POST /report`, `GET /stream` (SSE `state`).
+
+## Playlists
+
+A playlist is an ordered list of items, kept in the database only
+(`library_playlists`, `library_playlist_entries`). Unlike a collection, an item
+can be in several playlists, and more than once. Deleting an item takes it out
+of them; merging duplicates keeps the entries on the item that stays.
+
+- Make them in the rail's **Playlists** section (drag to order, right-click to
+  play, rename, colour or delete), from a selection (**Playlist** in the bulk
+  bar, or `p`), or by saving the queue.
+- The agent uses `library_playlist` (list, show, create, add, remove, rename)
+  and `media_play --playlist`. "Play the playlist road trip" also works by
+  voice: a name that is no collection is looked up as a playlist.
+
+API: `GET|POST /v1/portal/library/playlists`, `GET|PATCH|DELETE
+/playlists/{id}`, `POST /playlists/{id}/entries`,
+`POST /playlists/{id}/entries/remove`, `PATCH /playlists/{id}/entries/{entry}`.
+
+## Listening view
+
+For Music, Podcasts, a playlist or a collection that holds tracks, the Library
+shows covers and track lists instead of the article table
+(`components/library/listen/`).
+
+- **Albums | Artists | Tracks | Collections**; a card opens its tracks, the
+  button on it plays them.
+- Track list: double-click or `enter` plays from there, `q` adds to the queue,
+  `Q` plays next, `p` adds to a playlist, `x` selects. Inside a playlist, drag
+  rows to reorder and `delete` takes one off.
+- The toolbar's info button brings back the inspector; a collection can be
+  switched back to the table.
+- **Covers** come from the file's embedded art (needs `ffmpeg`) or the podcast
+  feed, at most 512 px, served signed from `/v1/media/{id}/cover`. A track
+  without one gets generated art. `pawn-server library covers` extracts them
+  for tracks added before this.
+
 ## Voice playback
 
 Anything in the library with audio plays on a voice assistant
@@ -247,10 +323,11 @@ Anything in the library with audio plays on a voice assistant
   server answers `{say, queue, pending, items, what}`: one short sentence to
   speak, the tracks to play, articles being narrated, and the matches. Pause,
   resume, next, previous, seek, stop and "what's playing" are local.
-- **Targets**: `{latest}`, `{collection}` (fuzzy name), `{item_id}`,
+- **Targets**: `{latest}`, `{collection}` (fuzzy name; a playlist name works
+  too), `{playlist}`, `{item_id}`,
   `{query}` (keywords, then the knowledge index), `{shelf: listen|music|unread}`,
   plus `kind`, `shuffle`, `limit`. An empty target resumes what this device
-  last paused, else the Listen queue.
+  last paused (or the shared queue, if that is newer), else the Listen queue.
 - **Conversation**: anything vaguer goes to the agent (skill `library`) with
   `media_find` (offer at most three options), `media_play`,
   `media_control` and `media_now`. These four and `library_search` also work
@@ -279,12 +356,13 @@ An assistant can show the library as well as play it. These routes are
 read-only: uploads, collections, tags and archive stay in the portal. Both
 take the device token (or the shared one).
 
-- `GET /v1/devices/{id}/media/library` → `{collections, shelves, resume}`.
+- `GET /v1/devices/{id}/media/library` → `{collections, shelves, resume,
+  playlists}`. `playlists` are `[{id, name, color, count, seconds}]`.
   `collections` are `[{name, color, count, seconds}]` in the portal's order,
   counting playable items only; empty ones are left out. `shelves` is
   `{listen, music}`, each with `{count, seconds}`. `resume` holds up to five
   items started and not finished, latest first.
-- `GET /v1/devices/{id}/media/items?collection=|shelf=listen|music|q=&limit=&offset=`
+- `GET /v1/devices/{id}/media/items?collection=|playlist=|shelf=listen|music|q=&limit=&offset=`
   → `{items, total}`.
   - A collection keeps its track order and includes articles not narrated
     yet.
@@ -378,7 +456,9 @@ skill `library` (and `library_save` in `browse`):
 
 Playback tools (`pawn_agent/tools/cli/media.py`, also in skill `library`):
 `media_play`, `media_find`, `media_control`, `media_now` (see
-[Voice playback](#voice-playback)).
+[Voice playback](#voice-playback)). Without `--device` they drive whoever
+holds the queue, else an open portal, else an assistant. `library_playlist`
+manages [playlists](#playlists).
 
 ## Day and night
 
@@ -444,10 +524,13 @@ Models.
 - `tests/test_media.py`: audio uploads, signed URLs and Range, the
   resolver, narrate-then-play, device routes (resolve, progress, library
   browsing) and the media CliTool;
+- `tests/test_playlists.py`: playlists, the shared queue (revisions, shuffle,
+  takeover, device hand-over and remote control), the API and stream, cover
+  extraction and the agent tools;
 - `tests/test_sources_podcast.py`: the podcast resolver (Spotify, Apple,
   show and feed links, look-alike feeds, date/number matching, candidates,
   Spotify-only shows), transcripts and chapters, saving into the library,
   the download cap, backups, the API and the job;
 - reader and fallback cases in `tests/test_link_preview.py`;
 - portal: `src/lib/library.test.ts`, `src/lib/reader.test.ts`,
-  `src/lib/sources.test.ts` (save progress).
+  `src/lib/sources.test.ts` (save progress), `src/lib/queue.test.ts`.

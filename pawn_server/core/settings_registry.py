@@ -31,6 +31,7 @@ GROUPS: list[tuple[str, str]] = [
     ("browser", "Browser history"),
     ("speech", "Speech"),
     ("portal", "Portal"),
+    ("sharing", "Sharing"),
     ("backup", "Backup"),
 ]
 
@@ -1250,6 +1251,46 @@ FIELDS: list[SettingField] = [
         "portal",
         "int",
         "0 names a chat after its first answer only.",
+        min=0,
+    ),
+    SettingField(
+        "sharing.enabled",
+        "Allow sharing",
+        "sharing",
+        "bool",
+        "Public read-only links (dead drops). Off: existing links stop working.",
+    ),
+    SettingField(
+        "sharing.public_url",
+        "Public address",
+        "sharing",
+        "str",
+        "Base URL put into new links, e.g. https://host:4000. Empty: the address you are on.",
+    ),
+    SettingField(
+        "sharing.default_ttl", "Default lifetime", "sharing", "str", "1h, 24h, 7d, 30d …"
+    ),
+    SettingField("sharing.max_ttl", "Longest lifetime", "sharing", "str", "No link lives longer."),
+    SettingField(
+        "sharing.allow_no_expiry",
+        "Allow links that never expire",
+        "sharing",
+        "bool",
+        "Not recommended.",
+    ),
+    SettingField(
+        "sharing.default_password",
+        "Password by default",
+        "sharing",
+        "bool",
+        "Suggest a generated password for every new link.",
+    ),
+    SettingField(
+        "sharing.access_log_days",
+        "Keep access log (days)",
+        "sharing",
+        "int",
+        "0 keeps it forever.",
         min=0,
     ),
     SettingField(

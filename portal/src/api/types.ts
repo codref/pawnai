@@ -432,6 +432,8 @@ export interface FileContent {
   last_modified: string | null;
   writable: boolean;
   tags?: string[];
+  /** `content` is an envelope from lib/noteCrypto.ts. */
+  encrypted?: boolean;
 }
 
 export interface FileTags {
@@ -453,6 +455,25 @@ export interface FileStat {
   key: string;
   etag: string;
   size?: number;
+  /** Saves: the stamped frontmatter, and the prefix of the sent text it replaced. */
+  front?: string;
+  head?: string;
+}
+
+export interface RecentEdit {
+  key: string;
+  title: string;
+  encrypted: boolean;
+  edited_at: string | null;
+}
+
+/** Public parameters of the encrypted-notes passphrase. */
+export interface NoteCryptoParams {
+  kdf: "PBKDF2-SHA256";
+  iter: number;
+  salt: string;
+  /** An envelope only the right passphrase opens. */
+  check: string;
 }
 
 export interface Workspace {
@@ -486,6 +507,8 @@ export interface VaultEvent {
   paths: string[];
   source: string;
   run_id: string | null;
+  /** Portal saves: the etag written. */
+  etag?: string;
 }
 
 export interface VaultEvents {
@@ -2174,6 +2197,84 @@ export class HttpError extends Error {
   }
 }
 
+// ── Share links ("dead drops", docs/SHARING.md) ─────────────────────────────
+
+export type { ShareDoc, ShareKind } from "@/share/types";
+import type { ShareDoc, ShareKind } from "@/share/types";
+
+export type ShareState = "active" | "locked" | "revoked" | "expired" | "burnt";
+export type ShareMode = "frozen" | "live";
+export type PasswordMode = "generate" | "custom" | "none";
+
+export interface Share {
+  id: string;
+  kind: ShareKind;
+  ref: string;
+  title: string;
+  mode: ShareMode;
+  options: { anonymize?: boolean };
+  has_password: boolean;
+  state: ShareState;
+  created_at: string | null;
+  expires_at: string | null;
+  max_opens: number | null;
+  opens: number;
+  failed_total: number;
+  revoked_reason: string | null;
+  last_opened_at: string | null;
+}
+
+export interface ShareSettings {
+  default_ttl: string;
+  max_ttl: string;
+  allow_no_expiry: boolean;
+  default_password: boolean;
+  public_url: string;
+}
+
+export interface ShareList {
+  enabled: boolean;
+  settings: ShareSettings;
+  shares: Share[];
+}
+
+export interface ShareSource {
+  kind: ShareKind;
+  ref: string;
+  anonymize?: boolean;
+}
+
+export interface ShareCreate extends ShareSource {
+  ttl: string;
+  mode: ShareMode;
+  password_mode: PasswordMode;
+  password?: string;
+  max_opens?: number | null;
+}
+
+export interface SharePatch {
+  ttl?: string;
+  mode?: ShareMode;
+  password_mode?: PasswordMode;
+  password?: string;
+  unlock?: boolean;
+}
+
+/** `link` is empty unless `sharing.public_url` is set; `path` always works. */
+export interface ShareLink {
+  share: Share;
+  password: string | null;
+  path: string;
+  link: string;
+}
+
+export interface ShareAccess {
+  at: string;
+  ip: string;
+  user_agent: string;
+  outcome: string;
+}
+
 /** Everything the portal UI needs from the server (HTTP client or the mock). */
 // ── Assistants (voice assistants: phone + laptop) ─────────────────────────────
 
@@ -3057,6 +3158,9 @@ export interface LibraryItem {
   /** Resume position (seconds) from the last assistant/portal playback. */
   play_position_s?: number | null;
   played_at?: string | null;
+  /** Artwork: whether it has one, and its signed link (lists only). */
+  cover?: boolean;
+  cover_url?: string;
   check_status: "" | "ok" | "dead" | "moved" | "changed";
   checked_at: string | null;
   origin: Record<string, unknown>;
@@ -3149,6 +3253,97 @@ export interface LibraryNote extends LibraryItem {
   narration: string;
 }
 
+export interface Playlist {
+  id: string;
+  name: string;
+  /** Palette swatch key, "" = default. */
+  color: string;
+  position: number;
+  count: number;
+  seconds: number;
+  cover_url?: string;
+  /** Items in playlist order (repeats kept). */
+  item_ids: string[];
+}
+
+export interface PlaylistDetail extends Playlist {
+  entries: { entry_id: string; item: LibraryItem }[];
+}
+
+export interface PlayerEntry {
+  key: string;
+  item_id: string;
+  title: string;
+  artist: string;
+  album: string;
+  collection: string;
+  kind: "article" | "audio";
+  podcast: boolean;
+  chapters: LibraryChapter[];
+  seconds: number | null;
+  audio: boolean;
+  narration_status: string;
+  resume_s: number;
+  cover_url: string;
+}
+
+export type RepeatMode = "off" | "all" | "one";
+
+/** The shared queue (docs/LIBRARY.md#player). */
+export interface PlayerState {
+  rev: number;
+  command_seq: number;
+  changed_by: string;
+  entries: PlayerEntry[];
+  index: number;
+  current_key: string;
+  position_s: number;
+  state: "playing" | "paused";
+  shuffle: boolean;
+  repeat: RepeatMode;
+  holder: { id: string; name: string } | null;
+  updated_at: string;
+}
+
+export type PlayerEditOp =
+  | "replace"
+  | "next"
+  | "add"
+  | "remove"
+  | "move"
+  | "clear"
+  | "clear_played"
+  | "shuffle"
+  | "repeat";
+
+export interface PlayerEdit {
+  op: PlayerEditOp;
+  client_id: string;
+  rev?: number;
+  item_ids?: string[];
+  keys?: string[];
+  key?: string;
+  before?: string;
+  index?: number;
+  play?: boolean;
+  value?: string;
+}
+
+export interface PlayerControl {
+  op: "play" | "pause" | "stop" | "next" | "prev" | "seek" | "jump";
+  client_id: string;
+  key?: string;
+  seconds?: string;
+}
+
+export interface PlayerReport {
+  client_id: string;
+  key: string;
+  position_s: number;
+  playing: boolean;
+  finished?: boolean;
+}
+
 export interface LibraryListParams {
   q?: string;
   shelf?: LibraryShelf;
@@ -3213,6 +3408,14 @@ export interface LibraryTagMerge {
 }
 
 export interface PortalApi {
+  listShares(): Promise<ShareList>;
+  createShare(body: ShareCreate): Promise<ShareLink>;
+  previewShare(body: ShareSource): Promise<{ doc: ShareDoc; warnings: string[] }>;
+  patchShare(id: string, body: SharePatch): Promise<{ share: Share; password: string | null }>;
+  reissueShare(id: string): Promise<ShareLink>;
+  revokeShare(id: string): Promise<{ share: Share }>;
+  revokeAllShares(): Promise<{ revoked: number }>;
+  shareAccess(id: string): Promise<ShareAccess[]>;
   readonly mock: boolean;
   health(): Promise<boolean>;
   /** Cheap authenticated probe used to validate a token. */
@@ -3288,6 +3491,25 @@ export interface PortalApi {
   libraryLanguages(): Promise<LibraryLanguages>;
   /** Playable URL of the item's audio (a signed, Range-served link). */
   libraryAudioUrl(id: string): Promise<string>;
+  /** A server-relative signed link (cover art) as the app can load it. */
+  mediaHref(path: string): string;
+
+  libraryPlaylists(): Promise<Playlist[]>;
+  libraryPlaylist(id: string): Promise<PlaylistDetail>;
+  libraryPlaylistCreate(name: string, itemIds?: string[]): Promise<PlaylistDetail>;
+  libraryPlaylistPatch(id: string, body: { name?: string; color?: string; position?: number }): Promise<void>;
+  libraryPlaylistDelete(id: string): Promise<void>;
+  libraryPlaylistAdd(id: string, itemIds: string[], after?: string): Promise<PlaylistDetail & { added?: string[] }>;
+  libraryPlaylistRemove(id: string, entryIds: string[]): Promise<PlaylistDetail>;
+  libraryPlaylistMove(id: string, entryId: string, after: string): Promise<PlaylistDetail>;
+
+  playerState(): Promise<PlayerState>;
+  playerQueue(body: PlayerEdit): Promise<PlayerState>;
+  playerControl(body: PlayerControl): Promise<PlayerState>;
+  playerClaim(clientId: string, name: string, play?: boolean): Promise<PlayerState>;
+  playerReport(body: PlayerReport): Promise<{ accepted: boolean }>;
+  /** Follow the queue until the stream ends or `signal` aborts. */
+  playerStream(clientId: string, name: string, onState: (s: PlayerState) => void, signal: AbortSignal): Promise<void>;
 
   /** Which source resolver handles a link (null: the reader). */
   sourceClaims(url: string): Promise<string | null>;
@@ -3317,9 +3539,13 @@ export interface PortalApi {
   listAllFiles(prefix?: string): Promise<string[]>;
   readFile(key: string): Promise<FileContent>;
   readFileBlob(key: string): Promise<Blob>;
-  writeFile(key: string, content: string, etag: string): Promise<FileStat>;
+  writeFile(key: string, content: string, etag: string, opts?: { keepalive?: boolean }): Promise<FileStat>;
   moveFile(src: string, dst: string, overwrite?: boolean): Promise<FileStat>;
-  deleteFile(key: string): Promise<void>;
+  /** *purge* also forgets indexed text and annotations of the file. */
+  deleteFile(key: string, purge?: boolean): Promise<void>;
+  recentEdits(limit?: number): Promise<RecentEdit[]>;
+  noteCrypto(): Promise<NoteCryptoParams | null>;
+  setNoteCrypto(params: NoteCryptoParams): Promise<void>;
   uploadFile(file: File, folder?: string): Promise<FileStat>;
   getFileTags(key: string): Promise<FileTags>;
   setFileTags(key: string, tags: string[]): Promise<FileTags>;

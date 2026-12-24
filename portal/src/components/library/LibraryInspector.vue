@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { openShare } from "@/lib/share";
+import { useSharesStore } from "@/stores/shares";
 // Right pane of the Library console: the focused article. INFO edits the
 // title, tags (enrich's picks show dashed; ✕ rejects one so enrich learns),
 // collection and status, and shows summary, key points, the narration deck
@@ -19,6 +21,7 @@ import ListenButton from "@/components/library/ListenButton.vue";
 import SegmentedControl from "@/components/SegmentedControl.vue";
 import type { SegmentOption } from "@/lib/segment";
 
+const shares = useSharesStore();
 const lib = useLibraryStore();
 const note = ref<LibraryNote | null>(null);
 const loadingNote = ref(false);
@@ -212,6 +215,9 @@ function ask(): void {
         <q-btn flat dense round size="sm" icon="chrome_reader_mode" @click="openPreview(item.url)">
           <q-tooltip>Open the live page in the reader</q-tooltip>
         </q-btn>
+        <q-btn v-if="shares.enabled" flat dense round size="sm" :class="{ 'insp__shared': shares.activeFor('library', item.id).length }" icon="vpn_key" aria-label="Share" @click="openShare('library', item.id, item.title)">
+          <q-tooltip>{{ shares.activeFor("library", item.id).length ? "Shared: a public link is live" : "Share with a public link" }}</q-tooltip>
+        </q-btn>
         <q-btn flat dense round size="sm" icon="description" @click="openFile(item.note_path)">
           <q-tooltip>Open the vault note</q-tooltip>
         </q-btn>
@@ -350,6 +356,7 @@ function ask(): void {
           :item-id="item.id"
           :has-audio="!!item.audio_path"
           :status="item.narration_status"
+          :log="item.enrich_log"
           :seconds="item.audio_seconds"
           @narrate="(lang, voice) => run('narrate', lang, voice)"
         />
@@ -437,6 +444,9 @@ function ask(): void {
 </template>
 
 <style scoped>
+.insp__shared {
+  color: var(--pawn-hot, var(--q-primary));
+}
 .insp {
   height: 100%;
   display: flex;

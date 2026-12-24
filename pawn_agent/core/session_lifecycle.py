@@ -218,6 +218,12 @@ def trash_session(cfg: Any, session_id: str, *, store: Any = None) -> dict[str, 
         db.commit()
         out = _meta_dict(row)
     out["session_id"] = sid
+    try:
+        from pawn_server.core import shares  # noqa: PLC0415
+
+        shares.revoke_source(cfg, "session", sid, reason="trash")
+    except ImportError:  # server package absent
+        pass
     logger.info("session %s moved to trash (purge after %s)", sid, out["purge_after"])
     return out
 

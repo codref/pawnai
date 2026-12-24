@@ -133,3 +133,9 @@ export const SHELF_LABELS: Record<LibraryShelf, string> = {
   podcasts: "Podcasts",
   archived: "Archived",
 };
+
+/** Why the last narration failed, from the item's activity log ("" when unknown). */
+export function narrationFailure(log: string[] | null | undefined): string {
+  const line = [...(log ?? [])].reverse().find((l) => l.includes("[listen]"));
+  return /\[listen\] failed: (.+)$/.exec(line ?? "")?.[1] ?? "";
+}

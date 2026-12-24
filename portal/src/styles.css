@@ -1581,3 +1581,144 @@ body.pawn-skin-cyberpunk .fm-key {
   letter-spacing: 0.08em;
   opacity: 0.85;
 }
+
+/* ── Editor (CodeEditor.vue): caret, selection and Markdown colours ───── */
+:root {
+  --pawn-caret: #1565c0;
+  --pawn-caret-glow: none;
+  --pawn-selection: rgba(25, 118, 210, 0.28);
+  --pawn-selection-idle: rgba(25, 118, 210, 0.14);
+  --pawn-ed-heading: #0d47a1;
+  --pawn-ed-link: #1565c0;
+  --pawn-ed-code: #ad1457;
+  --pawn-ed-mark: rgba(0, 0, 0, 0.45);
+}
+body.body--dark {
+  --pawn-caret: #90caf9;
+  --pawn-selection: rgba(100, 181, 246, 0.38);
+  --pawn-selection-idle: rgba(100, 181, 246, 0.2);
+  --pawn-ed-heading: #90caf9;
+  --pawn-ed-link: #64b5f6;
+  --pawn-ed-code: #f48fb1;
+  --pawn-ed-mark: rgba(255, 255, 255, 0.45);
+}
+body.pawn-skin-cyberpunk.body--dark {
+  --pawn-caret: #5ce1ff;
+  --pawn-caret-glow: 0 0 8px rgba(92, 225, 255, 0.85);
+  --pawn-selection: rgba(255, 77, 154, 0.42);
+  --pawn-selection-idle: rgba(255, 77, 154, 0.22);
+  --pawn-ed-heading: #5ce1ff;
+  --pawn-ed-link: #3dfff0;
+  --pawn-ed-code: #ffc35a;
+  --pawn-ed-mark: rgba(92, 225, 255, 0.5);
+}
+body.pawn-skin-cyberpunk.body--light {
+  --pawn-caret: #0c6a80;
+  --pawn-caret-glow: none;
+  --pawn-selection: rgba(194, 24, 91, 0.24);
+  --pawn-selection-idle: rgba(194, 24, 91, 0.12);
+  --pawn-ed-heading: #0c6a80;
+  --pawn-ed-link: #0c6a80;
+  --pawn-ed-code: #a35f00;
+  --pawn-ed-mark: rgba(12, 106, 128, 0.6);
+}
+
+/* ── Cyberpunk: action buttons ────────────────────────────────────────────
+   Every filled primary/negative QBtn becomes a lit, notched frame. The notch
+   is a clip-path, which would cut an outline, so focus is an inset ring. */
+body.pawn-skin-cyberpunk .q-btn.bg-primary,
+body.pawn-skin-cyberpunk .q-btn.bg-negative {
+  --btn-ink: var(--pawn-neon);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--btn-ink) 20%, transparent),
+    color-mix(in srgb, var(--btn-ink) 8%, transparent)
+  ) !important;
+  color: var(--btn-ink) !important;
+  border-radius: 0;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--btn-ink) 65%, transparent), inset 3px 0 0 var(--btn-ink);
+  font-family: var(--pawn-mono);
+  font-size: 0.76rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  transition: background 0.15s, box-shadow 0.15s, color 0.15s;
+}
+body.pawn-skin-cyberpunk .q-btn.bg-negative {
+  --btn-ink: var(--pawn-danger);
+}
+body.pawn-skin-cyberpunk .q-btn--dense.bg-primary:not(.q-btn--round),
+body.pawn-skin-cyberpunk .q-btn--dense.bg-negative:not(.q-btn--round) {
+  padding: 2px 12px;
+}
+body.pawn-skin-cyberpunk .q-btn--dense.q-btn-dropdown__arrow-container.bg-primary {
+  padding: 0 6px;
+}
+body.pawn-skin-cyberpunk .q-btn.bg-primary:not(.q-btn--round) .q-icon {
+  font-size: 1.5em;
+}
+body.pawn-skin-cyberpunk .q-btn.bg-primary:not(.q-btn--round),
+body.pawn-skin-cyberpunk .q-btn.bg-negative:not(.q-btn--round) {
+  clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px));
+}
+body.pawn-skin-cyberpunk .q-btn.bg-primary.q-btn--round,
+body.pawn-skin-cyberpunk .q-btn.bg-negative.q-btn--round {
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px var(--btn-ink);
+}
+body.pawn-skin-cyberpunk .q-btn.bg-primary:before,
+body.pawn-skin-cyberpunk .q-btn.bg-negative:before {
+  box-shadow: none;
+}
+body.pawn-skin-cyberpunk .q-btn.bg-primary:not(.disabled):hover,
+body.pawn-skin-cyberpunk .q-btn.bg-negative:not(.disabled):hover {
+  background: color-mix(in srgb, var(--btn-ink) 30%, transparent) !important;
+  box-shadow:
+    inset 0 0 0 1px var(--btn-ink),
+    inset 3px 0 0 var(--btn-ink),
+    inset 0 0 16px color-mix(in srgb, var(--btn-ink) 45%, transparent);
+}
+body.pawn-skin-cyberpunk.body--dark .q-btn.bg-primary:not(.disabled):hover,
+body.pawn-skin-cyberpunk.body--dark .q-btn.bg-negative:not(.disabled):hover {
+  text-shadow: 0 0 8px color-mix(in srgb, var(--btn-ink) 70%, transparent);
+}
+body.pawn-skin-cyberpunk .q-btn.bg-primary:focus-visible,
+body.pawn-skin-cyberpunk .q-btn.bg-negative:focus-visible {
+  outline: 2px solid var(--pawn-hot);
+  outline-offset: -3px;
+}
+body.pawn-skin-cyberpunk .q-btn.bg-primary.disabled,
+body.pawn-skin-cyberpunk .q-btn.bg-negative.disabled {
+  opacity: 0.4 !important;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--btn-ink) 45%, transparent);
+}
+/* Split button (New chat): one notched frame around both halves. */
+body.pawn-skin-cyberpunk .q-btn-dropdown--split {
+  border-radius: 0;
+}
+body.pawn-skin-cyberpunk .q-btn-dropdown--split > .q-btn.bg-primary:first-child {
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 8px 100%, 0 calc(100% - 8px));
+}
+body.pawn-skin-cyberpunk .q-btn-dropdown--split > .q-btn.bg-primary:last-child {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--btn-ink) 65%, transparent);
+  clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 0 100%);
+}
+/* Dialog and panel text actions. */
+body.pawn-skin-cyberpunk .q-dialog .q-card__actions .q-btn--flat {
+  border-radius: 0;
+  font-family: var(--pawn-mono);
+  font-size: 0.76rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+body.pawn-skin-cyberpunk .q-dialog .q-card__actions .q-btn--flat:hover {
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+body.pawn-skin-cyberpunk .q-btn--flat.text-negative {
+  color: var(--pawn-danger) !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  body.pawn-skin-cyberpunk .q-btn.bg-primary,
+  body.pawn-skin-cyberpunk .q-btn.bg-negative {
+    transition: none;
+  }
+}

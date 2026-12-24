@@ -1,0 +1,105 @@
+/* The public page around the document: grid, scanlines, gate, dead screens. */
+html, body { margin: 0; min-height: 100%; background: #070b10; }
+body { font-family: "Roboto", -apple-system, "Helvetica Neue", Helvetica, Arial, sans-serif; }
+/* Same thin bars as the portal. */
+html { scrollbar-width: thin; scrollbar-color: #2b6677 #070b10; }
+.page {
+  --dd-grid: rgba(92, 225, 255, 0.045);
+  min-height: 100vh;
+  box-sizing: border-box;
+  padding: 24px 16px 48px;
+  background-color: var(--dd-bg);
+  background-image:
+    linear-gradient(var(--dd-grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--dd-grid) 1px, transparent 1px),
+    repeating-linear-gradient(to bottom, rgba(0, 0, 0, 0.03) 0, rgba(0, 0, 0, 0.03) 1px, transparent 1px, transparent 3px);
+  background-size: 28px 28px, 28px 28px, auto;
+}
+.page.dd-light {
+  --dd-grid: rgba(12, 106, 128, 0.06);
+  background-image: linear-gradient(var(--dd-grid) 1px, transparent 1px), linear-gradient(90deg, var(--dd-grid) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+html:has(.dd-light) { background: #f7fbfc; scrollbar-color: #8fbac6 #f7fbfc; }
+.page ::selection { background: color-mix(in srgb, var(--dd-hot) 45%, transparent); }
+.page :focus-visible { outline: 2px solid var(--dd-neon); outline-offset: 2px; }
+.wrap { max-width: 780px; margin: 0 auto; }
+.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border-bottom: 1px solid var(--dd-neon); padding-bottom: 10px; }
+.brand { font: 700 12px var(--dd-mono); letter-spacing: 0.2em; color: var(--dd-neon); }
+.bar .brand { margin-right: auto; }
+.stamp {
+  --tone: var(--dd-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font: 500 10px/1.6 var(--dd-mono);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--tone);
+  background: color-mix(in srgb, var(--tone) 12%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone) 40%, transparent);
+  border-radius: 2px;
+  padding: 1px 7px;
+}
+.stamp.live { --tone: var(--dd-neon); }
+.stamp.live::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; animation: pulse 1.2s ease-in-out infinite; }
+.title { font-size: clamp(1.2rem, 4.5vw, 1.75rem); margin: 24px 0 14px; }
+.page:not(.dd-light) :is(.title, .brand, .gate h1) { text-shadow: 0 0 12px color-mix(in srgb, currentColor 50%, transparent); }
+/* The gate is a portal dialog: notched, neon top rule. */
+.gate {
+  --tone: var(--dd-neon);
+  position: relative;
+  max-width: 420px;
+  margin: 14vh auto 0;
+  border: 1px solid var(--dd-line);
+  border-top-color: var(--tone);
+  background: linear-gradient(160deg, color-mix(in srgb, var(--tone) 9%, transparent), transparent 40%), var(--dd-panel);
+  clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 14px 100%, 0 calc(100% - 14px));
+  padding: 16px 24px 24px;
+}
+/* A clip path cuts box-shadow away, so the glow is a filter. */
+.page:not(.dd-light) .gate { filter: drop-shadow(0 0 12px color-mix(in srgb, var(--tone) 30%, transparent)); }
+.gate .brand { display: block; font-size: 10px; color: var(--dd-muted); border-bottom: 1px solid var(--dd-line); padding-bottom: 10px; margin-bottom: 20px; }
+.gate h1 { font: 700 16px var(--dd-mono); letter-spacing: 0.14em; color: var(--tone); margin: 0 0 8px; }
+.gate h1::before { content: "//"; margin-right: 8px; color: var(--dd-hot); }
+.gate p { color: var(--dd-muted); margin: 0 0 18px; font-size: 14px; }
+.gate input {
+  width: 100%;
+  box-sizing: border-box;
+  font: 16px var(--dd-mono);
+  color: var(--dd-neon);
+  background: var(--dd-bg);
+  border: 1px solid var(--dd-line);
+  border-radius: 0;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+}
+.gate input:focus { outline: none; border-color: var(--dd-neon); box-shadow: 0 0 8px color-mix(in srgb, var(--dd-neon) 35%, transparent); }
+.btn {
+  font: 600 12px var(--dd-mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--dd-neon);
+  background: color-mix(in srgb, var(--dd-neon) 14%, transparent);
+  border: 1px solid var(--dd-neon);
+  padding: 10px 18px;
+  cursor: pointer;
+}
+.gate .btn { width: 100%; }
+.btn:hover:not(:disabled) { background: color-mix(in srgb, var(--dd-neon) 26%, transparent); }
+.btn:disabled { opacity: 0.45; cursor: default; }
+.btn.small { font-size: 10px; padding: 2px 8px; background: transparent; }
+.gate .error { color: var(--dd-hot); margin: 14px 0 0; padding: 6px 10px; border-left: 3px solid var(--dd-hot); background: color-mix(in srgb, var(--dd-hot) 9%, transparent); font: 12px var(--dd-mono); }
+.gate.lost { --tone: var(--dd-hot); }
+.gate.lost p { margin-bottom: 0; }
+.gate.lost h1 { animation: flicker 2.4s infinite steps(1); }
+.foot { margin-top: 40px; border-top: 1px solid var(--dd-line); padding-top: 10px; font: 11px var(--dd-mono); color: var(--dd-muted); }
+@keyframes pulse { 50% { opacity: 0.3; } }
+@keyframes flicker { 0%, 91%, 95%, 100% { opacity: 1; } 93%, 97% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .gate.lost h1, .stamp.live::before { animation: none; } }
+@media print {
+  html, body, .page { background: #fff !important; }
+  .page { --dd-text: #000; --dd-muted: #444; --dd-neon: #04475a; --dd-hot: #8a1042; --dd-line: #999; --dd-panel: #fff; --dd-code: #f4f4f4; }
+  .page :is(.title, .brand) { text-shadow: none !important; }
+  .bar .btn, .foot, audio { display: none !important; }
+}

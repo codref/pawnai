@@ -29,6 +29,7 @@ def test_build_pawn_clitools_names() -> None:
         "media_find",
         "media_control",
         "media_now",
+        "library_playlist",
         "library_search",
         "library_read",
         "library_save",

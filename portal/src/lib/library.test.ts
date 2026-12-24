@@ -5,6 +5,7 @@ import {
   clock,
   ledOf,
   moveFocus,
+  narrationFailure,
   parseQuery,
   positionBetween,
   withToken,
@@ -85,5 +86,15 @@ describe("formatters", () => {
     expect(ledOf({ ...base, saved_at: null, check_status: "dead" }, now)).toBe("dead");
     expect(ledOf({ ...base, saved_at: null, enrich_status: "running" }, now)).toBe("busy");
     expect(ledOf({ ...base, saved_at: null, status: "read" }, now)).toBe("read");
+  });
+});
+
+describe("narrationFailure", () => {
+  it("gives the reason of the last listen attempt only", () => {
+    expect(narrationFailure(["16:22 [listen] failed: the model wrote no script", "16:30 [enrich] tags"])).toBe(
+      "the model wrote no script",
+    );
+    expect(narrationFailure(["16:22 [listen] failed: x", "16:23 [listen] writing the script"])).toBe("");
+    expect(narrationFailure(undefined)).toBe("");
   });
 });

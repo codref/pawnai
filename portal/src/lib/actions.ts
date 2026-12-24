@@ -2,7 +2,9 @@
 // applies to; the context menu lists the target's own (local) verbs first,
 // then every matching action here, grouped.
 import { copyToClipboard, Notify } from "quasar";
-import { api, type Annotation, type AnnotationKind, type Chat, type ChatOrigin } from "@/api";
+import { api, type Annotation, type AnnotationKind, type Chat, type ChatOrigin, type ShareKind } from "@/api";
+import { useSharesStore } from "@/stores/shares";
+import { openShare } from "./share";
 import { useAnnotationsStore } from "@/stores/annotations";
 import { isSideChat, useChatsStore } from "@/stores/chats";
 import { useComposerStore } from "@/stores/composer";
@@ -10,6 +12,7 @@ import { useTabsStore } from "@/stores/tabs";
 import { linkFor, openChat, openClip, openDay, openSpeakers, openTarget, syncRoute, type OpenOptions } from "@/router";
 import { confirmAction } from "./dialogs";
 import { notifyError } from "./errors";
+import { isEncryptedKey } from "./noteText";
 import type { ResolvedTarget } from "./targets";
 import { toWorkspace } from "./workspace";
 
@@ -389,6 +392,14 @@ export const ACTIONS: Action[] = [
     run: (t) => copy(t.kind === "message" ? linkFor("chat", t.chatId ?? "") : linkFor(t.kind, t.ref), "Link"),
   },
   {
+    id: "share",
+    label: () => "Share…",
+    icon: "vpn_key",
+    group: "copy",
+    when: (t) => !t.quote && (t.kind === "chat" || t.kind === "file" || t.kind === "session") && useSharesStore().enabled,
+    run: (t) => openShare(t.kind as ShareKind, t.ref, t.label),
+  },
+  {
     id: "copy-path",
     label: () => "Copy path",
     icon: "folder_copy",
@@ -399,5 +410,10 @@ export const ACTIONS: Action[] = [
 ];
 
 export function actionsFor(t: ResolvedTarget): Action[] {
+  // Everything but opening and copying the path would put a quote of the note
+  // in the database or send it to a model.
+  if (t.kind === "file" && isEncryptedKey(t.ref)) {
+    return ACTIONS.filter((a) => (a.group === "open" || a.id === "copy-link" || a.id === "copy-path") && a.when(t));
+  }
   return ACTIONS.filter((a) => a.when(t));
 }

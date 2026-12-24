@@ -2,11 +2,15 @@
 // Left rail of the Library console: shelves (smart filters with live counts),
 // collections (user-ordered; drop rows on one to file them, drag one to
 // reorder) and tags (click filters, counts).
-import { computed, ref } from "vue";
-import { Dialog } from "quasar";
+import { computed, onMounted, ref } from "vue";
+import { Dialog, Notify } from "quasar";
 import { api, type LibraryShelf } from "@/api";
 import { DRAG_TYPE, SHELF_LABELS, positionBetween, withToken } from "@/lib/library";
 import { useLibraryStore } from "@/stores/library";
+import { useDeckStore } from "@/stores/deck";
+import { confirmAction, promptText } from "@/lib/dialogs";
+import { errorText } from "@/lib/errors";
+import { SWATCHES } from "@/lib/palette";
 
 const lib = useLibraryStore();
 const SHELVES: { id: LibraryShelf; icon: string }[] = [
@@ -34,6 +38,69 @@ const tags = computed(() => {
 
 function count(id: LibraryShelf): number {
   return lib.counts?.shelves?.[id] ?? 0;
+}
+
+// ── playlists ──
+
+const deck = useDeckStore();
+const dragList = ref("");
+
+onMounted(() => void lib.refreshPlaylists());
+
+function pickPlaylist(id: string): void {
+  lib.mode = "table";
+  lib.setView({ playlist: id });
+}
+
+async function playlistCall(work: () => Promise<unknown>): Promise<void> {
+  try {
+    await work();
+  } catch (e) {
+    Notify.create({ type: "negative", message: errorText(e), position: "bottom-right" });
+  }
+  await lib.refreshPlaylists();
+}
+
+async function newPlaylist(): Promise<void> {
+  const name = await promptText("New playlist", "", { label: "Name" });
+  if (!name) return;
+  const ids = lib.selected.size ? lib.targets() : [];
+  await playlistCall(async () => pickPlaylist((await api().libraryPlaylistCreate(name, ids)).id));
+}
+
+async function renamePlaylist(id: string, old: string): Promise<void> {
+  const name = await promptText("Rename playlist", old);
+  if (name) await playlistCall(() => api().libraryPlaylistPatch(id, { name }));
+}
+
+async function removePlaylist(id: string, name: string): Promise<void> {
+  if (!(await confirmAction("Delete playlist", `“${name}” goes away; its tracks stay in the library.`))) return;
+  await playlistCall(() => api().libraryPlaylistDelete(id));
+  if (lib.view.playlist === id) lib.setView({ shelf: "music", collection: "" });
+}
+
+function onListOver(ev: DragEvent, id: string): void {
+  if (ev.dataTransfer?.types.includes(DRAG_TYPE) || (dragList.value && dragList.value !== id)) {
+    ev.preventDefault();
+    dropTarget.value = `pl:${id}`;
+  }
+}
+
+async function onListDrop(ev: DragEvent, id: string): Promise<void> {
+  dropTarget.value = "";
+  const raw = ev.dataTransfer?.getData(DRAG_TYPE);
+  if (raw) {
+    ev.preventDefault();
+    await playlistCall(() => api().libraryPlaylistAdd(id, JSON.parse(raw) as string[]));
+    return;
+  }
+  if (!dragList.value || dragList.value === id) return;
+  const list = lib.playlists;
+  const to = list.findIndex((p) => p.id === id);
+  const moving = dragList.value;
+  dragList.value = "";
+  const position = positionBetween(to > 0 ? list[to - 1].position : null, list[to].position);
+  await playlistCall(() => api().libraryPlaylistPatch(moving, { position }));
 }
 
 function pickShelf(id: LibraryShelf): void {
@@ -129,7 +196,7 @@ function deleteCollection(name: string): void {
       type="button"
       class="rail__row"
       :class="{
-        'rail__row--on': !lib.view.collection && lib.view.shelf === s.id,
+        'rail__row--on': !lib.view.collection && !lib.view.playlist && lib.view.shelf === s.id,
         'rail__row--alert': (s.id === 'dead' || s.id === 'untagged') && count(s.id) > 0,
       }"
       @click="pickShelf(s.id)"
@@ -168,6 +235,56 @@ function deleteCollection(name: string): void {
         <q-list dense>
           <q-item v-close-popup clickable @click="renameCollection(c.name)"><q-item-section>Rename</q-item-section></q-item>
           <q-item v-close-popup clickable @click="deleteCollection(c.name)"><q-item-section>Remove</q-item-section></q-item>
+        </q-list>
+      </q-menu>
+    </button>
+
+    <div class="section-label rail__label row items-center">
+      <span class="col">Playlists</span>
+      <q-btn flat dense round size="xs" icon="add" aria-label="New playlist" @click="newPlaylist">
+        <q-tooltip>New playlist{{ lib.selected.size ? " with the selection" : "" }}</q-tooltip>
+      </q-btn>
+    </div>
+    <div v-if="!lib.playlists.length" class="rail__empty">&gt; no playlists yet<span class="caret">_</span></div>
+    <button
+      v-for="p in lib.playlists"
+      :key="p.id"
+      type="button"
+      class="rail__row"
+      draggable="true"
+      :class="{ 'rail__row--on': lib.view.playlist === p.id, 'rail__row--drop': dropTarget === `pl:${p.id}` }"
+      @click="pickPlaylist(p.id)"
+      @dragstart="dragList = p.id"
+      @dragend="dragList = ''"
+      @dragover="onListOver($event, p.id)"
+      @dragleave="dropTarget = ''"
+      @drop="onListDrop($event, p.id)"
+    >
+      <q-icon name="queue_music" size="16px" :style="p.color ? { color: `var(--pawn-sw-${p.color})` } : undefined" />
+      <span class="rail__name ellipsis">{{ p.name }}</span>
+      <span class="count rail__count">{{ p.count }}</span>
+      <q-menu context-menu>
+        <q-list dense>
+          <q-item v-close-popup clickable @click="deck.play(p.item_ids)"><q-item-section>Play</q-item-section></q-item>
+          <q-item v-close-popup clickable @click="deck.enqueue(p.item_ids)"><q-item-section>Add to queue</q-item-section></q-item>
+          <q-item v-close-popup clickable @click="renamePlaylist(p.id, p.name)"><q-item-section>Rename</q-item-section></q-item>
+          <q-item>
+            <q-item-section>
+              <div class="row q-gutter-xs">
+                <button
+                  v-for="sw in SWATCHES"
+                  :key="sw.key"
+                  v-close-popup
+                  type="button"
+                  class="sw-dot"
+                  :style="{ background: `var(--pawn-sw-${sw.key})` }"
+                  :aria-label="sw.label"
+                  @click="playlistCall(() => api().libraryPlaylistPatch(p.id, { color: sw.key }))"
+                />
+              </div>
+            </q-item-section>
+          </q-item>
+          <q-item v-close-popup clickable @click="removePlaylist(p.id, p.name)"><q-item-section>Delete</q-item-section></q-item>
         </q-list>
       </q-menu>
     </button>

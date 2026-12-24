@@ -2,12 +2,14 @@
 // State lives in memory only; a reload starts from the seed data again.
 
 import { applyByteRange, silentWav, wavBlob } from "@/lib/wav";
+import { frontFromYaml, frontYaml, noteName, splitHead } from "@/lib/noteText";
 import { MockBrainmap, mockObservationId } from "./mockBrainmap";
 import { egoGraph } from "@/lib/brainmap/graph";
 import { MockBoards } from "./mockBoards";
 import { MockDrops } from "./mockDrops";
 import { MockPulses } from "./mockPulses";
 import { MockSkills } from "./mockSkills";
+import { MockShares } from "./mockShares";
 import { MockTrail } from "./mockTrail";
 import { GRADIENT_KEYS as MOCK_GRADIENTS, SWATCH_KEYS as MOCK_SWATCHES } from "@/lib/palette";
 import {
@@ -95,6 +97,8 @@ import {
   type FileListing,
   type FileHit,
   type FileStat,
+  type NoteCryptoParams,
+  type RecentEdit,
   type FileTags,
   type Folder,
   type FolderCreate,
@@ -120,6 +124,13 @@ import {
   type LinkPreview,
   type LibraryBulkOp,
   type LibraryBulkResult,
+  type PlayerControl,
+  type PlayerEdit,
+  type PlayerEntry,
+  type PlayerReport,
+  type PlayerState,
+  type Playlist,
+  type PlaylistDetail,
   type LibraryCounts,
   type LibraryItem,
   type SourceBundle,
@@ -152,6 +163,14 @@ import {
   type DropsTimeline,
   type WebNote,
   type WebNotePatch,
+  type Share,
+  type ShareAccess,
+  type ShareCreate,
+  type ShareDoc,
+  type ShareLink,
+  type ShareList,
+  type SharePatch,
+  type ShareSource,
   type TrailConfig,
   type TrailPage,
   type TrailPageDetail,
@@ -509,6 +528,26 @@ const MOCK_YAML: Record<string, unknown> = {
   "tts.xtts.enabled": true,
   "tts.xtts.accept_license": false,
 };
+
+function mockTracks(): LibraryNote[] {
+  const rows: [string, string, string, number, string][] = [
+    ["Night City Run", "Neon Harbor", "Chrome Rain", 243, "Focus"],
+    ["Chrome Rain", "Neon Harbor", "Chrome Rain", 221, "Focus"],
+    ["Ghost Signal", "Neon Harbor", "Chrome Rain", 310, ""],
+    ["Blue Grid", "Vektor", "Grid Lines", 187, ""],
+    ["Static Bloom", "Vektor", "Grid Lines", 264, ""],
+    ["An extraordinarily long track title that has to truncate somewhere sensible", "Aoi Mori", "Undertow", 402, ""],
+  ];
+  return rows.map(([title, artist, album, seconds, collection], n) => ({
+    ...mockLibraryItem(`trk${n + 1}`, title, album, `pawn-media:trk${n + 1}`, ["music"], "unread", { collection, audio: true }),
+    kind: "audio" as const,
+    artist,
+    album,
+    track: n + 1,
+    audio_path: `Pawn/Library/media/${artist} - ${title}.mp3`,
+    audio_seconds: seconds,
+  }));
+}
 
 function mockLibraryItem(
   id: string,
@@ -970,9 +1009,9 @@ export class MockApi implements PortalApi {
     return c;
   }
 
-  private publish(paths: string[], source: string, runId: string | null = null): void {
+  private publish(paths: string[], source: string, runId: string | null = null, etag?: string): void {
     this.eventSeq += 1;
-    this.events.push({ seq: this.eventSeq, paths, source, run_id: runId });
+    this.events.push({ seq: this.eventSeq, paths, source, run_id: runId, ...(etag ? { etag } : {}) });
     if (this.events.length > 200) this.events.shift();
     const w = this.waiters;
     this.waiters = [];
@@ -1581,10 +1620,181 @@ export class MockApi implements PortalApi {
       mockLibraryItem("lib3", "Why elliptic curves are suddenly in trouble", "Filippo Valsorda", "https://words.filippo.io/nsa-advisory/", [], "unread", { enrich: "failed" }),
       mockLibraryItem("lib4", "Growing tomatoes on a balcony", "Garden Weekly", "https://garden.example/tomatoes", ["gardening"], "unread", { dead: true, days: 45 }),
       mockLibraryItem("lib5", "NSA Urging Rapid Transition to Post-Quantum Cryptography", "Mirror", "https://mirror.example/nsa-pqc", ["pqc"], "unread", {}),
+      ...mockTracks(),
     ].map((i) => [i.id, i]),
   );
   private libCollections: { name: string; position: number; color: string }[] = [{ name: "Crypto", position: 1, color: "" }];
   private libUndo = new Map<string, LibraryItem[]>();
+
+  // ── playlists and the shared queue (in memory) ──
+  private playlists: { id: string; name: string; color: string; position: number; entries: { entry_id: string; item_id: string }[] }[] = [
+    { id: "pl1", name: "Night drive", color: "hot", position: 1, entries: ["trk1", "trk3", "trk5"].map((item_id, n) => ({ entry_id: `e${n}`, item_id })) },
+  ];
+  private queue: PlayerState = {
+    rev: 0, command_seq: 0, changed_by: "", entries: [], index: -1, current_key: "", position_s: 0,
+    state: "paused", shuffle: false, repeat: "off", holder: null, updated_at: "",
+  };
+  private queueOrder: string[] = [];
+  private queueListeners = new Set<(s: PlayerState) => void>();
+  private seq = 0;
+
+  mediaHref(path: string): string {
+    return path;
+  }
+
+  private playlistDetail(id: string): PlaylistDetail {
+    const p = this.playlists.find((x) => x.id === id);
+    if (!p) throw new HttpError(404, "no such playlist");
+    const entries = p.entries.filter((e) => this.library.has(e.item_id)).map((e) => ({ entry_id: e.entry_id, item: { ...this.library.get(e.item_id)! } }));
+    return {
+      id: p.id, name: p.name, color: p.color, position: p.position, count: entries.length,
+      seconds: entries.reduce((n, e) => n + (e.item.audio_seconds ?? 0), 0),
+      item_ids: entries.map((e) => e.item.id), entries,
+    };
+  }
+
+  async libraryPlaylists(): Promise<Playlist[]> {
+    await sleep(20);
+    return this.playlists.map((p) => this.playlistDetail(p.id));
+  }
+  async libraryPlaylist(id: string): Promise<PlaylistDetail> {
+    await sleep(20);
+    return this.playlistDetail(id);
+  }
+  async libraryPlaylistCreate(name: string, itemIds: string[] = []): Promise<PlaylistDetail> {
+    const id = `pl${++this.seq + 1}`;
+    this.playlists.push({ id, name, color: "", position: this.playlists.length + 1, entries: [] });
+    return itemIds.length ? this.libraryPlaylistAdd(id, itemIds) : this.playlistDetail(id);
+  }
+  async libraryPlaylistPatch(id: string, body: { name?: string; color?: string; position?: number }): Promise<void> {
+    Object.assign(this.playlists.find((p) => p.id === id) ?? {}, body);
+    this.playlists.sort((a, b) => a.position - b.position);
+  }
+  async libraryPlaylistDelete(id: string): Promise<void> {
+    this.playlists = this.playlists.filter((p) => p.id !== id);
+  }
+  async libraryPlaylistAdd(id: string, itemIds: string[], after?: string): Promise<PlaylistDetail & { added?: string[] }> {
+    const p = this.playlists.find((x) => x.id === id)!;
+    const fresh = itemIds.map((item_id) => ({ entry_id: `e${++this.seq}x`, item_id }));
+    const at = after === undefined ? p.entries.length : after === "" ? 0 : p.entries.findIndex((e) => e.entry_id === after) + 1;
+    p.entries.splice(at, 0, ...fresh);
+    return { ...this.playlistDetail(id), added: fresh.map((e) => e.entry_id) };
+  }
+  async libraryPlaylistRemove(id: string, entryIds: string[]): Promise<PlaylistDetail> {
+    const p = this.playlists.find((x) => x.id === id)!;
+    p.entries = p.entries.filter((e) => !entryIds.includes(e.entry_id));
+    return this.playlistDetail(id);
+  }
+  async libraryPlaylistMove(id: string, entryId: string, after: string): Promise<PlaylistDetail> {
+    const p = this.playlists.find((x) => x.id === id)!;
+    const moving = p.entries.find((e) => e.entry_id === entryId)!;
+    p.entries = p.entries.filter((e) => e !== moving);
+    p.entries.splice(after ? p.entries.findIndex((e) => e.entry_id === after) + 1 : 0, 0, moving);
+    return this.playlistDetail(id);
+  }
+
+  private playerEntry(itemId: string): PlayerEntry {
+    const i = this.library.get(itemId)!;
+    return {
+      key: `k${++this.seq}`, item_id: i.id, title: i.title, artist: i.artist || i.author, album: i.album ?? "",
+      collection: i.collection, kind: i.kind ?? "article", podcast: !!i.podcast, chapters: i.podcast?.chapters ?? [],
+      seconds: i.audio_seconds, audio: !!i.audio_path, narration_status: i.narration_status,
+      resume_s: i.play_position_s ?? 0, cover_url: i.cover_url ?? "",
+    };
+  }
+  private emitQueue(by: string, transport: boolean): PlayerState {
+    const q = this.queue;
+    q.index = q.entries.findIndex((e) => e.key === q.current_key);
+    q.changed_by = by;
+    if (transport) q.command_seq++;
+    q.updated_at = new Date().toISOString();
+    const copy = JSON.parse(JSON.stringify(q)) as PlayerState;
+    for (const l of this.queueListeners) l(copy);
+    return copy;
+  }
+  async playerState(): Promise<PlayerState> {
+    await sleep(20);
+    return JSON.parse(JSON.stringify(this.queue)) as PlayerState;
+  }
+  async playerQueue(body: PlayerEdit): Promise<PlayerState> {
+    await sleep(30);
+    const q = this.queue;
+    if (body.rev !== undefined && body.rev !== q.rev) throw new HttpError(409, "the queue changed on another device");
+    const at = q.entries.findIndex((e) => e.key === q.current_key);
+    let transport = false;
+    const fresh = (body.item_ids ?? []).map((id) => this.playerEntry(id));
+    if (body.op === "replace") {
+      q.entries = fresh;
+      q.current_key = fresh[body.index ?? 0]?.key ?? "";
+      q.position_s = 0;
+      q.state = body.play && fresh.length ? "playing" : "paused";
+      transport = true;
+    } else if (body.op === "add" || body.op === "next") {
+      q.entries.splice(body.op === "next" && at >= 0 ? at + 1 : q.entries.length, 0, ...fresh);
+      if (at < 0) q.current_key = fresh[0]?.key ?? "";
+    } else if (body.op === "remove") {
+      if (body.keys?.includes(q.current_key)) {
+        q.current_key = (q.entries.slice(at).find((e) => !body.keys!.includes(e.key)) ?? q.entries.find((e) => !body.keys!.includes(e.key)))?.key ?? "";
+        q.position_s = 0;
+        transport = true;
+      }
+      q.entries = q.entries.filter((e) => !body.keys?.includes(e.key));
+    } else if (body.op === "move") {
+      const moving = q.entries.find((e) => e.key === body.key)!;
+      q.entries = q.entries.filter((e) => e !== moving);
+      const to = q.entries.findIndex((e) => e.key === body.before);
+      q.entries.splice(to < 0 ? q.entries.length : to, 0, moving);
+    } else if (body.op === "clear") {
+      Object.assign(q, { entries: [], current_key: "", position_s: 0, state: "paused", holder: null });
+      transport = true;
+    } else if (body.op === "clear_played") {
+      if (at > 0) q.entries = q.entries.slice(at);
+    } else if (body.op === "shuffle") {
+      q.shuffle = body.value === "on";
+      if (q.shuffle) {
+        this.queueOrder = q.entries.map((e) => e.key);
+        const tail = q.entries.slice(at + 1).sort(() => Math.random() - 0.5);
+        q.entries = [...q.entries.slice(0, at + 1), ...tail];
+      } else q.entries.sort((a, b) => this.queueOrder.indexOf(a.key) - this.queueOrder.indexOf(b.key));
+    } else if (body.op === "repeat") q.repeat = (body.value ?? "off") as PlayerState["repeat"];
+    q.rev++;
+    return this.emitQueue(body.client_id, transport);
+  }
+  async playerControl(body: PlayerControl): Promise<PlayerState> {
+    const q = this.queue;
+    const at = q.entries.findIndex((e) => e.key === q.current_key);
+    if (body.op === "play") q.state = "playing";
+    else if (body.op === "pause" || body.op === "stop") q.state = "paused";
+    else if (body.op === "jump") Object.assign(q, { current_key: body.key, position_s: 0, state: "playing" });
+    else if (body.op === "next" || body.op === "prev") {
+      let to = at + (body.op === "next" ? 1 : -1);
+      if (q.repeat === "all") to = (to + q.entries.length) % q.entries.length;
+      to = Math.min(Math.max(0, to), q.entries.length - 1);
+      Object.assign(q, { current_key: q.entries[to]?.key ?? "", position_s: 0 });
+    } else if (body.op === "seek") {
+      const s = body.seconds ?? "0";
+      q.position_s = Math.max(0, /^[+-]/.test(s) ? q.position_s + Number(s) : Number(s));
+    }
+    return this.emitQueue(body.client_id, true);
+  }
+  async playerClaim(clientId: string, name: string, play = true): Promise<PlayerState> {
+    this.queue.holder = { id: clientId, name };
+    if (play && this.queue.entries.length) this.queue.state = "playing";
+    return this.emitQueue(clientId, true);
+  }
+  async playerReport(body: PlayerReport): Promise<{ accepted: boolean }> {
+    const q = this.queue;
+    if (q.holder?.id !== body.client_id || !q.entries.some((e) => e.key === body.key)) return { accepted: false };
+    Object.assign(q, { current_key: body.key, position_s: body.finished ? 0 : body.position_s, state: body.playing ? "playing" : "paused" });
+    this.emitQueue(q.changed_by, false);
+    return { accepted: true };
+  }
+  async playerStream(_clientId: string, _name: string, onState: (s: PlayerState) => void, signal: AbortSignal): Promise<void> {
+    this.queueListeners.add(onState);
+    onState(await this.playerState());
+    await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve()));
+    this.queueListeners.delete(onState);
+  }
 
   private libShelf(i: LibraryItem, shelf: string): boolean {
     const dupes = new Set(
@@ -1640,7 +1850,7 @@ export class MockApi implements PortalApi {
     await sleep(40);
     const all = [...this.library.values()];
     const shelves = Object.fromEntries(
-      ["all", "intake", "untagged", "duplicates", "dead", "stale", "listen", "archived"].map((s) => [s, all.filter((i) => this.libShelf(i, s)).length]),
+      ["all", "intake", "untagged", "duplicates", "dead", "stale", "listen", "music", "podcasts", "archived"].map((s) => [s, all.filter((i) => this.libShelf(i, s)).length]),
     ) as LibraryCounts["shelves"];
     const tags = new Map<string, number>();
     for (const i of all) if (i.status !== "archived") for (const t of i.tags) tags.set(t, (tags.get(t) ?? 0) + 1);
@@ -2026,9 +2236,10 @@ export class MockApi implements PortalApi {
     return { bundle, job };
   }
 
-  async libraryAudioUrl(): Promise<string> {
+  async libraryAudioUrl(id = ""): Promise<string> {
     await sleep(30);
-    const bytes = this.audioBytes();
+    // Tracks need some length for the player to be worth looking at.
+    const bytes = id.startsWith("trk") ? silentWav(40, 8000) : this.audioBytes();
     let binary = "";
     for (const b of bytes) binary += String.fromCharCode(b);
     return `data:audio/wav;base64,${btoa(binary)}`;
@@ -2326,6 +2537,7 @@ export class MockApi implements PortalApi {
       last_modified: f.modified,
       writable,
       tags: this.fileTags.get(key) ?? [],
+      encrypted: key.endsWith(".md.enc"),
     };
   }
 
@@ -2343,9 +2555,43 @@ export class MockApi implements PortalApi {
     this.assertWritable(key, cur?.content);
     if (!etag && cur) throw new HttpError(409, `'${key}' already exists`);
     if (etag && (!cur || cur.etag !== etag)) throw new HttpError(409, `'${key}' changed since it was read`);
+    let front = "";
+    let head = "";
+    let title = noteName(key);
+    if (key.endsWith(".md")) {
+      const split = splitHead(content);
+      head = split.front;
+      const lines = frontYaml(head).split("\n").filter((l) => l && !/^updated:/.test(l));
+      title = /^\s*#+\s+(.+)/.exec(split.body)?.[1]?.trim() ?? title;
+      if (!lines.some((l) => l.startsWith("id:"))) {
+        lines.push(`id: ${Math.random().toString(16).slice(2, 14)}`, `title: ${JSON.stringify(title)}`, `created: ${nowIso()}`, "source: portal");
+      }
+      front = frontFromYaml([...lines, `updated: ${nowIso()}`].join("\n"));
+      content = front + split.body;
+    }
     const stat = this.writeKey(key, content);
-    this.publish([key], "portal");
-    return stat;
+    this.docEdits.set(key, { key, title, encrypted: key.endsWith(".md.enc"), edited_at: nowIso() });
+    this.publish([key], "portal", null, stat.etag);
+    return { ...stat, front, head };
+  }
+
+  private docEdits = new Map<string, RecentEdit>();
+  private crypto: NoteCryptoParams | null = null;
+
+  async recentEdits(limit = 8): Promise<RecentEdit[]> {
+    return [...this.docEdits.values()]
+      .filter((r) => this.files.has(r.key))
+      .sort((a, b) => (b.edited_at ?? "").localeCompare(a.edited_at ?? ""))
+      .slice(0, limit);
+  }
+
+  async noteCrypto(): Promise<NoteCryptoParams | null> {
+    return this.crypto;
+  }
+
+  async setNoteCrypto(params: NoteCryptoParams): Promise<void> {
+    if (this.crypto) throw new HttpError(409, "A passphrase is already set up");
+    this.crypto = params;
   }
 
   async moveFile(src: string, dst: string, overwrite = false): Promise<FileStat> {
@@ -4044,6 +4290,40 @@ export class MockApi implements PortalApi {
       .filter((n) => !needle || [n.body_md, n.quote, n.page_title, n.url, ...n.tags].join(" ").toLowerCase().includes(needle))
       .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
       .slice(0, p.limit ?? 50);
+  }
+
+  private shares = new MockShares();
+
+  listShares(): Promise<ShareList> {
+    return this.shares.list();
+  }
+
+  createShare(body: ShareCreate): Promise<ShareLink> {
+    return this.shares.create(body);
+  }
+
+  previewShare(body: ShareSource): Promise<{ doc: ShareDoc; warnings: string[] }> {
+    return this.shares.preview(body);
+  }
+
+  patchShare(id: string, body: SharePatch): Promise<{ share: Share; password: string | null }> {
+    return this.shares.patch(id, body);
+  }
+
+  reissueShare(id: string): Promise<ShareLink> {
+    return this.shares.reissue(id);
+  }
+
+  revokeShare(id: string): Promise<{ share: Share }> {
+    return this.shares.revoke(id);
+  }
+
+  revokeAllShares(): Promise<{ revoked: number }> {
+    return this.shares.revokeAll();
+  }
+
+  shareAccess(id: string): Promise<ShareAccess[]> {
+    return this.shares.access(id);
   }
 
   async listTrailVisits(p: TrailRange & { q?: string; limit?: number } = {}): Promise<TrailVisit[]> {

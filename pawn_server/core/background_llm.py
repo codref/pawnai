@@ -41,8 +41,26 @@ def background_selection(cfg: Any, *, vision: bool = False) -> Optional[Any]:
     return active_selection(local)
 
 
-def complete_text(cfg: Any, messages: list[dict], *, session: str, vision: bool = False) -> str:
-    """Run one completion on the background model; returns '' when unavailable."""
+def reply_text(result: dict[str, Any], max_tokens: Optional[int] = None) -> str:
+    """The reply of one completion; raises when it was cut off at *max_tokens*."""
+    if max_tokens and result.get("finish_reason") in ("length", "max_tokens"):
+        raise RuntimeError(f"the model hit the {max_tokens}-token output limit before finishing")
+    return str(result.get("content") or "")
+
+
+def complete_text(
+    cfg: Any,
+    messages: list[dict],
+    *,
+    session: str,
+    vision: bool = False,
+    think: Optional[bool] = None,
+    max_tokens: Optional[int] = None,
+) -> str:
+    """Run one completion on the background model; returns '' when unavailable.
+
+    *think* False turns reasoning off (None leaves the provider's default);
+    *max_tokens* caps the output, and a reply cut off there raises."""
     from sallm.llm import complete  # noqa: PLC0415
 
     from pawn_agent.utils.model_catalog import completion_headers  # noqa: PLC0415
@@ -56,6 +74,10 @@ def complete_text(cfg: Any, messages: list[dict], *, session: str, vision: bool 
     headers = completion_headers(selection, session)
     if headers:
         extra["extra_headers"] = headers
+    if think is not None:
+        extra["think"] = think
+    if max_tokens:
+        extra["max_tokens"] = max_tokens
     from pawn_agent.core.usage import ensure_installed, usage_scope  # noqa: PLC0415
 
     ensure_installed(cfg)
@@ -66,7 +88,7 @@ def complete_text(cfg: Any, messages: list[dict], *, session: str, vision: bool 
             api_base=selection.api_base,
             **extra,
         )
-    return str(result.get("content") or "")
+    return reply_text(result, max_tokens)
 
 
 def describe_image(cfg: Any, path: Path, prompt: str, *, session: str) -> str:

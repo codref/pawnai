@@ -61,6 +61,7 @@ class VaultEventBus:
         *,
         source: str,
         run_id: Optional[str] = None,
+        etag: Optional[str] = None,
     ) -> int:
         """Append one event and wake long-polls. Returns the new seq (unchanged if empty)."""
         cleaned = _dedupe(paths)
@@ -74,6 +75,9 @@ class VaultEventBus:
                 "source": source,
                 "run_id": run_id,
             }
+            if etag:
+                # One portal save: lets the editor recognise its own write.
+                event["etag"] = etag
             self._events.append(event)
             seq = self._seq
             listeners = list(self._listeners)
@@ -159,6 +163,7 @@ def publish_vault_event(
     *,
     source: str,
     run_id: Optional[str] = None,
+    etag: Optional[str] = None,
 ) -> None:
     """Publish vault paths written by an agent turn or a task-note update."""
-    vault_events.publish(paths, source=source, run_id=run_id)
+    vault_events.publish(paths, source=source, run_id=run_id, etag=etag)

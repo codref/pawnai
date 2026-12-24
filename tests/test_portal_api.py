@@ -16,7 +16,7 @@ from pawn_agent.utils.config import ApiSection, PortalConfig
 from pawn_agent.utils.db import AgentRun, VaultTask
 from pawn_core.config import VaultConfig
 from pawn_core.database import Base
-from pawn_core.vault import VaultStore
+from pawn_core.vault import VaultStore, parse_frontmatter
 from pawn_server.core import api_server
 from pawn_server.core.portal_api import build_tag_tree, list_folder, rename_tag
 from pawn_server.core.portal_models import PORTAL_TABLES
@@ -434,7 +434,9 @@ def test_files_list_read_write_move_delete(env: SimpleNamespace) -> None:
             json={"src": "Pawn/Scratch/n.md", "dst": "Pawn/Scratch/sub/m.md"},
         )
         assert moved.status_code == 200, moved.text
-        assert env.store.read("Pawn/Scratch/sub/m.md") == "v2"
+        moved_text = env.store.read("Pawn/Scratch/sub/m.md")
+        assert moved_text.endswith("\n---\n\nv2")
+        assert parse_frontmatter(moved_text)[0]["source"] == "portal"
         assert not env.store.exists("Pawn/Scratch/n.md")
 
         up = client.post(

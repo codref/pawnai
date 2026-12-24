@@ -26,6 +26,7 @@ export type TabKind =
   | "library"
   | "webnotes"
   | "trail"
+  | "shares"
   | "web";
 const KINDS: readonly TabKind[] = [
   "chat",
@@ -45,6 +46,7 @@ const KINDS: readonly TabKind[] = [
   "library",
   "webnotes",
   "trail",
+  "shares",
   "web",
 ];
 /** Singleton tool tabs (one per workspace, ref is always "main"). */

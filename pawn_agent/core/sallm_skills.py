@@ -870,8 +870,10 @@ LIBRARY = Skill(
         "Pages the user only visited (not saved) are in their browsing history: "
         "web_history_search --query '…' (--since/--until YYYY-MM-DD, --domain), then "
         "web_page_show --id ID for the text.\n"
-        "Play / listen: when the user names what to play (latest article, a "
-        "collection, a title, my music), call media_play right away and answer with "
+        "Playlists: library_playlist list/show/create/add/remove (find track ids with "
+        "library_search first). Play / listen: when the user names what to play (latest "
+        "article, a playlist, a collection, a title, my music), call media_play right away "
+        "and answer with "
         "its 'Say:' line only. When the request is vague ('something about X'), call "
         "media_find, offer at most three options in one short sentence each, then "
         "media_play --id ID on their pick. pause/resume/next/stop/seek go to "
@@ -887,6 +889,7 @@ LIBRARY = Skill(
         "media_find",
         "media_control",
         "media_now",
+        "library_playlist",
         "knowledge_search",
         "note_read",
         "browser_open",

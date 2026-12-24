@@ -370,6 +370,7 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
     @router.get("/{device_id}/media/items")
     async def media_items(
         collection: str = Query(default="", max_length=200),
+        playlist: str = Query(default="", max_length=200),
         shelf: str = Query(default="", max_length=16),
         q: str = Query(default="", max_length=200),
         limit: int = Query(default=50, ge=1, le=100),
@@ -386,6 +387,7 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
                 media.library_items,
                 cfg,
                 collection=collection,
+                playlist=playlist,
                 shelf=shelf,
                 q=q,
                 limit=limit,

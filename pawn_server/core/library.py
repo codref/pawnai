@@ -366,6 +366,7 @@ def item_view(row: LibraryItem) -> dict[str, Any]:
         "album": str((row.media_meta or {}).get("album") or ""),
         "track": (row.media_meta or {}).get("track"),
         "podcast": (row.media_meta or {}).get("podcast") or None,
+        "cover": bool((row.media_meta or {}).get("cover")),
         "play_position_s": row.play_position_s,
         "played_at": iso(row.played_at),
         "check_status": row.check_status or "",
@@ -1028,6 +1029,8 @@ def delete(cfg: Any, ids: list[str], *, confirm: bool) -> int:
     """Delete items with their note and audio (the user confirms first)."""
     if not confirm:
         raise LibraryError("deleting needs confirm: true", status_code=409)
+    from pawn_server.core import shares  # noqa: PLC0415
+
     store = _store(cfg)
     n = 0
     with _get_session(cfg.db_dsn) as db:
@@ -1035,16 +1038,25 @@ def delete(cfg: Any, ids: list[str], *, confirm: bool) -> int:
             row = db.get(LibraryItem, item_id)
             if row is None:
                 continue
-            for key in (row.note_path, row.audio_path):
+            for key in (row.note_path, row.audio_path, (row.media_meta or {}).get("cover")):
                 if key:
                     try:
                         store.delete(key)
                     except Exception as exc:  # noqa: BLE001 — already gone is fine
                         logger.debug("library: delete %s: %s", key, exc)
             _drop_index(cfg, row.note_path)
+            _forget_in_playlists(db, row.id)
             db.delete(row)
             n += 1
+    for item_id in ids:
+        shares.revoke_source(cfg, "library", item_id)
     return n
+
+
+def _forget_in_playlists(db: Any, item_id: str) -> None:
+    from pawn_server.core import playlists  # noqa: PLC0415
+
+    playlists.forget(db, item_id)
 
 
 def _drop_index(cfg: Any, key: str) -> None:
@@ -1221,6 +1233,9 @@ def merge(cfg: Any, keep_id: str, ids: list[str]) -> dict[str, Any]:
             if keep.status == "unread" and other.status == "read":
                 keep.status, keep.read_at = "read", other.read_at
             keep.collection = keep.collection or other.collection
+        from pawn_server.core import playlists  # noqa: PLC0415
+
+        playlists.repoint(db, keep.id, others)
         keep.tags = normalize_tags(tags)
         keep.origin = {**(keep.origin or {}), "aliases": aliases[-50:]}
         keep.triaged_at = keep.triaged_at or _now()
@@ -1461,19 +1476,31 @@ def _library_complete(cfg: Any, default: Callable[..., str]) -> Callable[..., st
     if not model:
         return default
 
-    def run(cfg_: Any, messages: list[dict], *, session: str) -> str:
+    def run(
+        cfg_: Any,
+        messages: list[dict],
+        *,
+        session: str,
+        think: Optional[bool] = None,
+        max_tokens: Optional[int] = None,
+    ) -> str:
         import copy  # noqa: PLC0415
 
         from sallm.llm import complete  # noqa: PLC0415
 
         from pawn_agent.utils.model_catalog import apply_model_selection  # noqa: PLC0415
+        from pawn_server.core.background_llm import reply_text  # noqa: PLC0415
 
         selection = apply_model_selection(copy.copy(cfg_), model)
         extra: dict[str, Any] = {"api_key": selection.api_key} if selection.api_key else {}
+        if think is not None:
+            extra["think"] = think
+        if max_tokens:
+            extra["max_tokens"] = max_tokens
         result = complete(
             model=selection.litellm_model, messages=messages, api_base=selection.api_base, **extra
         )
-        return str(result.get("content") or "")
+        return reply_text(result, max_tokens)
 
     return run
 
@@ -1707,6 +1734,96 @@ def _probe(
     return out
 
 
+# ── cover art ────────────────────────────────────────────────────────────────
+
+
+def cover_key(cfg: Any, item_id: str) -> str:
+    return f"{library_dir(cfg)}/media/covers/{item_id}.jpg"
+
+
+def art_from_file(path: str) -> Optional[bytes]:
+    """The picture in ``path`` (embedded art, or an image file) as a JPEG of at
+    most 512 px, or ``None``. Needs ``ffmpeg``; without it there is no art."""
+    import shutil  # noqa: PLC0415
+    import subprocess  # noqa: PLC0415
+
+    if not shutil.which("ffmpeg"):
+        return None
+    cmd = ["ffmpeg", "-v", "quiet", "-i", path, "-an", "-frames:v", "1"]
+    cmd += ["-vf", "scale='min(512,iw)':-2", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=30, check=False)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("library: cover of %s failed: %s", path, exc)
+        return None
+    return proc.stdout if proc.returncode == 0 and proc.stdout else None
+
+
+def art_from_bytes(data: bytes, suffix: str = ".bin") -> Optional[bytes]:
+    import tempfile  # noqa: PLC0415
+
+    with tempfile.NamedTemporaryFile(suffix=suffix) as fh:
+        fh.write(data)
+        fh.flush()
+        return art_from_file(fh.name)
+
+
+def set_cover(cfg: Any, item_id: str, jpeg: bytes, *, store: Any = None) -> dict[str, Any]:
+    store = store or _store(cfg)
+    key = cover_key(cfg, item_id)
+    store.write_bytes(key, jpeg, content_type="image/jpeg")
+    with _get_session(cfg.db_dsn) as db:
+        row = _get(db, item_id)
+        row.media_meta = {**(row.media_meta or {}), "cover": key}
+        row.updated_at = _now()
+        db.flush()
+        return item_view(row)
+
+
+def backfill_covers(cfg: Any, *, store: Any = None) -> dict[str, int]:
+    """Art for audio items that have none: embedded in uploads, the feed's
+    picture for podcasts (``pawn-server library covers``)."""
+    import os  # noqa: PLC0415
+    import tempfile  # noqa: PLC0415
+
+    store = store or _store(cfg)
+    with _get_session(cfg.db_dsn) as db:
+        rows = db.query(LibraryItem).filter(LibraryItem.kind == "audio").all()
+        todo = [
+            (r.id, r.audio_path or "", r.image or "", bool((r.media_meta or {}).get("podcast")))
+            for r in rows
+            if not (r.media_meta or {}).get("cover")
+        ]
+    done = missing = 0
+    for item_id, key, image, podcast in todo:
+        jpeg = None
+        try:
+            if podcast and image:
+                jpeg = fetch_art(cfg, image)
+            elif key:
+                with tempfile.TemporaryDirectory() as tmp:
+                    path = os.path.join(tmp, "track." + key.rsplit(".", 1)[-1])
+                    with open(path, "wb") as fh:
+                        fh.write(store.read_bytes(key))
+                    jpeg = art_from_file(path)
+        except Exception as exc:  # noqa: BLE001 — one bad file must not stop the run
+            logger.info("library: no cover for %s: %s", item_id, exc)
+        if jpeg:
+            set_cover(cfg, item_id, jpeg, store=store)
+            done += 1
+        else:
+            missing += 1
+    return {"added": done, "without": missing}
+
+
+def fetch_art(cfg: Any, url: str) -> Optional[bytes]:
+    """A feed's artwork, through the guarded source fetcher."""
+    from pawn_server.core.sources import fetch  # noqa: PLC0415
+
+    got = fetch.get(url, cfg, max_bytes=10 * 1024 * 1024)
+    return art_from_bytes(got.body)
+
+
 def add_audio_item(
     cfg: Any,
     data: bytes,
@@ -1731,7 +1848,7 @@ def add_audio_item(
     if found is not None:
         return found, False
     info = probe(data, filename)
-    return _insert_audio(
+    item, created = _insert_audio(
         cfg,
         store,
         lambda key: store.write_bytes(key, data, content_type=AUDIO_TYPES[ext]),
@@ -1745,6 +1862,7 @@ def add_audio_item(
         collection=collection,
         tags=tags,
     )
+    return _with_art(cfg, store, item, lambda: art_from_bytes(data, f".{ext}")), created
 
 
 def add_audio_file(
@@ -1783,7 +1901,7 @@ def add_audio_file(
     if found is not None:
         return found, False
     info = probe(path, filename)
-    return _insert_audio(
+    item, created = _insert_audio(
         cfg,
         store,
         lambda key: store.write_file(key, path, content_type=AUDIO_TYPES[ext]),
@@ -1802,6 +1920,19 @@ def add_audio_file(
         sections=sections,
         log=log,
     )
+    return _with_art(cfg, store, item, lambda: art_from_file(path)), created
+
+
+def _with_art(
+    cfg: Any, store: Any, item: dict[str, Any], art: Callable[[], Optional[bytes]]
+) -> dict[str, Any]:
+    """Attach cover art to a new item; a track without art is still saved."""
+    try:
+        jpeg = art()
+        return set_cover(cfg, item["id"], jpeg, store=store) if jpeg else item
+    except Exception as exc:  # noqa: BLE001
+        logger.info("library: cover of %s not stored: %s", item["id"], exc)
+        return item
 
 
 def _audio_ext(filename: str) -> str:

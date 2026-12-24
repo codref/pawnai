@@ -491,6 +491,25 @@ class AnalyticsConfig(BaseModel):
     store_conversation: bool = True
 
 
+class SharingConfig(BaseModel):
+    """``sharing:`` — expiring public links ("dead drops", docs/SHARING.md)."""
+
+    # Off: no links can be created and every public route answers 404.
+    enabled: bool = False
+    # Base URL recipients use (https://host:4000). Empty: the portal's own origin.
+    public_url: str = ""
+    # Lifetimes like ``1h``, ``7d``.
+    default_ttl: str = "7d"
+    max_ttl: str = "90d"
+    allow_no_expiry: bool = False
+    # Suggest a generated password for every new share.
+    default_password: bool = True
+    # Largest image, PDF or audio file one share may expose (MB).
+    max_asset_mb: int = 300
+    # Delete access-log rows older than this. 0 = forever.
+    access_log_days: int = 90
+
+
 class LibraryConfig(BaseModel):
     """``library:`` — saved web articles, tags, narrations (docs/LIBRARY.md)."""
 
@@ -1200,6 +1219,7 @@ class AgentConfig(PawnConfig):
     tasknotes: TaskNotesConfig = Field(default_factory=TaskNotesConfig)
     capture: CaptureConfig = Field(default_factory=CaptureConfig)
     library: LibraryConfig = Field(default_factory=LibraryConfig)
+    sharing: SharingConfig = Field(default_factory=SharingConfig)
     web_trail: WebTrailConfig = Field(default_factory=WebTrailConfig)
     analytics: AnalyticsConfig = Field(default_factory=AnalyticsConfig)
     sources: SourcesConfig = Field(default_factory=SourcesConfig)

@@ -18,6 +18,7 @@ import {
   openDrops,
   openWebNotes,
   openTrail,
+  openShares,
   openInbox,
   openLibrary,
   openPulses,
@@ -48,17 +49,25 @@ import { applyAppearance, cycleMode, mode, skin, skinLabel } from "@/lib/theme";
 import { pageStyle } from "@/lib/layout";
 import { ICONS } from "@/lib/icons";
 import { quickDropOpen } from "@/lib/quickDrop";
+import { docsMenuOpen, newNote } from "@/lib/newNote";
+import DocsMenu from "@/components/DocsMenu.vue";
+import NoteKeyDialog from "@/components/NoteKeyDialog.vue";
+import { useDraftsStore } from "@/stores/drafts";
 import ChatSidebar from "@/components/ChatSidebar.vue";
 import ContextMenu from "@/components/ContextMenu.vue";
 import FilesSidebar from "@/components/FilesSidebar.vue";
 import ResizeHandle from "@/components/ResizeHandle.vue";
 import TokenDialog from "@/components/TokenDialog.vue";
 import QuickDropDialog from "@/components/QuickDropDialog.vue";
+import ShareDialog from "@/components/ShareDialog.vue";
+import { useSharesStore } from "@/stores/shares";
 import LinkPreviewDialog from "@/components/LinkPreviewDialog.vue";
 import BoardPicker from "@/components/BoardPicker.vue";
 import AppearanceDialog from "@/components/style/AppearanceDialog.vue";
 import Workspace from "@/components/Workspace.vue";
 import RowPeek from "@/components/RowPeek.vue";
+import PlayerDeck from "@/components/deck/PlayerDeck.vue";
+import { useDeckStore } from "@/stores/deck";
 
 const auth = useAuthStore();
 const chats = useChatsStore();
@@ -70,6 +79,8 @@ const library = useLibraryStore();
 let libraryTimer: ReturnType<typeof setInterval> | undefined;
 const sessions = useSessionsStore();
 const jobs = useJobsStore();
+const deck = useDeckStore();
+const drafts = useDraftsStore();
 
 const ready = ref(false);
 
@@ -118,7 +129,10 @@ async function start(): Promise<void> {
   if (ready.value) return;
   ready.value = true;
   await Promise.all([chats.refreshAll(), styles.refresh(), chats.loadModels(), files.load(""), tabs.hydrate()]);
+  drafts.start();
   void files.startEvents();
+  void useSharesStore().refresh().catch(() => undefined);
+  deck.connect();
   inbox.watch();
   void inbox.refreshCounts();
   void library.refreshCounts();
@@ -135,7 +149,19 @@ function typingTarget(target: EventTarget | null): boolean {
   return Boolean(el?.closest("input, textarea, select, [contenteditable='true'], .cm-content"));
 }
 
+/** Show the vault sidebar with the scratchpad as the target folder. */
+function openScratchpad(): void {
+  if (!vaultButtonOn.value) toggleVault(narrow.value);
+  void files.load(files.scratchDir);
+}
+
 function onGlobalKey(ev: KeyboardEvent): void {
+  // Works while typing too. `code`: Alt changes `key` on some layouts.
+  if (ev.ctrlKey && ev.altKey && !ev.shiftKey && !ev.metaKey && ev.code === "KeyN" && ready.value) {
+    ev.preventDefault();
+    void newNote();
+    return;
+  }
   if (ev.metaKey || ev.ctrlKey || ev.altKey || typingTarget(ev.target)) {
     chord = false;
     return;
@@ -171,8 +197,12 @@ function onGlobalKey(ev: KeyboardEvent): void {
     l: () => openLibrary(),
     n: () => openWebNotes(),
     h: () => openTrail(),
+    x: () => openShares(),
     w: () => openBrainmap("wall"),
+    m: () => (deck.prefs.mode = deck.prefs.mode === "console" ? "chip" : "console"),
     f: () => toggleVault(narrow.value),
+    e: () => void newNote(),
+    r: () => (docsMenuOpen.value = true),
   };
   if (!go[key]) return;
   ev.preventDefault();
@@ -189,6 +219,7 @@ onBeforeUnmount(() => {
   clearTimeout(chordTimer);
   files.stopEvents();
   jobs.stop();
+  deck.disconnect();
 });
 
 async function onToken(token: string): Promise<string | null> {
@@ -207,6 +238,7 @@ async function onToken(token: string): Promise<string | null> {
 function signOut(): void {
   files.stopEvents();
   jobs.stop();
+  deck.disconnect();
   ready.value = false;
   auth.signOut();
 }
@@ -226,6 +258,7 @@ function signOut(): void {
         <div class="col row justify-center no-wrap header-search-slot">
           <GlobalSearch v-if="ready" />
         </div>
+        <DocsMenu :disable="!ready" @scratchpad="openScratchpad" />
         <q-btn flat dense round :icon="ICONS.today" aria-label="Day" :disable="!ready" @click="openDay()">
           <q-tooltip>Day · g d</q-tooltip>
         </q-btn>
@@ -273,6 +306,11 @@ function signOut(): void {
                 <q-item-section avatar><q-icon name="route" /></q-item-section>
                 <q-item-section>Trail (history)</q-item-section>
                 <q-item-section side class="text-caption text-muted">g h</q-item-section>
+              </q-item>
+              <q-item v-close-popup clickable @click="openShares()">
+                <q-item-section avatar><q-icon name="vpn_key" /></q-item-section>
+                <q-item-section>Dead drops (shares)</q-item-section>
+                <q-item-section side class="text-caption text-muted">g x</q-item-section>
               </q-item>
               <q-item v-close-popup clickable @click="openSpeakers()">
                 <q-item-section avatar><q-icon :name="ICONS.speakers" /></q-item-section>
@@ -372,10 +410,13 @@ function signOut(): void {
     <ContextMenu v-if="ready" />
     <TokenDialog v-if="!MOCK_ENABLED && auth.needsToken" :submit="onToken" />
     <QuickDropDialog v-if="ready" />
+    <NoteKeyDialog v-if="ready" />
+    <ShareDialog v-if="ready" />
     <BoardPicker v-if="ready" />
     <AppearanceDialog v-if="ready" />
     <LinkPreviewDialog v-if="ready" />
     <RowPeek v-if="ready" />
+    <PlayerDeck v-if="ready" />
   </q-layout>
 </template>
 

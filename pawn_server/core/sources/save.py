@@ -178,6 +178,13 @@ def save_bundle(
             os.unlink(dl.path)
         except OSError:
             pass
+    if created and cover and cover.url:
+        try:  # the show's artwork; an episode without it is still saved
+            jpeg = library.fetch_art(cfg, cover.url)
+            if jpeg:
+                item = library.set_cover(cfg, item["id"], jpeg, store=store)
+        except Exception as exc:  # noqa: BLE001
+            logger.info("source: no artwork for %s: %s", item["id"], exc)
     if created and auto_enrich and item.get("enrich_status") == "pending":
         step("enriching")
         try:

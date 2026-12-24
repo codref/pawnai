@@ -74,6 +74,10 @@ from pawn_server.cli.backup_commands import backup_app  # noqa: E402
 
 app.add_typer(backup_app, name="backup")
 
+from pawn_server.cli.shares_commands import shares_app  # noqa: E402
+
+app.add_typer(shares_app, name="shares")
+
 from pawn_server.cli.sessions_commands import sessions_app  # noqa: E402
 
 app.add_typer(sessions_app, name="sessions")
@@ -81,6 +85,10 @@ app.add_typer(sessions_app, name="sessions")
 from pawn_server.cli.sources_commands import sources_app  # noqa: E402
 
 app.add_typer(sources_app, name="sources")
+
+from pawn_server.cli.library_commands import library_app  # noqa: E402
+
+app.add_typer(library_app, name="library")
 
 
 def _pulse_cfg(config: Optional[str]) -> Any:
@@ -1627,6 +1635,10 @@ def serve(
 
         trash_task = asyncio.create_task(run_session_trash_loop(cfg))
         background = [warm_task, index_task, drops_task, media_task, effects_task, trash_task]
+        # Share links: forget the content of expired and burnt ones.
+        from pawn_server.core.shares import run_share_loop  # noqa: PLC0415
+
+        background.append(asyncio.create_task(run_share_loop(cfg)))
         # Outlook mirror on connectors.outlook.sync_cron (docs/CONNECTORS.md).
         if (cfg.connectors.outlook.sync_cron or "").strip():
             from pawn_server.core.connectors.loop import run_calendar_sync_loop  # noqa: PLC0415

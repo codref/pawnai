@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import { isEncryptedKey } from "@/lib/noteText";
+import { useSharesStore } from "@/stores/shares";
+import { openShare } from "@/lib/share";
+import type { ShareKind } from "@/api";
 import { computed, ref } from "vue";
 import { useTabsStore, type Tab } from "@/stores/tabs";
 import { useChatsStore } from "@/stores/chats";
@@ -44,6 +48,7 @@ function title(tab: Tab): string {
   if (tab.kind === "library") return "Library";
   if (tab.kind === "webnotes") return "Web notes";
   if (tab.kind === "trail") return "Trail";
+  if (tab.kind === "shares") return "Dead drops";
   if (tab.kind === "web") return hostOf(tab.ref);
   return baseName(tab.ref);
 }
@@ -78,10 +83,20 @@ function icon(tab: Tab): string {
   if (tab.kind === "library") return "local_library";
   if (tab.kind === "webnotes") return "sticky_note_2";
   if (tab.kind === "trail") return "route";
+  if (tab.kind === "shares") return "vpn_key";
   if (tab.kind === "web") return "public";
   if (/\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(tab.ref)) return "image";
+  if (isEncryptedKey(tab.ref)) return "lock";
   if (/\.pdf$/i.test(tab.ref)) return "picture_as_pdf";
   return "description";
+}
+
+const shares = useSharesStore();
+const shareKindOf = (tab: Tab): ShareKind | null =>
+  tab.kind === "chat" || tab.kind === "file" || tab.kind === "session" ? tab.kind : null;
+function isShared(tab: Tab): boolean {
+  const kind = shareKindOf(tab);
+  return !!kind && shares.activeFor(kind, tab.ref).length > 0;
 }
 
 const items = computed(() =>
@@ -96,6 +111,8 @@ const items = computed(() =>
         tint: swatchVar(style?.icon_tint),
         line: headerBackground(style?.header),
         status: tabs.status[t.id] ?? {},
+        share: shareKindOf(t),
+        shared: isShared(t),
       };
     }),
 );
@@ -238,6 +255,10 @@ function onWheel(ev: WheelEvent): void {
         <q-icon name="close" size="14px" />
       </button>
 
+      <q-icon v-if="it.shared" name="vpn_key" size="12px" class="tab-shared" aria-label="Shared">
+        <q-tooltip>A public link to this is live</q-tooltip>
+      </q-icon>
+
       <q-menu context-menu touch-position auto-close>
         <q-list dense style="min-width: 200px">
           <q-item v-if="!it.tab.pinned" clickable @click="tabs.pin(it.tab.id)">
@@ -245,6 +266,9 @@ function onWheel(ev: WheelEvent): void {
           </q-item>
           <q-item clickable @click="tabs.setSticky(it.tab.id, !it.tab.sticky)">
             <q-item-section>{{ it.tab.sticky ? "Unpin" : "Pin" }}</q-item-section>
+          </q-item>
+          <q-item v-if="it.share && shares.enabled" clickable @click="openShare(it.share, it.tab.ref, it.title)">
+            <q-item-section>Share…</q-item-section>
           </q-item>
           <q-separator />
           <q-item clickable @click="layout(() => tabs.splitTo(it.tab.id, groupId, 'right'))">
@@ -273,6 +297,12 @@ function onWheel(ev: WheelEvent): void {
 </template>
 
 <style scoped>
+.tab-shared {
+  align-self: center;
+  margin-right: 4px;
+  color: var(--pawn-hot, var(--q-primary));
+  filter: drop-shadow(0 0 3px var(--pawn-hot, transparent));
+}
 .tab-bar {
   display: flex;
   align-items: stretch;

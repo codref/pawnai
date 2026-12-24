@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from pawn_server.core import library
+from pawn_server.core import library, playlists
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +101,49 @@ class CollectionRequest(BaseModel):
 
 class CheckRequest(BaseModel):
     ids: Optional[list[str]] = None
+
+
+class PlaylistCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    color: str = Field(default="", max_length=20)
+    item_ids: list[str] = Field(default_factory=list, max_length=2000)
+
+
+class PlaylistPatch(BaseModel):
+    name: Optional[str] = Field(default=None, max_length=80)
+    color: Optional[str] = Field(default=None, max_length=20)
+    position: Optional[float] = None
+
+
+class PlaylistAdd(BaseModel):
+    item_ids: list[str] = Field(min_length=1, max_length=2000)
+    # Entry to insert after; "" = the top, omitted = the end.
+    after: Optional[str] = None
+
+
+class PlaylistRemove(BaseModel):
+    entry_ids: list[str] = Field(min_length=1, max_length=2000)
+
+
+class PlaylistMove(BaseModel):
+    after: str = ""
+
+
+def _with_cover(cfg: Any, item: dict[str, Any]) -> dict[str, Any]:
+    from pawn_server.core import media  # noqa: PLC0415
+
+    item["cover_url"] = media.cover_path(cfg, item["id"]) if item.get("cover") else ""
+    return item
+
+
+def _playlist_view(cfg: Any, found: dict[str, Any]) -> dict[str, Any]:
+    from pawn_server.core import media  # noqa: PLC0415
+
+    first = found.get("cover_item_id")
+    found["cover_url"] = media.cover_path(cfg, first) if first else ""
+    for entry in found.get("entries") or []:
+        _with_cover(cfg, entry["item"])
+    return found
 
 
 def _slot(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
@@ -228,7 +271,7 @@ def build_router(get_cfg: Callable[..., Any], require_token: Callable[..., Any])
         offset: int = Query(default=0, ge=0),
         cfg: Any = Depends(cfg_dep),
     ) -> dict:
-        return await _call(
+        found = await _call(
             library.list_items,
             cfg,
             q=q,
@@ -240,6 +283,61 @@ def build_router(get_cfg: Callable[..., Any], require_token: Callable[..., Any])
             limit=limit,
             offset=offset,
         )
+        for item in found["items"]:
+            _with_cover(cfg, item)
+        return found
+
+    # Playlists (declared before /{item_id} so the paths are not read as ids).
+
+    @router.get("/playlists")
+    async def playlist_list(cfg: Any = Depends(cfg_dep)) -> dict:
+        found = await _call(playlists.list_playlists, cfg)
+        return {"playlists": [_playlist_view(cfg, p) for p in found]}
+
+    @router.post("/playlists")
+    async def playlist_create(body: PlaylistCreate, cfg: Any = Depends(cfg_dep)) -> dict:
+        found = await _call(
+            playlists.create, cfg, body.name, color=body.color, item_ids=body.item_ids
+        )
+        return _playlist_view(cfg, found)
+
+    @router.get("/playlists/{playlist_id}")
+    async def playlist_get(playlist_id: str, cfg: Any = Depends(cfg_dep)) -> dict:
+        return _playlist_view(cfg, await _call(playlists.get, cfg, playlist_id))
+
+    @router.patch("/playlists/{playlist_id}")
+    async def playlist_patch(
+        playlist_id: str, body: PlaylistPatch, cfg: Any = Depends(cfg_dep)
+    ) -> dict:
+        found = await _call(
+            playlists.update, cfg, playlist_id, **body.model_dump(exclude_unset=True)
+        )
+        return _playlist_view(cfg, found)
+
+    @router.delete("/playlists/{playlist_id}")
+    async def playlist_delete(playlist_id: str, cfg: Any = Depends(cfg_dep)) -> dict:
+        return await _call(playlists.delete, cfg, playlist_id)
+
+    @router.post("/playlists/{playlist_id}/entries")
+    async def playlist_add(
+        playlist_id: str, body: PlaylistAdd, cfg: Any = Depends(cfg_dep)
+    ) -> dict:
+        found = await _call(playlists.add, cfg, playlist_id, body.item_ids, after=body.after)
+        return _playlist_view(cfg, found)
+
+    @router.post("/playlists/{playlist_id}/entries/remove")
+    async def playlist_remove(
+        playlist_id: str, body: PlaylistRemove, cfg: Any = Depends(cfg_dep)
+    ) -> dict:
+        found = await _call(playlists.remove, cfg, playlist_id, body.entry_ids)
+        return _playlist_view(cfg, found)
+
+    @router.patch("/playlists/{playlist_id}/entries/{entry_id}")
+    async def playlist_move(
+        playlist_id: str, entry_id: str, body: PlaylistMove, cfg: Any = Depends(cfg_dep)
+    ) -> dict:
+        found = await _call(playlists.move, cfg, playlist_id, entry_id, after=body.after)
+        return _playlist_view(cfg, found)
 
     @router.get("/counts")
     async def counts(cfg: Any = Depends(cfg_dep)) -> dict:

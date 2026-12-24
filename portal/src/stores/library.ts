@@ -13,6 +13,7 @@ import {
   type LibraryItem,
   type LibraryPatch,
   type LibraryShelf,
+  type Playlist,
 } from "@/api";
 import { errorText } from "@/lib/errors";
 import { clickSelect, moveFocus } from "@/lib/library";
@@ -23,13 +24,17 @@ export type LibraryMode = "table" | "duplicates" | "tags";
 interface View {
   shelf: LibraryShelf;
   collection: string;
+  /** An open playlist (id), shown in the listening view. */
+  playlist: string;
+  /** Show a collection as the article table even when it holds tracks. */
+  table: boolean;
   q: string;
   sort: string;
   desc: boolean;
   group: "" | "site" | "tag" | "month" | "collection";
 }
 
-const DEFAULT_VIEW: View = { shelf: "intake", collection: "", q: "", sort: "saved", desc: true, group: "" };
+const DEFAULT_VIEW: View = { shelf: "intake", collection: "", playlist: "", table: false, q: "", sort: "saved", desc: true, group: "" };
 
 export const useLibraryStore = defineStore("library", () => {
   const view = ref<View>({ ...DEFAULT_VIEW, ...loadJson<Partial<View>>("library.view", {}) });
@@ -38,6 +43,7 @@ export const useLibraryStore = defineStore("library", () => {
   const items = ref<LibraryItem[]>([]);
   const total = ref(0);
   const counts = ref<LibraryCounts | null>(null);
+  const playlists = ref<Playlist[]>([]);
   const loading = ref(false);
   const error = ref("");
   const selected = ref<Set<string>>(new Set());
@@ -52,6 +58,14 @@ export const useLibraryStore = defineStore("library", () => {
   const focused = computed(() => items.value.find((i) => i.id === focusId.value) ?? null);
   const selection = computed(() => items.value.filter((i) => selected.value.has(i.id)));
   const badge = computed(() => counts.value?.shelves.intake ?? 0);
+  /** Music, Podcasts, a playlist or a collection of tracks: covers and track
+   *  lists instead of the article table. */
+  const listening = computed(() => {
+    const v = view.value;
+    if (v.playlist) return true;
+    if (v.collection) return !v.table && items.value.some((i) => i.kind === "audio");
+    return v.shelf === "music" || v.shelf === "podcasts";
+  });
 
   async function refresh(): Promise<void> {
     const mine = ++ticket;
@@ -65,6 +79,8 @@ export const useLibraryStore = defineStore("library", () => {
         collection: v.collection || undefined,
         sort: v.collection && v.sort === "saved" ? "position" : v.sort,
         desc: v.desc,
+        // The listening view groups every track, so it takes them all.
+        limit: v.shelf === "music" || v.shelf === "podcasts" || v.collection ? 2000 : undefined,
       });
       if (mine !== ticket) return;
       items.value = got.items;
@@ -80,6 +96,14 @@ export const useLibraryStore = defineStore("library", () => {
       if (mine === ticket) loading.value = false;
     }
     void refreshCounts();
+  }
+
+  async function refreshPlaylists(): Promise<void> {
+    try {
+      playlists.value = await api().libraryPlaylists();
+    } catch {
+      /* the rail keeps its last list */
+    }
   }
 
   async function refreshCounts(): Promise<void> {
@@ -106,7 +130,9 @@ export const useLibraryStore = defineStore("library", () => {
   }
 
   function setView(patch: Partial<View>): void {
-    view.value = { ...view.value, ...patch };
+    // Picking a shelf or a collection leaves the open playlist.
+    const left = "shelf" in patch || "collection" in patch ? { playlist: "", table: false } : {};
+    view.value = { ...view.value, ...left, ...patch };
     selected.value = new Set();
     anchor.value = -1;
     void refresh();
@@ -204,6 +230,9 @@ export const useLibraryStore = defineStore("library", () => {
     items,
     total,
     counts,
+    playlists,
+    listening,
+    refreshPlaylists,
     loading,
     error,
     selected,

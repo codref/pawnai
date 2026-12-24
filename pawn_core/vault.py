@@ -12,6 +12,7 @@ Write guards (enforced here, not left to the model):
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import threading
@@ -115,6 +116,32 @@ def is_obsidian_meta(key: str) -> bool:
     return k == ".obsidian" or k.startswith(".obsidian/")
 
 
+# Notes encrypted in the browser (docs/PORTAL.md#encrypted-notes). The suffix is
+# not ``.md`` on purpose: every Markdown reader (scanner, note tools, Obsidian)
+# skips these keys.
+ENCRYPTED_SUFFIX = ".md.enc"
+ENCRYPTED_MARK = "pawn-note"
+_ENVELOPE_FIELDS = ("salt", "iv", "ct")
+
+
+def is_encrypted_key(key: str) -> bool:
+    """True for a note stored as a client-side encrypted envelope."""
+    return normalize_vault_key(key).lower().endswith(ENCRYPTED_SUFFIX)
+
+
+def is_encrypted_envelope(text: str) -> bool:
+    """True when *text* is an envelope written by the portal's ``noteCrypto``."""
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(data, dict) or data.get("enc") != ENCRYPTED_MARK:
+        return False
+    if set(data) - {"enc", "v", "kdf", "iter", *_ENVELOPE_FIELDS}:
+        return False
+    return all(isinstance(data.get(f), str) and data[f] for f in _ENVELOPE_FIELDS)
+
+
 def is_under_agent_root(key: str, agent_root: str = "Pawn") -> bool:
     """True when *key* is the agent root or a descendant."""
     root = normalize_vault_key(agent_root).rstrip("/")
@@ -191,6 +218,8 @@ class VaultStore:
             pass
         self.agent_root = normalize_vault_key(agent_root).rstrip("/") or "Pawn"
         self._asymmetric_probe: Optional[tuple[float, bool]] = None
+        # Folder markers this process has already seen or created.
+        self._folder_markers: set[str] = set()
         if client is not None:
             self._client = client
         else:
@@ -347,9 +376,12 @@ class VaultStore:
             return
         for i in range(1, len(parts)):
             folder = "/".join(parts[:i]) + "/"
+            if folder in self._folder_markers:
+                continue
             full = self._full_key(folder)
             try:
                 self._client.head_object(Bucket=self.bucket, Key=full)
+                self._folder_markers.add(folder)
             except ClientError:
                 try:
                     self._client.put_object(
@@ -358,6 +390,7 @@ class VaultStore:
                         Body=b"",
                         ContentType="application/x-directory",
                     )
+                    self._folder_markers.add(folder)
                 except ClientError as exc:
                     logger.debug("folder marker %s skipped: %s", folder, exc)
 
@@ -371,9 +404,13 @@ class VaultStore:
     ) -> VaultStat:
         """Put *body* at *key*. Returns the resulting :class:`VaultStat`."""
         k = normalize_vault_key(key)
+        if is_encrypted_key(k) and not is_encrypted_envelope(body):
+            raise VaultWriteDenied(f"{k!r} is an encrypted note: only the portal can write it")
         if not skip_guards:
             existing: Optional[str] = None
-            if self.exists(k):
+            # The old body only matters for the frontmatter guard outside the
+            # agent root; reading it on every save doubled the latency.
+            if not is_under_agent_root(k, self.agent_root) and self.exists(k):
                 try:
                     existing = self.read(k)
                 except VaultError:
@@ -411,6 +448,8 @@ class VaultStore:
         k = normalize_vault_key(key)
         if not k or is_obsidian_meta(k) or not is_under_agent_root(k, self.agent_root):
             raise VaultWriteDenied(f"binary writes are only allowed under {self.agent_root}/")
+        if is_encrypted_key(k) and not is_encrypted_envelope(data.decode("utf-8", "replace")):
+            raise VaultWriteDenied(f"{k!r} is an encrypted note: only the portal can write it")
         self._assert_plain_layout()
         self._ensure_folder_markers(k)
         try:
@@ -439,6 +478,8 @@ class VaultStore:
         k = normalize_vault_key(key)
         if not k or is_obsidian_meta(k) or not is_under_agent_root(k, self.agent_root):
             raise VaultWriteDenied(f"binary writes are only allowed under {self.agent_root}/")
+        if is_encrypted_key(k):
+            raise VaultWriteDenied(f"{k!r} is an encrypted note: only the portal can write it")
         self._assert_plain_layout()
         self._ensure_folder_markers(k)
         try:
@@ -551,6 +592,8 @@ class VaultStore:
             raise VaultWriteDenied(f"move denied outside {self.agent_root}/: {s!r}")
         if not overwrite and self.exists(d):
             raise VaultConflict(f"{d!r} already exists")
+        if is_encrypted_key(s) and not is_encrypted_key(d):
+            raise VaultWriteDenied(f"an encrypted note must keep its {ENCRYPTED_SUFFIX} name")
         data = self.read_bytes(s)
         _quiet.depth = getattr(_quiet, "depth", 0) + 1
         try:

@@ -48,6 +48,7 @@ CONVERSATION_TOOLS = (
     "media_find",
     "media_control",
     "media_now",
+    "library_playlist",
 )
 
 
@@ -788,14 +789,29 @@ def build_pawn_clitools() -> dict[str, CliTool]:
                 "lists candidates, ask which one and call again with --guid and --feed."
             ),
         ),
+        "library_playlist": CliTool(
+            name="library_playlist",
+            argv=[*_cli_argv("playlists.py")],
+            summary=(
+                "The user's music playlists (they are not in the vault; only this tool "
+                "sees them). First argument is the action: list | show --playlist NAME | "
+                "create --name NAME --items ID,ID | add --playlist NAME --items ID,ID | "
+                "remove --playlist NAME --items ID,ID | rename --playlist NAME --name NEW. "
+                "IDs are library item ids from library_search or media_find. To play one "
+                "use media_play --playlist NAME."
+            ),
+        ),
         "media_play": CliTool(
             name="media_play",
             argv=[*_cli_argv("media.py"), "play"],
             summary=(
-                "Play library audio on the user's voice assistant (narrated articles, "
-                "uploaded music/podcasts). Pick ONE of: --id ID | --collection NAME | "
+                "Play library audio (narrated articles, uploaded music/podcasts) in the "
+                "open portal or on a voice assistant. Pick ONE of: --id ID | "
+                "--playlist NAME | --collection NAME | "
                 "--query TEXT | --latest | --shelf listen|music|podcasts|unread; nothing = resume "
-                "what was playing, else the Listen queue. Optional --kind article|audio, "
+                "what was playing, else the Listen queue. Optional --device portal|NAME "
+                "(default: the assistant you are talking to, else the open portal), "
+                "--kind article|audio, "
                 "--shuffle, --limit N, --append (keep playing, add to the queue), --lang "
                 "it|en (language of the reply line). Articles without audio are narrated "
                 "and start when ready. Prints 'Say: …' — answer with that line only."
@@ -815,14 +831,15 @@ def build_pawn_clitools() -> dict[str, CliTool]:
             name="media_control",
             argv=[*_cli_argv("media.py"), "control"],
             summary=(
-                "Control the assistant's media player: --op pause|resume|stop|next|prev|"
+                "Control the player (portal or assistant, --device to pick): --op "
+                "pause|resume|stop|next|prev|"
                 "seek (seek takes --seconds 90, +30 or -15)."
             ),
         ),
         "media_now": CliTool(
             name="media_now",
             argv=[*_cli_argv("media.py"), "now"],
-            summary="What the user's assistant is playing (title, position, state).",
+            summary="What is playing, where (portal or assistant), and what comes next.",
         ),
         "pulse_feed": CliTool(
             name="pulse_feed",

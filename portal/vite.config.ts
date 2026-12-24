@@ -11,7 +11,19 @@ export default defineConfig(({ mode }) => {
     base: "/portal/",
     plugins: [vue({ template: { transformAssetUrls } }), quasar()],
     resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
-    build: { target: "es2022", outDir: "dist", emptyOutDir: true, chunkSizeWarningLimit: 1500 },
+    build: {
+      target: "es2022",
+      outDir: "dist",
+      emptyOutDir: true,
+      chunkSizeWarningLimit: 1500,
+      rollupOptions: {
+        // share.html is the public page (served at /s): its own bundle, no portal code.
+        input: {
+          main: fileURLToPath(new URL("./index.html", import.meta.url)),
+          share: fileURLToPath(new URL("./share.html", import.meta.url)),
+        },
+      },
+    },
     server: {
       port: 5173,
       proxy: {
