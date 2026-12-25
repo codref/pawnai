@@ -181,6 +181,8 @@ import {
   type SkillBody,
   type SkillProposal,
   type SkillProposalRef,
+  type LearnedFact,
+  type OwnSpace,
   type SkillRow,
   type SkillsPayload,
   type DemoCommand,
@@ -265,6 +267,9 @@ export function dispatchChatEvent(ev: SseEvent, h: ChatStreamHandlers): void {
       break;
     case "skills":
       h.onSkills?.(Array.isArray(data.proposals) ? (data.proposals as SkillProposalRef[]) : []);
+      break;
+    case "learned":
+      h.onLearned?.(Array.isArray(data.facts) ? (data.facts as LearnedFact[]) : []);
       break;
     case "workflows":
       h.onWorkflows?.(Array.isArray(data.actions) ? (data.actions as WorkflowActionRef[]) : []);
@@ -1036,6 +1041,18 @@ export class HttpApi implements PortalApi {
 
   rejectSkillProposal(slug: string): Promise<{ slug: string; rejected: boolean }> {
     return this.json<{ slug: string; rejected: boolean }>("POST", `/v1/portal/skills/proposals/${encodeURIComponent(slug)}/reject`);
+  }
+
+  undoLearned(id: string): Promise<LearnedFact> {
+    return this.json<LearnedFact>("POST", `/v1/portal/me/changes/${encodeURIComponent(id)}/undo`);
+  }
+
+  ownSpace(): Promise<OwnSpace> {
+    return this.json<OwnSpace>("GET", "/v1/portal/self");
+  }
+
+  resetOwnSpace(): Promise<{ archived: string | null }> {
+    return this.json<{ archived: string | null }>("POST", "/v1/portal/self/reset");
   }
 
   approveWorkflow(slug: string, sha256: string): Promise<WorkflowRow> {

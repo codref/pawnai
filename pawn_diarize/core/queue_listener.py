@@ -213,6 +213,34 @@ def _merge_params(command: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     return defaults
 
 
+# param → (default, SpeakersConfig field that holds its floor)
+_THRESHOLDS = {
+    "threshold": (0.7, "min_identify_threshold"),
+    "cross_file_threshold": (0.55, "min_cross_file_threshold"),
+}
+
+
+def _threshold(params: Dict[str, Any], cfg: Any, name: str) -> float:
+    """Similarity threshold of a job, raised to the configured floor.
+
+    Recorders send their own values; a config that once asked for 0.2 put
+    people's names on strangers.
+    """
+    from pawn_core.config import SpeakersConfig
+
+    default, floor_field = _THRESHOLDS[name]
+    raw = params.get(name)
+    value = default if raw is None else float(raw)
+    speakers = cfg.get("speakers") if hasattr(cfg, "get") else None
+    floor = speakers.get(floor_field) if isinstance(speakers, dict) else None
+    if not isinstance(floor, (int, float)):
+        floor = getattr(SpeakersConfig(), floor_field)
+    if value < floor:
+        logger.warning("%s %.2f from the job is too low; using %.2f", name, value, floor)
+        return float(floor)
+    return value
+
+
 def _resolve_db_dsn(params: Dict[str, Any], cfg: Any) -> str:
     """Return the DB DSN from *params* or fall back to the AppConfig default."""
     from .config import DEFAULT_DB_DSN
@@ -419,11 +447,11 @@ def _run_transcribe_diarize(
 
     db_dsn = _resolve_db_dsn(params, cfg)
     session = params.get("session")
-    threshold = float(params.get("threshold", 0.7))
+    threshold = _threshold(params, cfg, "threshold")
     store_new = bool(params.get("store_new", False))
     device = params.get("device", "cuda")
     chunk_duration = params.get("chunk_duration")
-    cross_file_threshold = float(params.get("cross_file_threshold", 0.55))
+    cross_file_threshold = _threshold(params, cfg, "cross_file_threshold")
     no_timestamps = bool(params.get("no_timestamps", False))
     verbose = bool(params.get("verbose", False))
     backend = params.get("backend", "nemo")
@@ -677,7 +705,7 @@ def _run_diarize(
     resolved, temps, path_map = _resolve_audio_paths(audio_paths, cfg)
     try:
         db_dsn = _resolve_db_dsn(params, cfg)
-        threshold = float(params.get("threshold", 0.7))
+        threshold = _threshold(params, cfg, "threshold")
         store_new = bool(params.get("store_new", False))
         output = params.get("output")
         device = params.get("device", "cuda")
@@ -755,8 +783,8 @@ def _run_rediarize(
             str(session),
             db_dsn,
             cfg,
-            threshold=float(params.get("threshold", 0.7)),
-            cross_file_threshold=float(params.get("cross_file_threshold", 0.55)),
+            threshold=_threshold(params, cfg, "threshold"),
+            cross_file_threshold=_threshold(params, cfg, "cross_file_threshold"),
             margin=float(margin) if margin is not None else None,
             device=str(params.get("device") or "auto"),
             push_vault=bool(params.get("push_vault", True)),
@@ -798,8 +826,8 @@ def _run_retranscribe(
             cfg,
             backend=backend,
             language=language,
-            threshold=float(params.get("threshold", 0.7)),
-            cross_file_threshold=float(params.get("cross_file_threshold", 0.55)),
+            threshold=_threshold(params, cfg, "threshold"),
+            cross_file_threshold=_threshold(params, cfg, "cross_file_threshold"),
             device=device,
             chunk_duration=params.get("chunk_duration"),
             verbose=bool(params.get("verbose", False)),

@@ -50,6 +50,7 @@ async def run_agent_turn(
     event_id: Optional[str] = None,
     voice: Any = None,
     pin_skill: Optional[str] = None,
+    audience: Optional[str] = None,
 ) -> AgentRunResult:
     """Persist and execute one sallm agent turn.
 
@@ -61,6 +62,9 @@ async def run_agent_turn(
     the ask() worker thread (e.g. Matrix status edits).
 
     ``pin_skill`` forces the turn onto one skill (a user skill's slash command).
+
+    ``audience`` overrides who the turn is for (:mod:`pawn_agent.core.persona`);
+    by default *source* and *voice* decide.
     """
     effective_cfg = cfg
     chosen = (model or "").strip()
@@ -121,7 +125,10 @@ async def run_agent_turn(
             return AgentRunResult(run_id=run_id, response=reply, model=recorded or chosen or None)
 
         vault_paths: list[str] = []
-        turn_prompt = await _with_pulse_brief(cfg, session_id, prompt)
+        from pawn_agent.core import persona  # noqa: PLC0415
+
+        audience = audience or persona.audience_for(source, voice)
+        turn_notes = await _turn_notes(cfg, session_id)
         from pawn_agent.core import run_writes  # noqa: PLC0415
         from pawn_agent.core.usage import ensure_installed, usage_scope  # noqa: PLC0415
 
@@ -144,7 +151,7 @@ async def run_agent_turn(
             try:
                 reply = await registry.handle_turn(
                     session_id,
-                    turn_prompt,
+                    prompt,
                     effective_cfg,
                     cfg.db_dsn,
                     on_progress=on_progress,
@@ -153,6 +160,8 @@ async def run_agent_turn(
                     force_caption=force_caption,
                     voice=voice,
                     pin_skill=pin_skill,
+                    audience=audience,
+                    turn_notes=turn_notes,
                 )
             except ImageRejected as exc:
                 reply = str(exc)
@@ -165,7 +174,7 @@ async def run_agent_turn(
         if vault_paths:
             _publish_vault_writes(vault_paths, source=source, run_id=run_id)
         # Optional Phase-4 hook: propose People/ facts from interactive chat.
-        if source in {"matrix", "api", "cli", "chat"} and prompt:
+        if prompt and audience == persona.INTERACTIVE:
             await _maybe_propose_people_from_chat(cfg, prompt, session_id or run_id)
         return AgentRunResult(run_id=run_id, response=reply, model=recorded or chosen or None)
     except Exception as exc:
@@ -173,23 +182,26 @@ async def run_agent_turn(
         raise
 
 
-async def _with_pulse_brief(cfg: Any, session_id: str, prompt: str) -> str:
-    """Prefix the turn with this conversation's pulses and their news, if any.
+async def _turn_notes(cfg: Any, session_id: str) -> str:
+    """Host text for this turn only: the time, and this conversation's pulses and their news.
+
+    It is not part of the user's message, so it stays out of chat memory.
 
     Pulses belong to the chat that proposed them (docs/BROWSE.md); this is how
     the agent there learns about alerts, repairs and the user's approvals
     between turns. Never fails the turn.
     """
+    from pawn_agent.core.persona import now_note  # noqa: PLC0415
+
+    now = now_note(cfg)
     try:
         from pawn_server.core.pulses import conversation_brief  # noqa: PLC0415
 
         brief = await asyncio.to_thread(conversation_brief, cfg.db_dsn, session_id)
     except Exception as exc:  # noqa: BLE001 — no pulse tables yet, or a DB hiccup
         logger.debug("pulse brief skipped for %s: %s", session_id, exc)
-        return prompt
-    if not brief:
-        return prompt
-    return f"## Pulses from this chat\n{brief}\n\n{prompt}"
+        return now
+    return f"{now}\n\n## Pulses from this chat\n{brief}" if brief else now
 
 
 def _publish_vault_writes(paths: list[str], *, source: str, run_id: str) -> None:

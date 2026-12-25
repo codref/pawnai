@@ -20,10 +20,18 @@ from pawn_agent.utils.config import AgentConfig, load_config
 def load_agent_config(config_path: Optional[str] = None) -> AgentConfig:
     """Load config; prefer explicit --config, else cwd yaml / env defaults."""
     cfg = load_config(config_path)
+    _close_profile()
     _apply_parent_model(cfg)
     _install_usage(cfg)
     _install_run_writes(cfg)
     return cfg
+
+
+def _close_profile() -> None:
+    """Only the ``about_me`` tool writes the user's profile, not the note tools."""
+    from pawn_core.vault import protect_key  # noqa: PLC0415
+
+    protect_key("About me.md")
 
 
 def _apply_parent_model(cfg: AgentConfig) -> None:

@@ -110,7 +110,7 @@ packages = [
 
 [tool.setuptools.package-data]
 pawn_core = ["tts_mix_terms.txt"]
-pawn_agent = ["profiles/*.yaml", "profiles/*.yml", "profiles/*.json", "skills_templates/*.md"]
+pawn_agent = ["profiles/*.yaml", "profiles/*.yml", "profiles/*.json", "skills_templates/*.md", "persona/*.md"]
 
 # Resolve the local sallm-agent checkout during development.
 [tool.uv.sources]

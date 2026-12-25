@@ -1027,13 +1027,13 @@ def test_conversation_brief_tells_each_event_once(env: SimpleNamespace) -> None:
     assert pulses.conversation_brief(env.cfg.db_dsn, "chat:other") == ""
 
 
-def test_turn_prompt_carries_the_brief(env: SimpleNamespace) -> None:
-    from pawn_agent.core.agent_runner import _with_pulse_brief
+def test_turn_notes_carry_the_brief(env: SimpleNamespace) -> None:
+    from pawn_agent.core.agent_runner import _turn_notes
 
     _pulse(env, origin_conversation="chat:xyz")
-    prompt = asyncio.run(_with_pulse_brief(env.cfg, "chat:xyz", "hello"))
-    assert prompt.startswith("## Pulses from this chat\n") and prompt.endswith("\n\nhello")
-    assert asyncio.run(_with_pulse_brief(env.cfg, "chat:none", "hello")) == "hello"
+    notes = asyncio.run(_turn_notes(env.cfg, "chat:xyz"))
+    assert notes.startswith("Now: ") and "\n\n## Pulses from this chat\n" in notes
+    assert "Pulses" not in asyncio.run(_turn_notes(env.cfg, "chat:none"))
 
 
 def test_tools_get_their_conversation() -> None:

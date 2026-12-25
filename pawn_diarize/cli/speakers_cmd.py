@@ -44,6 +44,36 @@ def speakers_list(
         )
 
 
+@speakers_app.command("doubtful")
+def speakers_doubtful(
+    below: float = typer.Option(0.6, "--below", help="List names given on a lower score."),
+    db_dsn: Optional[str] = typer.Option(None, help="PostgreSQL DSN"),
+    config: Optional[str] = typer.Option(None, "--config"),
+) -> None:
+    """List sessions where a name rests on a weak voice match."""
+    from rich.table import Table
+
+    from ..core.config import AppConfig
+    from ..core.evaluate import doubtful_matches
+
+    cfg = AppConfig(config_path=config) if config else AppConfig()
+    rows = doubtful_matches(db_dsn or cfg.db_dsn, below)
+    if not rows:
+        console.print(f"No name rests on a match under {below:g}.")
+        return
+    table = Table("session", "date", "names (score)", "their talk")
+    for row in rows:
+        names = ", ".join(f"{n} ({s:.2f})" for n, s in sorted(row["matches"], key=lambda m: m[1]))
+        table.add_row(
+            row["session_id"], str(row.get("created") or "")[:10], names, f"{row['talk'] / 60:.0f} min"
+        )
+    console.print(table)
+    console.print(
+        f"{len(rows)} sessions. To name one again from its audio: "
+        "pawn-diarize rediarize --session ID --confirm"
+    )
+
+
 @speakers_app.command("show")
 def speakers_show(
     speaker: str = typer.Argument(..., help="Speaker id or display name"),

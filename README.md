@@ -103,7 +103,6 @@ vault:
 
 agent:
   name: Bob
-  anima: anima.md
   # Catalog id = provider@model (interactive + background default)
   default: ollama@gemma4:4b
   providers:

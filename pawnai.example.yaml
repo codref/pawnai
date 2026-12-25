@@ -86,6 +86,11 @@ models:
 # never auto-writes enrollments — use `pawn-diarize speakers enroll`.
 speakers:
   identify_threshold: 0.7
+  # A queue job may send its own thresholds; lower ones are raised to these.
+  min_identify_threshold: 0.6
+  min_cross_file_threshold: 0.45
+  # One Inbox question at a time about a voice that keeps coming back unnamed.
+  ask_unknown_voices: true
   identify_margin: 0.05
   max_enrollments_per_speaker: 5
   min_enrollment_seconds: 1.5
@@ -163,8 +168,17 @@ agent:
   # Display/name identity used by pawn-agent.
   name: Bob
 
-  # Optional system prompt/personality file.
-  anima: anima.md
+  # Personality file. Empty = the packaged one (docs/PERSONA.md).
+  anima: ""
+  # What Pawn knows about you: Pawn/About me.md, yours to edit.
+  about_me:
+    enabled: true
+    learn: true          # add lasting facts you mention in chat (with Undo)
+    prompt_chars: 2400
+  # The agent's own note, Pawn/Self.md: you can read it, only it writes there.
+  self_space:
+    enabled: true
+    carry_chars: 1500
 
   # Strip model "thinking" blocks from final chat output when supported.
   strip_thinking: true

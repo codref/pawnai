@@ -52,6 +52,7 @@ PROPOSAL_KINDS = frozenset(
         "skill_proposal",
         "workflow_action",
         "workflow_proposal",
+        "voice_unknown",
     }
 )
 # Unowned items of these kinds are still the user's to act on.

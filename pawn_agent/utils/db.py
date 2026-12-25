@@ -115,6 +115,44 @@ class AgentRunWrite(_Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
 
+class AgentMemoryLog(_Base):
+    """One change to ``About me.md`` made by the agent (``core/about_me.py``).
+
+    ``op`` is ``add|replace|remove``. ``undone_at`` set means the user took it
+    back, so the fact is never learned again (migration 0063).
+    """
+
+    __tablename__ = "agent_memory_log"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    op: Mapped[str] = mapped_column(String, nullable=False, default="add")
+    section: Mapped[str] = mapped_column(String, nullable=False, default="")
+    text: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    old_text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    quote: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    source: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    conversation: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
+    run_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    undone_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AgentSelfState(_Base):
+    """Last version of the agent's own note (``core/self_space.py``, migration 0063).
+
+    The vault copy is a mirror: when it differs from ``text`` somebody else
+    edited it, and the next access puts this version back.
+    """
+
+    __tablename__ = "agent_self_state"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    text: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    rev: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_by: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+
+
 class AgentSchedule(_Base):
     """A durable schedule for future pawn-agent turns."""
 

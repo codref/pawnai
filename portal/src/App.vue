@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useQuasar } from "quasar";
-import { api, MOCK_ENABLED } from "@/api";
+import { api, DEMO_ENABLED, MOCK_ENABLED } from "@/api";
 import { useAuthStore } from "@/stores/auth";
 import { useChatsStore } from "@/stores/chats";
 import { useStylesStore } from "@/stores/styles";
@@ -253,7 +253,10 @@ function signOut(): void {
         </q-btn>
         <div class="text-subtitle1 brand q-ml-sm">
           <span class="brand-mark" aria-hidden="true">♟</span>Pawn
-          <q-badge v-if="MOCK_ENABLED" color="orange" class="q-ml-sm" label="mock" />
+          <q-badge v-if="DEMO_ENABLED" color="orange" class="q-ml-sm" label="demo">
+            <q-tooltip>Demo data, resets on reload</q-tooltip>
+          </q-badge>
+          <q-badge v-else-if="MOCK_ENABLED" color="orange" class="q-ml-sm" label="mock" />
         </div>
         <div class="col row justify-center no-wrap header-search-slot">
           <GlobalSearch v-if="ready" />

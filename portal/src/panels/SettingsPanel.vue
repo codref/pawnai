@@ -21,6 +21,7 @@ import AnalyticsView from "@/components/settings/AnalyticsView.vue";
 import BackupsView from "@/components/settings/BackupsView.vue";
 import SkillsView from "@/components/settings/SkillsView.vue";
 import ExtensionView from "@/components/settings/ExtensionView.vue";
+import OwnSpace from "@/components/settings/OwnSpace.vue";
 
 const props = defineProps<{ tabId: string }>();
 const chats = useChatsStore();
@@ -715,6 +716,7 @@ onMounted(load);
                   <a href="#" class="link" @click.prevent="pick('config')">running configuration</a> instead.
                 </div>
               </div>
+              <OwnSpace v-if="view === 'agent'" />
               <div v-if="view === 'models' && data.catalog.models.length" class="q-mb-md">
                 <div class="sub-label">Model catalog</div>
                 <q-markup-table flat bordered dense>

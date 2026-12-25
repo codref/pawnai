@@ -1,6 +1,6 @@
 """Combined transcription and diarization functionality."""
 
-from typing import Dict, Any, Optional, List, Union
+from typing import Dict, Any, Optional, List, Tuple, Union
 from pathlib import Path
 
 from .transcription import TranscriptionEngine
@@ -128,6 +128,70 @@ def transcribe_with_diarization(
     return result
 
 
+# A word outside every speaker segment goes to the nearest one within this many
+# seconds. Diarization often starts a segment a few tenths late, which used to
+# drop the first word of a sentence.
+STRAY_WORD_MAX_GAP = 0.5
+# Words closer than this are one flow of speech.
+RUN_ON_GAP = 0.3
+# A speaker turn shorter than this is only kept when it has words.
+SHORT_TURN = 0.5
+
+
+def _assign_words(
+    words: List[Dict[str, Any]], segments: List[Dict[str, Any]]
+) -> List[List[Dict[str, Any]]]:
+    """Words of each speaker segment, in time order; every word goes to one segment.
+
+    A word belongs to the segment that contains its midpoint; a word that no
+    segment contains goes to the closest one (``STRAY_WORD_MAX_GAP``). Where
+    people talk over each other several segments contain it: it then stays with
+    the words it runs on from (or into), and a word standing on its own goes to
+    the shortest segment, which is there because of it ("yes", "right").
+    """
+    assigned: List[List[Dict[str, Any]]] = [[] for _ in segments]
+    placed: List[Tuple[Dict[str, Any], List[int]]] = []
+    for word in words:
+        start, end = word.get("start", 0), word.get("end", 0)
+        entry = {"word": word.get("word", ""), "start": start, "end": end}
+        mid = (start + end) / 2
+        inside = [i for i, seg in enumerate(segments) if seg["start"] <= mid <= seg["end"]]
+        if not inside and segments:
+            gaps = [max(seg["start"] - end, start - seg["end"], 0.0) for seg in segments]
+            nearest = min(range(len(segments)), key=gaps.__getitem__)
+            if gaps[nearest] <= STRAY_WORD_MAX_GAP:
+                inside = [nearest]
+        placed.append((entry, inside))
+
+    chosen: List[Optional[int]] = [ins[0] if len(ins) == 1 else None for _w, ins in placed]
+    for n, (entry, inside) in enumerate(placed):
+        if len(inside) < 2:
+            continue
+        near: List[Tuple[float, int]] = []
+        if n and chosen[n - 1] is not None:
+            near.append((entry["start"] - placed[n - 1][0]["end"], chosen[n - 1]))
+        after = next((k for k in range(n + 1, len(placed)) if chosen[k] is not None), None)
+        if after is not None and all(
+            placed[k + 1][0]["start"] - placed[k][0]["end"] <= RUN_ON_GAP for k in range(n, after)
+        ):
+            near.append((placed[n + 1][0]["start"] - entry["end"], chosen[after]))
+        voices = {segments[i]["speaker"]: i for i in reversed(inside)}
+        flow = [
+            (gap, i if i in inside else voices[segments[i]["speaker"]])
+            for gap, i in near
+            if gap <= RUN_ON_GAP and (i in inside or segments[i]["speaker"] in voices)
+        ]
+        chosen[n] = (
+            min(flow, key=lambda pair: pair[0])[1]
+            if flow
+            else min(inside, key=lambda i: segments[i]["end"] - segments[i]["start"])
+        )
+    for (entry, _inside), i in zip(placed, chosen):
+        if i is not None:
+            assigned[i].append(entry)
+    return assigned
+
+
 def _merge_transcription_with_diarization(
     transcription: Dict[str, Any],
     diarization: Dict[str, Any]
@@ -149,29 +213,14 @@ def _merge_transcription_with_diarization(
         return speaker_segments
     
     merged_segments = []
+    words_by_segment = _assign_words(word_timestamps, speaker_segments)
     
-    # For each speaker segment, find overlapping words
-    for speaker_seg in speaker_segments:
+    for speaker_seg, overlapping_words in zip(speaker_segments, words_by_segment):
         start_time = speaker_seg["start"]
         end_time = speaker_seg["end"]
         speaker = speaker_seg["speaker"]
-        
-        # Find all words that overlap with this speaker's time range
-        overlapping_words = []
-        for word_data in word_timestamps:
-            word_start = word_data.get("start", 0)
-            word_end = word_data.get("end", 0)
-            word = word_data.get("word", "")
-            
-            # Check if word overlaps with speaker segment
-            # A word overlaps if its midpoint falls within the speaker segment
-            word_mid = (word_start + word_end) / 2
-            if start_time <= word_mid <= end_time:
-                overlapping_words.append({
-                    "word": word,
-                    "start": word_start,
-                    "end": word_end
-                })
+        if not overlapping_words and end_time - start_time < SHORT_TURN:
+            continue  # a cough, or a breath over someone else's words
         
         # Build text from overlapping words
         segment_text = " ".join([w["word"] for w in overlapping_words])

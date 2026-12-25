@@ -291,3 +291,36 @@ def test_purge_forgets_expired_content(sh: SimpleNamespace) -> None:
     assert shares.purge(sh.cfg, now=shares._now() + timedelta(days=8)) == 1
     with _get_session(sh.cfg.db_dsn) as db:
         assert db.get(PortalShare, made["share"]["id"]).snapshot is None
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "Pawn/About me.md",
+        "Pawn/about me.md",
+        "Pawn/Reviews/about-me-draft.md",
+        "Pawn/Self.md",
+        "Pawn/Self/2026-12.md",
+    ],
+)
+def test_private_notes_are_never_shared(sh: SimpleNamespace, key: str) -> None:
+    from pawn_core.vault import owner_writes
+
+    with owner_writes():
+        sh.store.write(key, "# x\n\nPRIVATE\n", skip_guards=True)
+    resp = sh.client.post("/v1/portal/shares", headers=AUTH, json={"kind": "file", "ref": key})
+    assert resp.status_code >= 400 and "PRIVATE" not in resp.text
+
+
+def test_chat_share_leaves_out_what_pawn_learned(sh: SimpleNamespace) -> None:
+    chat = sh.client.post("/v1/portal/chats", headers=AUTH, json={"title": "Chat"}).json()
+    with _get_session(sh.cfg.db_dsn) as db:
+        db.add(
+            PortalMessage(
+                id="learned-1", chat_id=chat["id"], seq=0, role="assistant", content="hello",
+                context={"learned": [{"id": "x", "text": "PRIVATE FACT"}]},
+            )  # fmt: skip
+        )
+    made = _make(sh, kind="chat", ref=chat["id"])
+    page = _open(sh, made)
+    assert page.status_code == 200 and "hello" in page.text and "PRIVATE FACT" not in page.text

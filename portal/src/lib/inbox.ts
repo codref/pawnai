@@ -29,6 +29,7 @@ const KIND_LABEL: Record<string, string> = {
   skill_proposal: "Skill?",
   workflow_action: "Send?",
   workflow_proposal: "Workflow?",
+  voice_unknown: "Voice?",
 };
 
 /** Kinds that are not filters (manual checks from the Day tab). */
@@ -49,6 +50,7 @@ const KIND_COLOR: Record<string, string> = {
   skill_proposal: "deep-purple-4",
   workflow_action: "orange-8",
   workflow_proposal: "brown-5",
+  voice_unknown: "cyan-6",
 };
 
 export const ITEM_KINDS = Object.keys(KIND_LABEL);
@@ -154,6 +156,7 @@ export function isProposal(item: InboxItem): boolean {
     "skill_proposal",
     "workflow_action",
     "workflow_proposal",
+    "voice_unknown",
   ].includes(item.kind);
 }
 
@@ -165,6 +168,13 @@ export interface Verb {
 }
 
 export function verbsFor(item: InboxItem): Verb[] {
+  if (item.kind === "voice_unknown") {
+    return [
+      { action: "approve", label: "Name it", icon: "record_voice_over" },
+      { action: "reject", label: "Don't ask again", icon: "block" },
+      { action: "delete", label: "Delete", icon: "delete", danger: true },
+    ];
+  }
   if (isProposal(item)) {
     return [
       { action: "approve", label: "Approve", icon: "check" },
@@ -195,6 +205,7 @@ const KIND_WEIGHT: Record<string, number> = {
   skill_proposal: 2,
   workflow_action: 3,
   workflow_proposal: 2,
+  voice_unknown: 2,
   open_question: 1,
 };
 

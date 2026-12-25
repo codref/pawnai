@@ -104,6 +104,10 @@ class SpeakersConfig(BaseModel):
 
     # Accept a gallery hit only when cosine similarity clears this floor.
     identify_threshold: float = 0.7
+    # A queue job may ask for its own threshold, but never below these floors:
+    # under them the gallery names the wrong person, or two people become one.
+    min_identify_threshold: float = 0.6
+    min_cross_file_threshold: float = 0.45
     # Also require a clear gap vs the runner-up (reduces lookalike collisions).
     identify_margin: float = 0.05
     # Soft cap on approved enrollments per person (quality over quantity).
@@ -112,6 +116,8 @@ class SpeakersConfig(BaseModel):
     min_enrollment_seconds: float = 1.5
     # Pairwise cosine floor vs existing enrollments of the same person.
     min_enrollment_pairwise: float = 0.55
+    # Ask in the Inbox who a voice is that keeps coming back without a name.
+    ask_unknown_voices: bool = True
     # Hard-disabled: unknown speakers stay SPEAKER_XX until enrolled.
     auto_enroll: bool = False
 

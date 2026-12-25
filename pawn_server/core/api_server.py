@@ -1048,6 +1048,10 @@ from pawn_server.core.skills_api import build_router as _build_skills_router  # 
 
 app.include_router(_build_skills_router(_get_cfg, _require_token))
 
+from pawn_server.core.persona_api import build_router as _build_persona_router  # noqa: E402
+
+app.include_router(_build_persona_router(_get_cfg, _require_token))
+
 from pawn_server.core.workflows_api import build_router as _build_workflows_router  # noqa: E402
 
 app.include_router(_build_workflows_router(_get_cfg, _require_token))
@@ -3459,9 +3463,70 @@ def pawn_chat_stream(
                     wf_actions,
                 ):
                     yield chunk
+                # The answer is stored and shown; learning only holds the stream open.
+                learning = _learn_from_turn(
+                    cfg,
+                    message,
+                    source=source,
+                    conversation=conversation,
+                    run_id=run_id,
+                    model=data.model,
+                    since=datetime.fromtimestamp(turn_t0, timezone.utc),
+                    hooks=hooks,
+                )
+                for _ in range(max(1, int(_LEARN_WAIT / keepalive))):
+                    finished, _pending = await asyncio.wait({learning}, timeout=keepalive)
+                    if finished:
+                        break
+                    yield _SSE_KEEPALIVE
+                if learning.done() and not learning.cancelled() and learning.result():
+                    yield _sse_event("learned", {"facts": learning.result(), "run_id": run_id})
         yield _sse_event("done", {"conversation": conversation, "run_id": run_id})
 
     return _gen()
+
+
+# How long a chat stream stays open for the "Learned" chip; past it, the chip
+# appears when the chat is opened again.
+_LEARN_WAIT = 60.0
+_LEARNERS: set[asyncio.Task] = set()
+
+
+def _learn_from_turn(
+    cfg: Any,
+    message: str,
+    *,
+    source: str,
+    conversation: str,
+    run_id: Optional[str],
+    model: Optional[str],
+    since: datetime,
+    hooks: Any = None,
+) -> asyncio.Task:
+    """Learn about the user from *message* in its own task (it outlives the stream).
+
+    Its result is every change of the turn, those the agent made with ``about_me``
+    included; they are stored on the answer so the chip survives a reload.
+    """
+    from pawn_agent.core import about_me  # noqa: PLC0415
+
+    async def _run() -> list[dict]:
+        await about_me.learn(
+            cfg, message, source=source, conversation=conversation, run_id=run_id, model=model
+        )
+        try:
+            facts = await asyncio.to_thread(about_me.for_conversation, cfg, conversation, since)
+            if facts and hooks is not None and hasattr(hooks, "on_learned"):
+                await hooks.on_learned(facts)
+        except Exception as exc:  # noqa: BLE001 — the chip is optional
+            logger.debug("learned facts not collected: %s", exc)
+            return []
+        return facts
+
+    task = asyncio.create_task(_run())
+    _LEARNERS.add(task)
+    task.add_done_callback(_LEARNERS.discard)
+    return task
 
 
 def _turn_pulse_events(dsn: str, conversation: str, since: datetime) -> list[dict]:
@@ -3724,6 +3789,18 @@ async def pawn_voice(body: PawnVoiceRequest, cfg: Any = Depends(_get_cfg)) -> St
                     run_id=run_id,
                     model=used["model"] or None,
                 )
+                if voice.access == "full":
+                    # Locked voice may be anyone in the room: nothing is learned there.
+                    from pawn_agent.core import about_me  # noqa: PLC0415
+
+                    about_me.learn_later(
+                        cfg,
+                        message,
+                        source="voice",
+                        conversation=conversation,
+                        run_id=run_id,
+                        model=data.model,
+                    )
         done: dict[str, Any] = {
             "conversation": conversation,
             "run_id": run_id,

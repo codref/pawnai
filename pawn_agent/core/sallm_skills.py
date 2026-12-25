@@ -22,7 +22,7 @@ CONVERSE = Skill(
     ),
     prompt=(
         "Active skill: converse.\n"
-        "Stay helpful and concise. Do not invent diarization session ids.\n"
+        "Do not invent diarization session ids.\n"
         "When the user asks to list / show / find stored sessions, call "
         "sessions_list via a ```run block (optionally --limit N).\n"
         "For transcripts or analysis use session_transcript / session_analyze.\n"
@@ -41,6 +41,8 @@ CONVERSE = Skill(
         "For who someone is (bio, facts, past meetings), use people_show / "
         "speakers_show — not chat memory. Durable facts go to people_append "
         "(confirm with the user). Person notes live under People/{speaker_id}.md.\n"
+        "For the user themself use about_me. For something said in another chat, "
+        "use chats_search before you say you do not remember.\n"
         "Existing vault transcript notes refresh automatically; if the user "
         "also wants a vault note and none exists yet, add --push-vault.\n"
         "To delete a diarization session, ALWAYS ask the user to confirm the "

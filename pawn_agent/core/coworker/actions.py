@@ -427,6 +427,14 @@ def _apply_sync(
         sink.note(updated or item, "dismissed")
         return f"Rejected people update {item['short_id']}."
 
+    if action in {"approve", "reject"} and item.get("kind") == "voice_unknown":
+        from pawn_server.core import unknown_voices  # noqa: PLC0415
+
+        receipt = unknown_voices.resolve_item(cfg, item, action, arg)
+        fresh = itemdb.get_item(cfg.db_dsn, item["id"]) or item
+        sink.note(fresh, fresh.get("status") or "")
+        return receipt
+
     if action in {"approve", "reject"} and item.get("kind") == "pulse_proposal":
         return _resolve_pulse(cfg, item, action, sink)
 

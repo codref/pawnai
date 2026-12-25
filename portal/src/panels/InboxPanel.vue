@@ -374,6 +374,12 @@ function excerpt(text: string, n = 60): string {
   return one.length > n ? one.slice(0, n - 1) + "…" : one;
 }
 
+/** Where an unknown voice speaks, to hear it before naming it. */
+function voiceSamples(item: InboxItem): { session_id: string; start: number; text: string }[] {
+  const raw = item.kind === "voice_unknown" ? item.payload?.samples : null;
+  return Array.isArray(raw) ? raw : [];
+}
+
 function itemLocal(item: InboxItem): LocalAction[] {
   const out: LocalAction[] = verbsFor(item)
     .filter((v) => v.action !== "later")
@@ -396,6 +402,13 @@ function itemLocal(item: InboxItem): LocalAction[] {
       run: () => {
         openSession(sessionId, {}, "items");
       },
+    });
+  }
+  for (const s of voiceSamples(item)) {
+    out.push({
+      label: `Listen: “${excerpt(s.text, 32)}”`,
+      icon: "hearing",
+      run: () => openSession(s.session_id, {}, undefined, s.start),
     });
   }
   if (item.note_key) out.push({ label: "Open note", icon: "description", run: () => openFile(item.note_key!, { pin: true }) });

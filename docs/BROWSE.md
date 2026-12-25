@@ -246,8 +246,8 @@ manage it by talking there:
   one pulse fold into the latest. Alerts are still Inbox items: **Keep / Drop / Mute** on
   the card triage that same item, so the `llm` labels are recorded either way.
   Proposals and changed recipes get **Approve / Reject** on the card.
-- **The agent hears about it.** Every turn in that conversation starts with a
-  "Pulses from this chat" block (any source: portal, Matrix, queue): the
+- **The agent hears about it.** Every turn in that conversation carries a
+  "Pulses from this chat" note (any source: portal, Matrix, queue): the
   pulses and their state, then what happened since its last turn (alerts,
   repairs, your approvals and undos), each told once.
 - Everything lands in an event log (`browse_pulse_events`: kind, actor

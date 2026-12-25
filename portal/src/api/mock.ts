@@ -7,6 +7,7 @@ import { MockBrainmap, mockObservationId } from "./mockBrainmap";
 import { egoGraph } from "@/lib/brainmap/graph";
 import { MockBoards } from "./mockBoards";
 import { MockDrops } from "./mockDrops";
+import { MockPlayer } from "./mockPlayer";
 import { MockPulses } from "./mockPulses";
 import { MockSkills } from "./mockSkills";
 import { MockShares } from "./mockShares";
@@ -14,6 +15,8 @@ import { MockTrail } from "./mockTrail";
 import { GRADIENT_KEYS as MOCK_GRADIENTS, SWATCH_KEYS as MOCK_SWATCHES } from "@/lib/palette";
 import {
   HttpError,
+  type LearnedFact,
+  type OwnSpace,
   type Annotation,
   type Board,
   type BoardCreate,
@@ -126,7 +129,6 @@ import {
   type LibraryBulkResult,
   type PlayerControl,
   type PlayerEdit,
-  type PlayerEntry,
   type PlayerReport,
   type PlayerState,
   type Playlist,
@@ -1395,6 +1397,12 @@ export class MockApi implements PortalApi {
         reply.context = { ...reply.context, pulse_events: [ref] };
         h.onPulses?.([ref]);
       }
+      if (/\b(i am|i'm|i like|my)\b/i.test(text)) {
+        // Mock agent: a fact picked up from the message, with Undo.
+        const fact: LearnedFact = { id: `fact-${Date.now()}`, op: "add", section: "Who I am", text: text.slice(0, 120), old_text: null, undone: false };
+        reply.context = { ...reply.context, learned: [fact] };
+        h.onLearned?.([fact]);
+      }
       if (/^\/teams\b|teams/i.test(text)) {
         // Mock agent: a workflow run that waits for the user's OK.
         const a = this.skills.queueAction("teams-send-message", text.replace(/^\/teams\s*/i, "") || "hello");
@@ -1630,12 +1638,7 @@ export class MockApi implements PortalApi {
   private playlists: { id: string; name: string; color: string; position: number; entries: { entry_id: string; item_id: string }[] }[] = [
     { id: "pl1", name: "Night drive", color: "hot", position: 1, entries: ["trk1", "trk3", "trk5"].map((item_id, n) => ({ entry_id: `e${n}`, item_id })) },
   ];
-  private queue: PlayerState = {
-    rev: 0, command_seq: 0, changed_by: "", entries: [], index: -1, current_key: "", position_s: 0,
-    state: "paused", shuffle: false, repeat: "off", holder: null, updated_at: "",
-  };
-  private queueOrder: string[] = [];
-  private queueListeners = new Set<(s: PlayerState) => void>();
+  private player = new MockPlayer((id) => this.library.get(id)!);
   private seq = 0;
 
   mediaHref(path: string): string {
@@ -1693,108 +1696,13 @@ export class MockApi implements PortalApi {
     return this.playlistDetail(id);
   }
 
-  private playerEntry(itemId: string): PlayerEntry {
-    const i = this.library.get(itemId)!;
-    return {
-      key: `k${++this.seq}`, item_id: i.id, title: i.title, artist: i.artist || i.author, album: i.album ?? "",
-      collection: i.collection, kind: i.kind ?? "article", podcast: !!i.podcast, chapters: i.podcast?.chapters ?? [],
-      seconds: i.audio_seconds, audio: !!i.audio_path, narration_status: i.narration_status,
-      resume_s: i.play_position_s ?? 0, cover_url: i.cover_url ?? "",
-    };
-  }
-  private emitQueue(by: string, transport: boolean): PlayerState {
-    const q = this.queue;
-    q.index = q.entries.findIndex((e) => e.key === q.current_key);
-    q.changed_by = by;
-    if (transport) q.command_seq++;
-    q.updated_at = new Date().toISOString();
-    const copy = JSON.parse(JSON.stringify(q)) as PlayerState;
-    for (const l of this.queueListeners) l(copy);
-    return copy;
-  }
-  async playerState(): Promise<PlayerState> {
-    await sleep(20);
-    return JSON.parse(JSON.stringify(this.queue)) as PlayerState;
-  }
-  async playerQueue(body: PlayerEdit): Promise<PlayerState> {
-    await sleep(30);
-    const q = this.queue;
-    if (body.rev !== undefined && body.rev !== q.rev) throw new HttpError(409, "the queue changed on another device");
-    const at = q.entries.findIndex((e) => e.key === q.current_key);
-    let transport = false;
-    const fresh = (body.item_ids ?? []).map((id) => this.playerEntry(id));
-    if (body.op === "replace") {
-      q.entries = fresh;
-      q.current_key = fresh[body.index ?? 0]?.key ?? "";
-      q.position_s = 0;
-      q.state = body.play && fresh.length ? "playing" : "paused";
-      transport = true;
-    } else if (body.op === "add" || body.op === "next") {
-      q.entries.splice(body.op === "next" && at >= 0 ? at + 1 : q.entries.length, 0, ...fresh);
-      if (at < 0) q.current_key = fresh[0]?.key ?? "";
-    } else if (body.op === "remove") {
-      if (body.keys?.includes(q.current_key)) {
-        q.current_key = (q.entries.slice(at).find((e) => !body.keys!.includes(e.key)) ?? q.entries.find((e) => !body.keys!.includes(e.key)))?.key ?? "";
-        q.position_s = 0;
-        transport = true;
-      }
-      q.entries = q.entries.filter((e) => !body.keys?.includes(e.key));
-    } else if (body.op === "move") {
-      const moving = q.entries.find((e) => e.key === body.key)!;
-      q.entries = q.entries.filter((e) => e !== moving);
-      const to = q.entries.findIndex((e) => e.key === body.before);
-      q.entries.splice(to < 0 ? q.entries.length : to, 0, moving);
-    } else if (body.op === "clear") {
-      Object.assign(q, { entries: [], current_key: "", position_s: 0, state: "paused", holder: null });
-      transport = true;
-    } else if (body.op === "clear_played") {
-      if (at > 0) q.entries = q.entries.slice(at);
-    } else if (body.op === "shuffle") {
-      q.shuffle = body.value === "on";
-      if (q.shuffle) {
-        this.queueOrder = q.entries.map((e) => e.key);
-        const tail = q.entries.slice(at + 1).sort(() => Math.random() - 0.5);
-        q.entries = [...q.entries.slice(0, at + 1), ...tail];
-      } else q.entries.sort((a, b) => this.queueOrder.indexOf(a.key) - this.queueOrder.indexOf(b.key));
-    } else if (body.op === "repeat") q.repeat = (body.value ?? "off") as PlayerState["repeat"];
-    q.rev++;
-    return this.emitQueue(body.client_id, transport);
-  }
-  async playerControl(body: PlayerControl): Promise<PlayerState> {
-    const q = this.queue;
-    const at = q.entries.findIndex((e) => e.key === q.current_key);
-    if (body.op === "play") q.state = "playing";
-    else if (body.op === "pause" || body.op === "stop") q.state = "paused";
-    else if (body.op === "jump") Object.assign(q, { current_key: body.key, position_s: 0, state: "playing" });
-    else if (body.op === "next" || body.op === "prev") {
-      let to = at + (body.op === "next" ? 1 : -1);
-      if (q.repeat === "all") to = (to + q.entries.length) % q.entries.length;
-      to = Math.min(Math.max(0, to), q.entries.length - 1);
-      Object.assign(q, { current_key: q.entries[to]?.key ?? "", position_s: 0 });
-    } else if (body.op === "seek") {
-      const s = body.seconds ?? "0";
-      q.position_s = Math.max(0, /^[+-]/.test(s) ? q.position_s + Number(s) : Number(s));
-    }
-    return this.emitQueue(body.client_id, true);
-  }
-  async playerClaim(clientId: string, name: string, play = true): Promise<PlayerState> {
-    this.queue.holder = { id: clientId, name };
-    if (play && this.queue.entries.length) this.queue.state = "playing";
-    return this.emitQueue(clientId, true);
-  }
-  async playerReport(body: PlayerReport): Promise<{ accepted: boolean }> {
-    const q = this.queue;
-    if (q.holder?.id !== body.client_id || !q.entries.some((e) => e.key === body.key)) return { accepted: false };
-    Object.assign(q, { current_key: body.key, position_s: body.finished ? 0 : body.position_s, state: body.playing ? "playing" : "paused" });
-    this.emitQueue(q.changed_by, false);
-    return { accepted: true };
-  }
-  async playerStream(_clientId: string, _name: string, onState: (s: PlayerState) => void, signal: AbortSignal): Promise<void> {
-    this.queueListeners.add(onState);
-    onState(await this.playerState());
-    await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve()));
-    this.queueListeners.delete(onState);
-  }
+  playerState = () => this.player.state();
+  playerQueue = (body: PlayerEdit) => this.player.edit(body);
+  playerControl = (body: PlayerControl) => this.player.control(body);
+  playerClaim = (clientId: string, name: string, play = true) => this.player.claim(clientId, name, play);
+  playerReport = (body: PlayerReport) => this.player.report(body);
+  playerStream = (_clientId: string, _name: string, onState: (s: PlayerState) => void, signal: AbortSignal) =>
+    this.player.stream(onState, signal);
 
   private libShelf(i: LibraryItem, shelf: string): boolean {
     const dupes = new Set(
@@ -3339,6 +3247,27 @@ export class MockApi implements PortalApi {
   async approveSkillProposal(slug: string, sha256: string): Promise<SkillRow> {
     await sleep(80);
     return this.skills.approveProposal(slug, sha256);
+  }
+
+  async undoLearned(id: string): Promise<LearnedFact> {
+    await sleep(60);
+    for (const list of this.messages.values())
+      for (const m of list) {
+        const learned = (m.context as { learned?: LearnedFact[] }).learned;
+        const hit = learned?.find((f) => f.id === id);
+        if (hit) return Object.assign(hit, { undone: true });
+      }
+    throw new HttpError(404, "no such change");
+  }
+
+  async ownSpace(): Promise<OwnSpace> {
+    await sleep(40);
+    return { path: "Pawn/Self.md", enabled: true, exists: true, carry_chars: 420, entries: 6 };
+  }
+
+  async resetOwnSpace(): Promise<{ archived: string | null }> {
+    await sleep(80);
+    return { archived: "Pawn/Self/reset.md" };
   }
 
   async rejectSkillProposal(slug: string): Promise<{ slug: string; rejected: boolean }> {

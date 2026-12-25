@@ -49,6 +49,8 @@ CONVERSATION_TOOLS = (
     "media_control",
     "media_now",
     "library_playlist",
+    "about_me",
+    "self_write",
 )
 
 
@@ -85,6 +87,45 @@ def build_pawn_clitools() -> dict[str, CliTool]:
                 "Flags: --name-filter TEXT --limit N. "
                 "Use before session_transcript / session_analyze when the "
                 "session id is unknown. Never invent session ids."
+            ),
+        ),
+        "about_me": CliTool(
+            name="about_me",
+            argv=_cli_argv("about_me.py"),
+            summary=(
+                "What you know about the user. --show prints all of it. "
+                "--remember FACT --quote WORDS [--section NAME] saves one lasting fact they told "
+                "you about themselves; --quote is copied exactly from their message. Facts are "
+                "also picked up on their own after each turn, so use it when they ask you to "
+                "remember something. --forget FACT removes one when they ask."
+            ),
+        ),
+        "chats_search": CliTool(
+            name="chats_search",
+            argv=_cli_argv("chats_search.py"),
+            summary=(
+                "Search all earlier chats with the user, not only this one ('what did we say "
+                "about X last week?'). Words that must all appear, e.g. chats_search kitchen "
+                "quote. Optional: --since YYYY-MM-DD --until YYYY-MM-DD --limit N."
+            ),
+        ),
+        "self_read": CliTool(
+            name="self_read",
+            argv=_cli_argv("self_read.py"),
+            summary=(
+                "Open your own space: notes you wrote for yourself. "
+                "--month YYYY-MM opens older entries."
+            ),
+        ),
+        "self_write": CliTool(
+            name="self_write",
+            argv=_cli_argv("self_write.py"),
+            summary=(
+                "Write in your own space, in any form you like. The user can read it and does "
+                "not edit it; nobody expects it to make sense. --entry TEXT or --entry-file @note "
+                "adds a thought; --carry-file @note replaces the few lines you keep with you in "
+                "every chat (self_read first). Use it when something stays with you, not every "
+                "turn, and do not announce it. Not for tasks or facts about the user."
             ),
         ),
         "session_transcript": CliTool(

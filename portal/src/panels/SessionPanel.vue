@@ -730,7 +730,7 @@ onBeforeUnmount(() => {
                   :data-seg="seg.id"
                   :data-t="seg.start"
                   :data-current="seg.id === currentId ? '1' : undefined"
-                >{{ seg.text }} </span>
+                >{{ `${seg.text} ` }}</span>
               </div>
             </div>
           </div>

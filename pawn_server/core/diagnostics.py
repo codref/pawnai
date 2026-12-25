@@ -257,24 +257,24 @@ def _db_activity(cfg: Any, *, fires_limit: int, runs_limit: int) -> dict[str, An
             .order_by(AgentRun.created_at.desc().nulls_last())
             .limit(1)
         ).first()
-    return {
-        "schedules": schedules,
-        "fires": fires,
-        "fire_counts_24h": {str(k): int(v) for k, v in counts.items()},
-        "proposals": proposals,
-        "runs": runs,
-        "last_night_run": (
-            {
-                "id": last_night.id,
-                "status": last_night.status,
-                "created_at": _iso(last_night.created_at),
-                "completed_at": _iso(last_night.completed_at),
-                "error": _clip(last_night.error),
-            }
-            if last_night is not None
-            else None
-        ),
-    }
+        return {
+            "schedules": schedules,
+            "fires": fires,
+            "fire_counts_24h": {str(k): int(v) for k, v in counts.items()},
+            "proposals": proposals,
+            "runs": runs,
+            "last_night_run": (
+                {
+                    "id": last_night.id,
+                    "status": last_night.status,
+                    "created_at": _iso(last_night.created_at),
+                    "completed_at": _iso(last_night.completed_at),
+                    "error": _clip(last_night.error),
+                }
+                if last_night is not None
+                else None
+            ),
+        }
 
 
 def scheduler_payload(cfg: Any, *, fires_limit: int = 50, runs_limit: int = 40) -> dict[str, Any]:

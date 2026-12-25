@@ -44,6 +44,7 @@ class SallmSessionRegistry:
         self._sessions: dict[str, SallmChatSession] = {}
         self._locks: dict[str, asyncio.Lock] = {}
         self._registry_lock = asyncio.Lock()
+        # Work that follows an answer: noted exchanges, fact extraction.
         self._notes: set[asyncio.Task[None]] = set()
 
     def _session_lock(self, session_id: str) -> asyncio.Lock:
@@ -97,6 +98,8 @@ class SallmSessionRegistry:
         force_caption: bool = False,
         voice: Any = None,
         pin_skill: Optional[str] = None,
+        audience: Optional[str] = None,
+        turn_notes: Optional[str] = None,
         **_kwargs: Any,
     ) -> str:
         """Process one user turn under the per-session lock.
@@ -112,16 +115,44 @@ class SallmSessionRegistry:
             # Inside the lock: a voice access change rebuilds the Agent and
             # must not swap it out under a turn that is still running.
             session = await self.get_or_create(session_id, cfg, db_dsn, voice=voice)
+            extra: dict[str, Any] = {}
+            if audience:
+                extra["audience"] = audience
+            if turn_notes:
+                extra["turn_notes"] = turn_notes
             reply = await session.handle_user_input(
                 text,
                 on_progress=on_progress,
                 images=images,
                 force_caption=force_caption,
                 pin_skill=pin_skill,
+                **extra,
             )
             if vault_paths_out is not None:
                 vault_paths_out.extend(getattr(session, "last_vault_paths", None) or [])
+            self._extract_later(session_id, session)
             return reply
+
+    def _extract_later(self, session_id: str, session: Any) -> None:
+        """Pull facts out of the turn once the answer is on its way.
+
+        Under the session lock, so it never interleaves with the next turn. When
+        the process stops first, the job stays queued in SQLite for that turn.
+        """
+        if not callable(getattr(session, "drain_extracts", None)):
+            return
+
+        async def _run() -> None:
+            try:
+                async with self._session_lock(session_id):
+                    if self._sessions.get(session_id) is session:
+                        await asyncio.to_thread(session.drain_extracts)
+            except Exception:
+                logger.exception("fact extraction failed for %s", session_id)
+
+        task = asyncio.create_task(_run())
+        self._notes.add(task)
+        task.add_done_callback(self._notes.discard)
 
     def note_exchange(self, session_id: str, user_text: str, reply: str, cfg: Any) -> None:
         """Remember an exchange answered without the model (triage, slash commands).

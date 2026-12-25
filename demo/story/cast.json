@@ -1,0 +1,16 @@
+{
+  "company": "Fernlight",
+  "product": "Sprig 2",
+  "about": "Fernlight is an invented company of nine people that makes Sprig, a wireless sensor hub for greenhouses. Every person, company and number in this folder is fictional.",
+  "me": "nora",
+  "people": [
+    {"id": "nora", "name": "Nora Vance", "short": "Nora", "voice": "af_heart", "role": "Product lead", "enroll": true},
+    {"id": "theo", "name": "Theo Marsh", "short": "Theo", "voice": "am_michael", "role": "Hardware engineer", "enroll": true},
+    {"id": "priya", "name": "Priya Raman", "short": "Priya", "voice": "bf_emma", "role": "Firmware lead", "enroll": true},
+    {"id": "jonas", "name": "Jonas Weber", "short": "Jonas", "voice": "bm_george", "role": "Operations and supply", "enroll": true},
+    {"id": "elena", "name": "Elena Costa", "short": "Elena", "voice": "bf_isabella", "role": "Industrial design", "enroll": true},
+    {"id": "sam", "name": "Sam Okafor", "short": "Sam", "voice": "am_onyx", "role": "Sales and partners", "enroll": true},
+    {"id": "martin", "name": "Martin Hale", "short": "Martin", "voice": "bm_lewis", "role": "Account manager, Kestrel Components", "enroll": false},
+    {"id": "ruth", "name": "Ruth Halden", "short": "Ruth", "voice": "af_sky", "role": "Owner, Halden Gardens", "enroll": false}
+  ]
+}

@@ -1,0 +1,68 @@
+# One entry per screenshot on the site. route: portal hash route; steps run in order;
+# bare: a detail shot in a smaller window without the sidebars.
+- {name: session-power-budget, route: /session/power-budget}
+- {name: session-items, route: "/session/kestrel-call?section=items", bare: true}
+- {name: sessions-list, route: /sessions, bare: true}
+- {name: speakers-gallery, route: "/speakers?id=priya", bare: true}
+- {name: people-note, route: "/file?key=People/jonas.md", bare: true}
+- name: inbox-board
+  route: /inbox
+  size: [1440, 900]
+  store: {layout.left: "0", layout.vault.mode: hidden, inbox.view: board}
+- {name: day, route: /day, bare: true}
+
+# workspace and chat
+- {name: home-workspace, route: "/chat/{chat:Kestrel delay}", store: {layout.left: "1", layout.vault.mode: docked}, settle: 4000}
+- {name: chat-answer, route: "/chat/{chat:battery life}", bare: true}
+- name: search
+  route: /day
+  bare: true
+  steps: [{press: Control+k}, {type: enclosure}, {sleep: 2500}]
+- {name: goals, route: "/file?key=Goals.md", bare: true}
+- {name: drops, route: /drops, bare: true}
+- {name: note-editor, route: "/file?key=Pawn/Scratch/Launch checklist.md", bare: true, steps: [{click: '.q-btn:has-text("Edit")'}, {sleep: 1500}]}
+
+# library and player
+- {name: library, route: /library, size: [1440, 900], store: {layout.left: "0", layout.vault.mode: hidden, library.view: '{"shelf":"all"}'}, steps: [{click: '.lt__row:has-text("IP code")'}, {sleep: 1500}]}
+- {name: library-note, route: /library, size: [1440, 900], store: {layout.left: "0", layout.vault.mode: hidden, library.view: '{"shelf":"all"}'}, steps: [{click: '.lt__row:has-text("Exponential backoff")'}, {sleep: 800}, {click: 'button:text-is("Read") >> nth=-1'}, {sleep: 1500}]}
+- {name: listening-view, route: /library, size: [1440, 900], store: {layout.left: "0", layout.vault.mode: hidden, library.view: '{"shelf":"music"}'}, steps: [{sleep: 800}]}
+- {name: deck-player, deck: true, route: /library, size: [1440, 900], store: {layout.left: "0", layout.vault.mode: hidden, library.view: '{"shelf":"music"}'}, steps: [{click: '[aria-label^="Play "]'}, {sleep: 5000}]}
+- {name: reader, route: "/web?url=https://en.wikipedia.org/wiki/IP_code", bare: true, settle: 9000}
+- {name: reader-ask, route: "/web?url=https://en.wikipedia.org/wiki/IP_code", size: [1440, 900], store: {layout.left: "0", layout.vault.mode: hidden}, settle: 9000, steps: [{button: "^Ask"}, {sleep: 3000}]}
+- {name: listen-menu, route: "/web?url=https://en.wikipedia.org/wiki/IP_code", bare: true, settle: 9000, steps: [{click: '.lb .q-btn:nth-child(2)'}, {sleep: 800}]}
+- {name: web-notes, route: /webnotes, bare: true}
+- {name: trail, route: /trail, bare: true}
+
+# skills, devices, sharing, server
+- {name: assistants, route: /assistants, bare: true}
+- {name: dead-drops, route: /shares, bare: true}
+- {name: pulses, route: /pulses, bare: true}
+- {name: skills, route: /settings, store: {settings.group: skills, layout.left: "0", layout.vault.mode: hidden}, size: [1100, 720]}
+- {name: settings, allow: [pawnai.yaml], route: /settings, store: {settings.group: coworker, layout.left: "0", layout.vault.mode: hidden}, size: [1100, 720]}
+- {name: analytics, route: /settings, store: {settings.group: analytics, settings.analytics.range: 30d, layout.left: "0", layout.vault.mode: hidden}, size: [1240, 900]}
+- {name: storage-health, allow: [pawnai.yaml], route: /settings, store: {settings.group: storage, layout.left: "0", layout.vault.mode: hidden}, size: [1100, 720]}
+- {name: backups, allow: [pawnai.yaml], route: /settings, store: {settings.group: backups, layout.left: "0", layout.vault.mode: hidden}, size: [1100, 720]}
+- {name: schedules, route: /settings, store: {settings.group: activity, layout.left: "0", layout.vault.mode: hidden}, size: [1100, 720]}
+- {name: browser-tab, route: "/browser?url=https://docs.zephyrproject.org/latest/", bare: true, settle: 15000}
+- {name: skill-edit, route: /settings, store: {settings.group: skills, layout.left: "0", layout.vault.mode: hidden}, size: [1100, 720], steps: [{click: '[aria-label="Edit"], .q-btn:has-text("edit")'}, {sleep: 1500}]}
+- {name: vault, route: "/file?key=Pawn/Transcripts/2026-12-04 kestrel-call.md", store: {layout.left: "0", layout.vault.mode: docked}, steps: [{click: '.q-drawer--right >> text=Pawn'}, {sleep: 900}, {click: '.q-drawer--right >> text=Transcripts'}, {sleep: 1200}]}
+- {name: event-prep, route: /day, bare: true, steps: [{text: Contract call with Ines}, {sleep: 1500}]}
+- {name: share-dialog, route: /library, size: [1100, 720], store: {layout.left: "0", layout.vault.mode: hidden, library.view: '{"shelf":"all"}'}, steps: [{click: '.lt__row:has-text("IP code")'}, {sleep: 800}, {click: '[aria-label="Share"]'}, {sleep: 1200}]}
+
+# need chats, a board and the night shift
+- {name: voice-chat, route: "/chat/{tag:voice}", bare: true}
+- {name: skill-proposal, route: "/chat/{chat:Supplier update}", bare: true}
+- {name: pulse-chat, route: "/chat/{chat:Zephyr releases}", bare: true}
+- {name: research-brief, route: "/file?key={file:Is IP65 enough}", bare: true}
+- {name: thread-note, route: "/file?key={file:Pawn/Threads/sprig-2-launch}", bare: true}
+- {name: morning-brief, route: "/file?key={file:Pawn/Daily/}", bare: true}
+- {name: commitments-note, route: "/file?key={file:Pawn/Commitments}", bare: true}
+- {name: encrypted-note, route: "/file?key={file:.md.enc}", bare: true}
+- {name: night-provocations, route: "/file?key={file:Decisions/2026-12-22-the-dashboard}", bare: true, size: [1100, 860]}
+- {name: brainmap-board, route: "/brainmap/{board:Can we still ship}", size: [1440, 900], store: {layout.left: "0", layout.vault.mode: hidden}, settle: 6000, steps: [{click: 'button:has-text("Web")'}, {sleep: 2500}, {click: '[aria-label="Fit"]'}, {zoom: [430, 420, 6]}, {away: [640, 890]}, {sleep: 2500}]}
+- {name: board-case, route: "/brainmap/{board:Can we still ship}", size: [1440, 900], store: {layout.left: "0", layout.vault.mode: hidden}, settle: 6000, steps: [{click: 'button:has-text("Case")'}, {away: [640, 890]}, {sleep: 2500}]}
+- {name: board-matrix, route: "/brainmap/{board:Can we still ship}", size: [1440, 900], store: {layout.left: "0", layout.vault.mode: hidden}, settle: 6000, steps: [{click: 'button:has-text("Matrix")'}, {away: [640, 890]}, {sleep: 2500}]}
+- {name: board-desk, route: "/brainmap/{board:Can we still ship}", size: [1440, 900], store: {layout.left: "0", layout.vault.mode: hidden}, settle: 6000, steps: [{button: "^Tray"}, {sleep: 1500}, {text: Shifts}, {sleep: 1500}]}
+- {name: drop-public, url: "share", size: [1100, 720], settle: 3000, steps: [{click: 'button[type=submit]'}, {sleep: 1200}, {fill: ["input[type=password]", greenhouse-7]}, {press: Enter}, {sleep: 3000}]}
+- {name: workspace-split, route: "/chat/{chat:battery life}", size: [1440, 900], store: {layout.left: "0", layout.vault.mode: hidden}, steps: [{dblclick: '.tab-bar [role=tab]'}, {sleep: 500}, {goto: /session/power-budget}, {sleep: 2500}, {rightclick: '.tab-bar [role=tab] >> nth=-1'}, {text: Split right}, {sleep: 2500}]}
+- {name: annotation, route: "/file?key=Pawn/Notes/Battery measurements.md", bare: true, size: [1100, 640], steps: [{click: 'text=nothing is published before that'}, {sleep: 1500}]}

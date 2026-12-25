@@ -262,3 +262,6 @@ obsidian-plugin/**/main.js.map
 # Pawn Portal (Vite build + deps)
 portal/dist/
 portal/node_modules/
+
+# Corrected transcript excerpts (pawn-diarize eval)
+.pawn-eval/

@@ -30,6 +30,7 @@ from pawn_core.vault import (
     VaultStat,
     VaultStore,
     is_encrypted_key,
+    is_self_key,
     is_obsidian_meta,
     normalize_vault_key,
     parse_frontmatter,
@@ -195,7 +196,7 @@ def index_stats(cfg: Any, store: VaultStore, stats: Iterable[VaultStat]) -> int:
     count = 0
     for stat in stats:
         key = normalize_vault_key(stat.key)
-        if not indexable_key(key):
+        if not indexable_key(key) or is_self_key(key, store.agent_root):
             continue
         kind = file_kind(key)
         if stat.size > _max_bytes(cfg) or kind in ("audio", "other"):
@@ -279,7 +280,10 @@ def reconcile(cfg: Any, store: Optional[VaultStore] = None) -> dict[str, int]:
     from pawn_server.core.portal_models import PortalDocEdit  # noqa: PLC0415
 
     everything = store.list_meta("")
-    stats = [s for s in everything if indexable_key(s.key)]
+    # The agent's own space never turns up in search (docs/PERSONA.md).
+    stats = [
+        s for s in everything if indexable_key(s.key) and not is_self_key(s.key, store.agent_root)
+    ]
     present = {s.key for s in everything}
     live = {s.key: s for s in stats}
     with _get_session(cfg.db_dsn) as db:

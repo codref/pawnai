@@ -534,8 +534,29 @@ export interface ChatStreamHandlers {
   onSkills?: (proposals: SkillProposalRef[]) => void;
   /** Workflow actions the agent ran or queued for your OK during the turn. */
   onWorkflows?: (actions: WorkflowActionRef[]) => void;
+  /** What Pawn learned about the user from this turn; comes last, after the answer. */
+  onLearned?: (facts: LearnedFact[]) => void;
   onError?: (message: string) => void;
   onDone?: (data: Record<string, unknown>) => void;
+}
+
+/** One change to "About me" (`context.learned`, POST /v1/portal/me/changes/{id}/undo). */
+export interface LearnedFact {
+  id: string;
+  op: "add" | "replace" | "remove";
+  section: string;
+  text: string;
+  old_text: string | null;
+  undone: boolean;
+}
+
+/** Pawn's own space (GET /v1/portal/self): readable, never editable. */
+export interface OwnSpace {
+  path: string;
+  enabled: boolean;
+  exists: boolean;
+  carry_chars: number;
+  entries: number;
 }
 
 // ── pulses ────────────────────────────────────────────────────────────────
@@ -3605,6 +3626,10 @@ export interface PortalApi {
   getSkillProposal(slug: string): Promise<SkillProposal>;
   approveSkillProposal(slug: string, sha256: string): Promise<SkillRow>;
   rejectSkillProposal(slug: string): Promise<{ slug: string; rejected: boolean }>;
+  // What Pawn learned about the user, and its own space (docs/PERSONA.md).
+  undoLearned(id: string): Promise<LearnedFact>;
+  ownSpace(): Promise<OwnSpace>;
+  resetOwnSpace(): Promise<{ archived: string | null }>;
   // Browser workflows (Settings → Skills → Workflows, chat confirm cards).
   approveWorkflow(slug: string, sha256: string): Promise<WorkflowRow>;
   patchWorkflow(slug: string, body: { autonomy?: SkillAutonomy; runs_on?: string; approved?: false }): Promise<WorkflowRow>;

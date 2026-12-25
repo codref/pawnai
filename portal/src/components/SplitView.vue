@@ -60,7 +60,7 @@ function equalize(idx: number): void {
 </script>
 
 <template>
-  <GroupView v-if="node.type === 'group'" :group-id="node.id" class="split-fill" />
+  <GroupView v-if="node.type === 'group'" :key="node.id" :group-id="node.id" class="split-fill" />
   <div v-else ref="box" class="split" :class="`split-${node.dir}`">
     <template v-for="(child, i) in node.children" :key="child.type === 'group' ? child.id : child.id">
       <div class="split-cell" :style="{ flex: `${node.sizes[i] ?? 1} 1 0` }">

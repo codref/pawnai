@@ -1,0 +1,11 @@
+[
+  {"day": 0, "start": "09:30", "end": "10:00", "title": "Contract call with Ines Duarte", "attendees": ["Ines Duarte", "Nora Vance"], "location": "Video call", "topics": ["hiring"], "focus": true},
+  {"day": 0, "start": "11:00", "end": "11:45", "title": "Radio test dry run", "attendees": ["Theo Marsh", "Priya Raman", "Nora Vance"], "location": "Lab", "topics": ["certification"]},
+  {"day": 0, "start": "14:00", "end": "15:00", "title": "Launch checklist review", "attendees": ["Jonas Weber", "Sam Okafor", "Elena Costa", "Nora Vance"], "location": "Meeting room", "topics": ["launch"], "focus": true},
+  {"day": 0, "start": "16:30", "end": "17:00", "title": "Ruth Halden: quote for forty hubs", "attendees": ["Ruth Halden", "Sam Okafor", "Nora Vance"], "location": "Phone", "topics": ["halden"]},
+  {"day": 1, "start": "10:00", "end": "10:30", "title": "Assembler: battery connector", "attendees": ["Jonas Weber", "Theo Marsh"], "location": "Phone", "topics": ["quality"]},
+  {"day": 1, "start": "15:00", "end": "15:45", "title": "Product page review", "attendees": ["Elena Costa", "Sam Okafor", "Nora Vance"], "location": "Meeting room", "topics": ["launch"]},
+  {"day": 4, "start": "09:30", "end": "10:00", "title": "Weekly team sync", "attendees": ["Theo Marsh", "Priya Raman", "Jonas Weber", "Sam Okafor", "Nora Vance"], "location": "Meeting room", "topics": []},
+  {"day": 5, "start": "14:00", "end": "14:30", "title": "Brightwater: tooling kickoff", "attendees": ["Jonas Weber", "Nora Vance"], "location": "Video call", "topics": ["enclosure"]},
+  {"day": 6, "start": "11:00", "end": "12:00", "title": "Halden Gardens visit", "attendees": ["Ruth Halden", "Elena Costa", "Nora Vance"], "location": "Halden Gardens", "topics": ["halden"]}
+]

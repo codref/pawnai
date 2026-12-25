@@ -103,6 +103,8 @@ def build_sallm_agent(
 
     Resume = same ``state_dir`` + same ``conversation_id``.
     """
+    from pawn_agent.core import persona  # noqa: PLC0415
+
     state_dir = resolve_state_dir(cfg)
     state_dir.mkdir(parents=True, exist_ok=True)
 
@@ -141,6 +143,10 @@ def build_sallm_agent(
         ),
         skills=voice.skills() if voice is not None else build_pawn_skills(),
         system=_system_extra(voice),
+        # The core only; SallmChatSession sets the turn's audience before asking.
+        identity=persona.block(cfg, persona.LOCKED),
+        # Facts are extracted after the answer is delivered (registry).
+        extract_mode="queue",
         state_path=state_dir / "state.db",
         vector_path=state_dir / "vectors",
         session_id=conversation_id,

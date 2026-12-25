@@ -25,6 +25,7 @@ from pawn_agent.utils.db import _get_session
 from pawn_core.vault import (
     VaultNotFound,
     is_encrypted_key,
+    is_self_key,
     is_obsidian_meta,
     normalize_vault_key,
     parse_frontmatter,
@@ -167,12 +168,25 @@ def build_chat(cfg: Any, ref: str, options: dict[str, Any]) -> dict[str, Any]:
 # ── vault file ───────────────────────────────────────────────────────────────
 
 
+def _is_private(cfg: Any, key: str) -> bool:
+    """``About me.md`` (its draft too) and the agent's own space (docs/PERSONA.md)."""
+    from pawn_agent.core import about_me, about_me_seed  # noqa: PLC0415
+
+    root = about_me.note_key(cfg).rsplit("/", 1)[0]
+    return is_self_key(key, root) or key.lower() in {
+        about_me.note_key(cfg).lower(),
+        about_me_seed.draft_key(cfg).lower(),
+    }
+
+
 def build_file(cfg: Any, ref: str, options: dict[str, Any]) -> dict[str, Any]:
     key = normalize_vault_key(ref)
     if not key or not visible_key(key):
         raise NotShareable("this file cannot be shared")
     if is_encrypted_key(key):
         raise NotShareable("encrypted notes cannot be shared")
+    if _is_private(cfg, key):
+        raise NotShareable("what Pawn knows about you, and its own notes, are never shared")
     store = _store(cfg)
     if store.stat(key) is None:
         raise SourceGone(key)

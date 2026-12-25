@@ -1379,6 +1379,7 @@ class PortalMirrorHooks:
         self.chat_id = chat_id
         self.body = body
         self.context = context
+        self.answer_id: Optional[str] = None
 
     def _append(self, role: str, content: str, **extra: Any) -> PortalMessage:
         with _get_session(self.cfg.db_dsn) as db:
@@ -1434,6 +1435,7 @@ class PortalMirrorHooks:
             run_id=run_id,
             model=(self.body.model or "").strip() or _background_model(self.cfg),
         )
+        self.answer_id = msg.id
         events: list[tuple[str, dict]] = [
             ("message", {"id": msg.id, "seq": msg.seq, "role": "assistant", "model": msg.model})
         ]
@@ -1447,6 +1449,18 @@ class PortalMirrorHooks:
         if update:
             events.append(("chat", update))
         return events
+
+    async def on_learned(self, facts: list[dict]) -> None:
+        """Keep the turn's "Learned" chip with the answer."""
+
+        def _store_facts() -> None:
+            with _get_session(self.cfg.db_dsn) as db:
+                msg = db.get(PortalMessage, self.answer_id)
+                if msg is not None:
+                    msg.context = {**(msg.context or {}), "learned": facts}
+
+        if self.answer_id:
+            await asyncio.to_thread(_store_facts)
 
 
 _AUTONAME_TIMEOUT = 20.0

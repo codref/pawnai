@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 SLASH_HELP = (
     "Supported slash commands: /idea <line>, /event <title> [when], "
     "/research <question or URL>, "
-    "/goal <line>, /goal apply, /park <line>, /goals, /inbox, "
+    "/goal <line>, /goal apply, /park <line>, /goals, /inbox, /me, /remember <fact>, "
     "/model [id|reset], /stats, /reset, /exit, /quit. "
     "Triage an inbox item with todo, file, task, delete, ignore, or later plus its id."
 )
@@ -39,6 +39,11 @@ _EVENT_USAGE = (
 _GOAL_USAGE = (
     "Usage: /goal <one line>\n"
     "Writes an Active thread in Goals.md. /goal apply writes the latest proposal."
+)
+_REMEMBER_USAGE = (
+    "Usage: /remember <one fact about you>\n"
+    "Example: /remember I am allergic to nuts\n"
+    "/me shows everything Pawn knows about you."
 )
 _PARK_USAGE = "Usage: /park <one line>\nAdds a Parked thread in Goals.md."
 _RESEARCH_USAGE = (
@@ -124,6 +129,14 @@ def classify_chat_text(text: str, *, triage: bool = False) -> _Directive:
             return _Directive("usage", _PARK_USAGE)
         return _Directive("direct", command="park", arg=park)
 
+    fact = _command_arg(raw, "/remember")
+    if fact is not None:
+        if not fact:
+            return _Directive("usage", _REMEMBER_USAGE)
+        return _Directive("direct", command="remember", arg=fact)
+
+    if raw.lower() == "/me":
+        return _Directive("direct", command="me")
     if raw.lower() == "/goals":
         return _Directive("direct", command="goals")
     if raw.lower() == "/inbox":
@@ -325,6 +338,12 @@ def _run_direct(cfg: AgentConfig, directive: _Directive, *, store: Any) -> str:
         return _list_goals(cfg, store)
     if directive.command == "inbox":
         return _list_inbox(cfg)
+    if directive.command in {"me", "remember"}:
+        from pawn_agent.core import about_me  # noqa: PLC0415
+
+        if directive.command == "me":
+            return about_me.show(cfg, store=store)
+        return about_me.remember(cfg, directive.arg, source="slash", store=store)
     return "Error: unknown command."
 
 

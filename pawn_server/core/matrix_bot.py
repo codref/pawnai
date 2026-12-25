@@ -39,6 +39,13 @@ def conversation_id(room_id: str) -> str:
     return f"matrix:{room_id}"
 
 
+def room_audience(member_count: int) -> Optional[str]:
+    """In a room with other people the agent says and learns nothing about the user."""
+    from pawn_agent.core.persona import LOCKED  # noqa: PLC0415
+
+    return None if is_direct_room(member_count) else LOCKED
+
+
 def is_direct_room(member_count: int) -> bool:
     """Heuristic: 1–2 members ≈ DM; larger rooms need the command prefix."""
     return member_count <= 2
@@ -999,12 +1006,24 @@ def _register_callbacks(client: Any, cfg: Any, registry: Any) -> None:
                 prompt=prompt,
                 session_id=session_id,
                 source="matrix",
+                audience=room_audience(room.member_count),
                 pin_skill=pin_skill,
                 on_progress=(
                     progress.on_progress if getattr(mb, "progress_updates", True) else None
                 ),
             )
             await progress.finish(result.response or "(empty reply)")
+            if room_audience(room.member_count) is None:
+                from pawn_agent.core import about_me
+
+                about_me.learn_later(
+                    cfg,
+                    prompt,
+                    source="matrix",
+                    conversation=session_id,
+                    run_id=result.run_id,
+                    model=result.model,
+                )
         except Exception:
             logger.exception("Matrix agent turn failed room=%s", room.room_id)
             if progress is not None:
@@ -1064,6 +1083,7 @@ def _register_callbacks(client: Any, cfg: Any, registry: Any) -> None:
                 prompt=prompt,
                 session_id=session_id,
                 source="matrix",
+                audience=room_audience(room.member_count),
                 on_progress=(
                     progress.on_progress if getattr(mb, "progress_updates", True) else None
                 ),

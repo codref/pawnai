@@ -12,12 +12,14 @@ Write guards (enforced here, not left to the model):
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import json
 import logging
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Optional
@@ -127,6 +129,48 @@ _ENVELOPE_FIELDS = ("salt", "iv", "ct")
 def is_encrypted_key(key: str) -> bool:
     """True for a note stored as a client-side encrypted envelope."""
     return normalize_vault_key(key).lower().endswith(ENCRYPTED_SUFFIX)
+
+
+# Notes with one writer. ``Self.md`` and ``Self/`` belong to the agent
+# (pawn_agent/core/self_space.py): nobody else writes them, the portal included.
+# Keys added by :func:`protect_key` are closed only in this process (CliTools
+# close "About me.md", so note_write cannot rewrite the user's profile).
+_owner: contextvars.ContextVar[bool] = contextvars.ContextVar("vault_owner_writes", default=False)
+_protected: set[str] = set()
+
+
+@contextlib.contextmanager
+def owner_writes() -> Iterator[None]:
+    """Writes inside may touch single-writer notes (only their own module uses this)."""
+    token = _owner.set(True)
+    try:
+        yield
+    finally:
+        _owner.reset(token)
+
+
+def protect_key(relative: str) -> None:
+    """Close ``{agent_root}/{relative}`` to ordinary writes in this process."""
+    _protected.add(normalize_vault_key(relative).lower())
+
+
+def is_self_key(key: str, agent_root: str = "Pawn") -> bool:
+    """True for the agent's own space: ``{agent_root}/Self.md`` and ``Self/``."""
+    k = normalize_vault_key(key).lower()
+    root = (normalize_vault_key(agent_root).rstrip("/") or "Pawn").lower()
+    return k == f"{root}/self.md" or k.startswith(f"{root}/self/")
+
+
+def _assert_owner(key: str, agent_root: str) -> None:
+    if _owner.get():
+        return
+    if is_self_key(key, agent_root):
+        raise VaultWriteDenied(
+            f"{key!r} is the agent's own space: you can read it, and reset it in Settings"
+        )
+    root = (normalize_vault_key(agent_root).rstrip("/") or "Pawn").lower()
+    if normalize_vault_key(key).lower().removeprefix(f"{root}/") in _protected:
+        raise VaultWriteDenied(f"{key!r} has its own tool: use about_me")
 
 
 def is_encrypted_envelope(text: str) -> bool:
@@ -255,6 +299,7 @@ class VaultStore:
         k = normalize_vault_key(key)
         if not k:
             raise VaultWriteDenied("empty vault key")
+        _assert_owner(k, self.agent_root)
         if is_obsidian_meta(k):
             raise VaultWriteDenied("writes under .obsidian/ are forbidden")
         if is_under_agent_root(k, self.agent_root):
@@ -404,6 +449,7 @@ class VaultStore:
     ) -> VaultStat:
         """Put *body* at *key*. Returns the resulting :class:`VaultStat`."""
         k = normalize_vault_key(key)
+        _assert_owner(k, self.agent_root)
         if is_encrypted_key(k) and not is_encrypted_envelope(body):
             raise VaultWriteDenied(f"{k!r} is an encrypted note: only the portal can write it")
         if not skip_guards:
@@ -446,6 +492,7 @@ class VaultStore:
     ) -> VaultStat:
         """Put binary *data* at *key* (attachments). Only allowed under the agent root."""
         k = normalize_vault_key(key)
+        _assert_owner(k, self.agent_root)
         if not k or is_obsidian_meta(k) or not is_under_agent_root(k, self.agent_root):
             raise VaultWriteDenied(f"binary writes are only allowed under {self.agent_root}/")
         if is_encrypted_key(k) and not is_encrypted_envelope(data.decode("utf-8", "replace")):
@@ -476,6 +523,7 @@ class VaultStore:
         import os  # noqa: PLC0415
 
         k = normalize_vault_key(key)
+        _assert_owner(k, self.agent_root)
         if not k or is_obsidian_meta(k) or not is_under_agent_root(k, self.agent_root):
             raise VaultWriteDenied(f"binary writes are only allowed under {self.agent_root}/")
         if is_encrypted_key(k):
@@ -610,6 +658,7 @@ class VaultStore:
     def delete(self, key: str) -> None:
         """Delete a key (agent_root only)."""
         k = normalize_vault_key(key)
+        _assert_owner(k, self.agent_root)
         if not is_under_agent_root(k, self.agent_root):
             raise VaultWriteDenied(f"delete denied outside {self.agent_root}/: {k!r}")
         if is_obsidian_meta(k):

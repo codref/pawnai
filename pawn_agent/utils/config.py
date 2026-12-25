@@ -203,11 +203,34 @@ class SallmSection(BaseModel):
     embedding_api_base: str = "http://localhost:11434"
 
 
+class AboutMeConfig(BaseModel):
+    """``agent.about_me`` — what the agent knows about the user (docs/PERSONA.md)."""
+
+    enabled: bool = True
+    # Learn from the user's own chat messages; off keeps the note but adds nothing.
+    learn: bool = True
+    # Share of the note that enters every prompt (~4 characters per token).
+    prompt_chars: int = Field(default=2400, ge=200, le=12000)
+
+
+class SelfSpaceConfig(BaseModel):
+    """``agent.self_space`` — the agent's own note, ``{agent_root}/Self.md``."""
+
+    # Off = paused: nothing is written and the carried part leaves the prompt.
+    enabled: bool = True
+    carry_chars: int = Field(default=1500, ge=0, le=6000)
+    # Past this size older text moves to ``Self/{year-month}.md``.
+    max_chars: int = Field(default=24000, ge=2000, le=200000)
+
+
 class AgentSection(BaseModel):
     """Top-level ``agent:`` section."""
 
     name: str = "Bob"
+    # Persona file; empty = the packaged pawn_agent/persona/core.md.
     anima: Optional[str] = None
+    about_me: AboutMeConfig = Field(default_factory=AboutMeConfig)
+    self_space: SelfSpaceConfig = Field(default_factory=SelfSpaceConfig)
     strip_thinking: bool = True
     # Directory of user-owned compiled profiles. Relative paths resolve from cwd.
     profiles_dir: Optional[str] = None
@@ -1078,6 +1101,7 @@ class EmergenceConfig(BaseModel):
             "provocations",
             "task_proposals",
             "importance",
+            "self_reflection",
         ]
     )
     # Morning brief.
