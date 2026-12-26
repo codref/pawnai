@@ -42,6 +42,32 @@ $R demo/shots/clips.py                                         # films the brows
 Neither build empties its folder: remove `static/demo/` by hand before the last build of a release.
 Pawn's own browser for the demo: `../.venv/bin/python run.py pawn-server browser setup`.
 
+The Linux assistant is photographed as a separate copy with its own settings, never the one you use:
+
+```bash
+A=~/.local/share/pawn-demo/assistant && mkdir -p $A && cd $A
+git clone https://github.com/codref/pawnai-assistant && git clone https://github.com/codref/pawn-queue
+make -C pawnai-assistant setup config                          # then back to this folder
+$R demo/shots/assistant.py prepare                             # settings, a virtual microphone, registration
+$A/serve.sh                                                    # another terminal
+$R demo/shots/assistant.py                                     # the pictures; or name some of them
+$R demo/shots/assistant.py film                                # the clip
+$R demo/shots/assistant.py remove                              # takes the virtual microphone away
+```
+
+What it hears is spoken by the demo server and played into the virtual microphone. The answers are the
+model's own: a take whose answer is wrong stops, and you run it again.
+
+The Android assistant is photographed on a real phone (USB debugging on, the app installed), in a second,
+empty Android user, so nothing of the owner's is opened:
+
+```bash
+$R demo/shots/phone.py open                                    # the extra user, the app, the demo server on the cable
+$R demo/shots/phone.py ui                                      # what is on the screen; also tap, type, swipe, back
+$R demo/shots/phone.py shot phone-console                      # one picture
+$R demo/shots/phone.py close                                   # removes the extra user again
+```
+
 - `story/`: people, meeting scripts, notes, calendar, chats. All dates are relative to today.
 - `seed_sessions.py correct`: the diarizer merges some of the synthetic voices. Four meetings are
   corrected from the script; do not use them for screenshots of the transcript itself.

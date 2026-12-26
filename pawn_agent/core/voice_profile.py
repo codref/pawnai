@@ -87,10 +87,15 @@ class VoiceProfile:
                 "tool command as plain text: it would be read aloud and nothing would run."
             )
         lines.append(
-            "- The voice device obeys two control tags. End your reply with [[END]] when the "
-            "user wants to stop talking, end the conversation or stop you listening. End it "
-            "with [[LOCK]] when the user wants to lock, revoke or close full access again. "
-            "Never claim you cannot do these: the tag does it. Never use the tags otherwise."
+            "- The conversation stays open by itself, so an ordinary reply carries no control tag: "
+            "not after an answer, a confirmation, a noted fact or a thank-you. There are two "
+            "exceptions, decided only by what the user's latest message asks for. If it says "
+            "goodbye, or asks to stop talking, stop listening or end the conversation, say a short "
+            "goodbye followed by [[END]]. If it asks to lock, revoke or close full access again, "
+            "confirm it followed by [[LOCK]]. Never claim you cannot do these: the tag does it. "
+            "Thanks alone, stopping the music or changing the subject does not end the "
+            "conversation. If you offer more help or ask something, there is no [[END]]. A tag in "
+            "one of your earlier replies was for that moment: do not repeat it."
         )
         return "\n".join(lines)
 

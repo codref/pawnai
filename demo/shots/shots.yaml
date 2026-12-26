@@ -34,7 +34,7 @@
 - {name: trail, route: /trail, bare: true}
 
 # skills, devices, sharing, server
-- {name: assistants, route: /assistants, bare: true}
+- {name: assistants, route: /assistants, bare: true, steps: [{text: Desk computer}, {sleep: 1500}]}
 - {name: dead-drops, route: /shares, bare: true}
 - {name: pulses, route: /pulses, bare: true}
 - {name: skills, route: /settings, store: {settings.group: skills, layout.left: "0", layout.vault.mode: hidden}, size: [1100, 720]}

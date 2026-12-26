@@ -135,6 +135,15 @@ def test_extract_controls() -> None:
     assert "[[END]]" in VoiceProfile().system_extra()
 
 
+def test_control_tags_are_the_exception_in_both_access_modes() -> None:
+    # The old wording made models end ordinary answers ("thanks", "remember that…") with [[END]].
+    for access in ("chat", "full"):
+        text = VoiceProfile(access=access).system_extra()
+        assert "an ordinary reply carries no control tag" in text
+        assert "latest message" in text
+        assert "[[END]]" in text and "[[LOCK]]" in text
+
+
 def test_voice_answer_body_never_returns_the_tool_trail() -> None:
     from pawn_agent.core.voice_profile import voice_answer_body
 

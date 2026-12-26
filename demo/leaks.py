@@ -16,8 +16,15 @@ from urllib.parse import urlparse
 
 REPO = Path(__file__).resolve().parent.parent
 FIXED = ("codref", "davide", "pawnai.yaml", "/home/", "vnd.", "192.168.", "10.0.0.")
-# Fine on the built site: the portal names its settings file, and the agent library is public there.
-SITE_OK = ("pawnai.yaml", "https://github.com/codref/sallm-agent")
+# Fine on the built site: the portal names its settings file, and these repositories are public there.
+SITE_OK = (
+    "pawnai.yaml",
+    "https://github.com/codref/sallm-agent",
+    # The longer address first: find() removes these one after the other.
+    "https://github.com/codref/pawnai-assistant-android",
+    "https://github.com/codref/pawnai-assistant",
+    "https://github.com/codref/pawn-queue",
+)
 HARMLESS = {"localhost", "127.0.0.1", "0.0.0.0", "user", "pawn", "ollama", "none", "admin", "true", "false", "demo", "root"}
 
 

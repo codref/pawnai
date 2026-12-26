@@ -265,3 +265,5 @@ portal/node_modules/
 
 # Corrected transcript excerpts (pawn-diarize eval)
 .pawn-eval/
+
+.sallm.before-upgrade
