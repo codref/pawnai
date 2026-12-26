@@ -133,9 +133,13 @@ class AgentProviderConfig(BaseModel):
 
 
 class ProviderModelConfig(BaseModel):
-    """One compiled profile offered by a provider."""
+    """One compiled profile offered by a provider.
 
-    profile: str
+    With ``fetch_models`` on the provider, an entry only overrides what the
+    server reports for that model, and ``profile`` may be left out.
+    """
+
+    profile: str = ""
     # Wins over the profile ``target_model`` when set.
     model: Optional[str] = None
     # Chat turns may attach images only when this is true.
@@ -163,6 +167,11 @@ class LlmProviderConfig(BaseModel):
     reasoning: Optional[str] = None
     # OpenRouter provider route: balanced, nitro, floor, or exacto.
     route: Optional[str] = None
+    # Offer every chat model the server has installed (Sallama, Ollama, or any
+    # server with /v1/models). ``models`` then only holds per-model overrides.
+    fetch_models: bool = False
+    # sallm profile for fetched models. Empty uses ``agent.sallm.profile``.
+    profile: Optional[str] = None
     models: list[ProviderModelConfig] = Field(default_factory=list)
 
 
@@ -237,6 +246,8 @@ class AgentSection(BaseModel):
     # Catalog id (``provider@model``) for turns that do not name a model.
     default: Optional[str] = None
     providers: dict[str, LlmProviderConfig] = Field(default_factory=dict)
+    # Catalog ids left out of the model pickers. They still run when named.
+    hidden_models: list[str] = Field(default_factory=list)
     openai: Optional[AgentProviderConfig] = None
     anthropic: Optional[AgentProviderConfig] = None
     google: Optional[AgentProviderConfig] = None
@@ -1227,6 +1238,7 @@ class AgentConfig(PawnConfig):
 
     _selection_override: Optional[Any] = PrivateAttr(default=None)
     _catalog_cache: Optional[list] = PrivateAttr(default=None)
+    _catalog_revision: int = PrivateAttr(default=-1)
 
     agent: AgentSection = Field(default_factory=AgentSection)
     api: ApiSection = Field(default_factory=ApiSection)
@@ -1558,6 +1570,12 @@ def load_config(config_path: Optional[str] = None) -> AgentConfig:
         cfg = build_config(overrides)
     from pawn_agent.utils.model_catalog import catalog_entries  # noqa: PLC0415
 
+    if any(p.fetch_models for p in cfg.agent.providers.values()):
+        from pawn_agent.utils.model_discovery import refresh  # noqa: PLC0415
+
+        # A CliTool inside a turn reuses the list its parent process fetched.
+        in_turn = bool(os.environ.get("PAWN_PARENT_RUN_ID"))
+        refresh(cfg, max_age=float("inf") if in_turn else 600.0)
     catalog_entries(cfg)
     logging.basicConfig(
         level=cfg.logging.level.upper(),

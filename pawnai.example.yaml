@@ -192,6 +192,10 @@ agent:
     ollama:
       base_url: http://localhost:11434/v1
       api_key: ollama
+      # Offer every chat model installed on this Sallama / Ollama server. The
+      # models: list below then only holds overrides and may be left out.
+      # fetch_models: true
+      # profile: large.yaml   # sallm profile of the fetched models
       models:
         # model: overrides target_model inside the profile file.
         # large.yaml is the packaged fallback; point profile at a tuned file.

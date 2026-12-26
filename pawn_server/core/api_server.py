@@ -1238,9 +1238,11 @@ async def chat_completions(
 
 @app.get("/v1/pawn/models", dependencies=[Depends(_require_token)])
 async def list_pawn_models(cfg: Any = Depends(_get_cfg)) -> dict:
-    """Selectable catalog ids for the Pawn plugin. No credentials."""
+    """Selectable catalog ids for the model pickers. No credentials."""
     from pawn_agent.utils.model_catalog import public_catalog  # noqa: PLC0415
+    from pawn_agent.utils.model_discovery import refresh  # noqa: PLC0415
 
+    await asyncio.to_thread(refresh, cfg)
     return public_catalog(cfg)
 
 

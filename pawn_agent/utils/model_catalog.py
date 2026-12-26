@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Optional, cast
 
 from pawn_agent.profiles import load_compiled_profile, resolve_profile_path
+from pawn_agent.utils import model_discovery
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +72,12 @@ class CatalogEntry:
     price_input: Optional[float] = None
     price_output: Optional[float] = None
     native_tools: Optional[bool] = None
+    # Listed by the model server rather than by pawnai.yaml.
+    fetched: bool = False
+    # Named in the config, but the server that should have it does not.
+    missing: bool = False
+    # Parameter size, quantization, context window and disk size, when known.
+    details: Optional[dict[str, Any]] = None
 
     def selection(self) -> ModelSelection:
         return ModelSelection(
@@ -266,13 +273,18 @@ def profiles_directory(cfg: Any) -> Optional[Path]:
 
 
 def catalog_entries(cfg: Any) -> list[CatalogEntry]:
-    """Return the model catalog, building and caching it on *cfg*."""
+    """Return the model catalog, building and caching it on *cfg*.
+
+    Rebuilt when a model server reported a different list since. No network here.
+    """
     cached = getattr(cfg, "_catalog_cache", None)
-    if cached is not None:
+    revision = model_discovery.revision()
+    if cached is not None and getattr(cfg, "_catalog_revision", revision) == revision:
         return cast(list[CatalogEntry], cached)
     built = _build_catalog(cfg)
     try:
         cfg._catalog_cache = built
+        cfg._catalog_revision = revision
     except Exception:
         logger.debug("model catalog cache skipped", exc_info=True)
     return built
@@ -306,28 +318,63 @@ def catalog_model_or_none(cfg: Any, raw: Optional[str]) -> Optional[str]:
     return None
 
 
-def public_catalog(cfg: Any) -> dict[str, Any]:
-    """Model list safe to send to the plugin (no credentials)."""
+def public_catalog(cfg: Any, *, include_hidden: bool = False) -> dict[str, Any]:
+    """Model list safe to send to clients (no credentials).
+
+    Pickers get it without the hidden models and the ones missing from their
+    server; the default model always stays. Settings asks for all of them.
+    """
     entries = catalog_entries(cfg)
     default_id = default_selection(cfg).catalog_id
     background = get_background_model(cfg) or default_id
+    hidden = set(getattr(cfg.agent, "hidden_models", None) or [])
     # The Settings / ``/model`` choice is the default for clients too; the
     # yaml ``agent.default`` only seeds it.
     return {
         "default": background,
         "configured_default": default_id,
         "background": background,
-        "models": [_public_model(entry) for entry in entries],
+        "models": [
+            _public_model(entry, hidden=entry.id in hidden)
+            for entry in entries
+            if include_hidden or entry.id == background or not (entry.missing or entry.id in hidden)
+        ],
+        "providers": _public_providers(cfg, entries),
     }
 
 
-def _public_model(entry: CatalogEntry) -> dict[str, Any]:
+def _public_providers(cfg: Any, entries: list[CatalogEntry]) -> list[dict[str, Any]]:
+    """Each provider with the server behind it (``sallama``, ``ollama`` or None)."""
+    configured = getattr(cfg.agent, "providers", None) or {}
+    out: list[dict[str, Any]] = []
+    for name in dict.fromkeys(entry.provider for entry in entries):
+        provider = configured.get(name)
+        base = getattr(provider, "base_url", None)
+        found = model_discovery.record(cfg, base) if base else {}
+        out.append(
+            {
+                "id": name,
+                "backend": found.get("backend"),
+                "local": model_discovery.is_local(base),
+                "fetch_models": bool(getattr(provider, "fetch_models", False)),
+                "online": found.get("online"),
+            }
+        )
+    return out
+
+
+def _public_model(entry: CatalogEntry, *, hidden: bool = False) -> dict[str, Any]:
     item: dict[str, Any] = {
         "id": entry.id,
         "provider": entry.provider,
         "model": entry.model,
         "vision": bool(entry.vision),
     }
+    for key, on in (("hidden", hidden), ("missing", entry.missing), ("fetched", entry.fetched)):
+        if on:
+            item[key] = True
+    if entry.details:
+        item["details"] = entry.details
     if _is_openrouter(entry.api_base):
         efforts = openrouter_reasoning_efforts(entry.model)
         default = entry.reasoning or "low"
@@ -466,7 +513,12 @@ def format_model_status(cfg: Any) -> str:
         "Models:",
     ]
     if entries:
-        lines.extend(f"- {entry.id}" + (" (vision)" if entry.vision else "") for entry in entries)
+        hidden = set(getattr(cfg.agent, "hidden_models", None) or [])
+        lines.extend(
+            f"- {entry.id}" + (" (vision)" if entry.vision else "")
+            for entry in entries
+            if entry.id == background or not (entry.missing or entry.id in hidden)
+        )
     else:
         lines.append("- (none)")
     lines.append("")
@@ -506,14 +558,39 @@ def _catalog_from_providers(cfg: Any, providers: dict[str, Any]) -> list[Catalog
         if not name or "@" in name:
             raise ValueError(f"provider name must not contain '@': {provider_name!r}")
         models = getattr(provider, "models", None) or []
-        if not models:
-            raise ValueError(f"provider {name!r} has no model profiles")
+        base_url = getattr(provider, "base_url", None)
+        fetch = bool(getattr(provider, "fetch_models", False))
+        if not models and not fetch:
+            if not base_url:
+                # Left in the portal overrides after the provider was removed from yaml.
+                logger.warning("ignoring empty provider %r", name)
+                continue
+            raise ValueError(
+                f"provider {name!r} has no model profiles; list some or set fetch_models: true"
+            )
+        found = model_discovery.record(cfg, base_url) if fetch else {}
+        installed = {_tagged(m["name"]): m for m in model_discovery.chat_models(found)}
+        fallback = (
+            (getattr(provider, "profile", None) or "").strip()
+            or (getattr(cfg.agent.sallm, "profile", None) or "").strip()
+            or "large.yaml"
+        )
+        shared: dict[str, Any] = {
+            "provider": name,
+            "api_base": normalize_openai_base_url(base_url),
+            "api_key": getattr(provider, "api_key", None),
+            "user_agent": (getattr(provider, "user_agent", None) or "").strip() or None,
+            "reasoning": _choice(getattr(provider, "reasoning", None), _REASONING, "reasoning"),
+            "route": _choice(getattr(provider, "route", None), _ROUTES, "route"),
+        }
         for item in models:
             profile_raw = (getattr(item, "profile", None) or "").strip()
-            if not profile_raw:
-                raise ValueError(f"provider {name!r} has a model entry without a profile")
-            resolved = _resolve_required(cfg, profile_raw)
             explicit = (getattr(item, "model", None) or "").strip()
+            if not profile_raw:
+                if not (fetch and explicit):
+                    raise ValueError(f"provider {name!r} has a model entry without a profile")
+                profile_raw = fallback
+            resolved = _resolve_required(cfg, profile_raw)
             model_name = explicit or _target_model(resolved)
             if not model_name:
                 raise ValueError(
@@ -525,30 +602,72 @@ def _catalog_from_providers(cfg: Any, providers: dict[str, Any]) -> list[Catalog
                     f"duplicate model id {catalog_id!r} ({seen[catalog_id]} and {profile_raw})"
                 )
             seen[catalog_id] = profile_raw
+            server = installed.pop(_tagged(model_name), None)
+            given: set[str] = getattr(item, "model_fields_set", set())
+            vision = bool(getattr(item, "vision", False))
+            tools = getattr(item, "native_tools", None)
+            if server is not None:
+                vision = vision if "vision" in given else _sees(server)
+                if "native_tools" not in given:
+                    tools = model_discovery.native_tools(server)
             entries.append(
                 CatalogEntry(
                     id=catalog_id,
-                    provider=name,
                     model=model_name,
                     profile=str(resolved),
-                    api_base=normalize_openai_base_url(getattr(provider, "base_url", None)),
-                    api_key=getattr(provider, "api_key", None),
-                    user_agent=(getattr(provider, "user_agent", None) or "").strip() or None,
-                    reasoning=_choice(
-                        getattr(provider, "reasoning", None),
-                        _REASONING,
-                        "reasoning",
-                    ),
-                    route=_choice(getattr(provider, "route", None), _ROUTES, "route"),
-                    vision=bool(getattr(item, "vision", False)),
+                    vision=vision,
                     price_input=getattr(item, "price_input", None),
                     price_output=getattr(item, "price_output", None),
-                    native_tools=getattr(item, "native_tools", None),
+                    native_tools=tools,
+                    missing=server is None and bool(found.get("models")),
+                    details=_details(server),
+                    **shared,
+                )
+            )
+        if not fetch:
+            continue
+        # The default keeps working before the server has answered for the first time.
+        want = (getattr(cfg.agent, "default", None) or "").strip()
+        if want.startswith(f"{name}@") and want not in seen:
+            wanted = want.split("@", 1)[1]
+            server = installed.get(_tagged(wanted)) or {"missing": bool(found.get("models"))}
+            installed[_tagged(wanted)] = {**server, "name": wanted}
+        for server in installed.values():
+            catalog_id = f"{name}@{server['name']}"
+            seen[catalog_id] = fallback
+            entries.append(
+                CatalogEntry(
+                    id=catalog_id,
+                    model=server["name"],
+                    profile=str(_resolve_required(cfg, fallback)),
+                    vision=_sees(server),
+                    native_tools=model_discovery.native_tools(server),
+                    fetched=True,
+                    missing=bool(server.get("missing")),
+                    details=_details(server),
+                    **shared,
                 )
             )
     if not entries:
-        raise ValueError("agent.providers is set but contains no models")
+        raise ValueError(
+            "agent.providers is set but contains no models "
+            "(with fetch_models, set agent.default or start the model server)"
+        )
     return entries
+
+
+def _tagged(name: str) -> str:
+    """``gemma4`` and ``gemma4:latest`` are the same model."""
+    return name if ":" in name.rsplit("/", 1)[-1] else f"{name}:latest"
+
+
+def _sees(server: dict[str, Any]) -> bool:
+    return "vision" in (server.get("capabilities") or [])
+
+
+def _details(server: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    keys = ("parameter_size", "quantization", "context_window", "size")
+    return {k: server[k] for k in keys if server.get(k)} or None if server else None
 
 
 def _legacy_entry(cfg: Any) -> Optional[CatalogEntry]:

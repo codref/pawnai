@@ -121,6 +121,7 @@ import {
   type PulseSubscribe,
   type PulseSubscription,
   type MessageCreate,
+  type CatalogPatch,
   type ModelCatalog,
   type PortalApi,
   type ReindexResult,
@@ -485,22 +486,35 @@ const MOCK_FIELDS: Omit<SettingField, "value" | "running" | "source" | "yaml_val
   },
 ];
 
+const mockHidden = new Set<string>(["ollama@medgemma2:26b"]);
+let mockFetch = true;
+
 function mockCatalog(): ModelCatalog {
+  const fetched: ModelCatalog["models"] = [
+    { id: "ollama@bonsai-2:9b", provider: "ollama", model: "bonsai-2:9b", vision: true, fetched: true, details: { parameter_size: "9.0B", quantization: "Q2_0", context_window: 32768, size: 3_180_879_995 } },
+    { id: "ollama@medgemma2:26b", provider: "ollama", model: "medgemma2:26b", vision: true, fetched: true, details: { parameter_size: "25.2B", quantization: "Q4_K_M", context_window: 32768, size: 18_740_726_008 } },
+  ];
+  const models: ModelCatalog["models"] = [
+    { id: "ollama@gemma4:4b", provider: "ollama", model: "gemma4:4b", vision: true },
+    ...(mockFetch ? fetched : []),
+    {
+      id: "openrouter@qwen3-235b",
+      provider: "openrouter",
+      model: "qwen3-235b",
+      reasoning: ["none", "low", "medium", "high"],
+      reasoning_default: "low",
+      routes: ["balanced", "nitro", "floor"],
+      route_default: "balanced",
+    },
+    { id: "openrouter@claude-sonnet", provider: "openrouter", model: "claude-sonnet", vision: true, reasoning: ["low", "medium", "high"], reasoning_default: "medium" },
+  ];
   return {
     default: "ollama@gemma4:4b",
     background: "ollama@gemma4:4b",
-    models: [
-      { id: "ollama@gemma4:4b", provider: "ollama", model: "gemma4:4b", vision: true },
-      {
-        id: "openrouter@qwen3-235b",
-        provider: "openrouter",
-        model: "qwen3-235b",
-        reasoning: ["none", "low", "medium", "high"],
-        reasoning_default: "low",
-        routes: ["balanced", "nitro", "floor"],
-        route_default: "balanced",
-      },
-      { id: "openrouter@claude-sonnet", provider: "openrouter", model: "claude-sonnet", vision: true, reasoning: ["low", "medium", "high"], reasoning_default: "medium" },
+    models: models.map((m) => (mockHidden.has(m.id) ? { ...m, hidden: true } : m)),
+    providers: [
+      { id: "ollama", backend: "sallama", local: true, fetch_models: mockFetch, online: true },
+      { id: "openrouter", backend: null, local: false, fetch_models: false, online: null },
     ],
   };
 }
@@ -2592,23 +2606,8 @@ export class MockApi implements PortalApi {
   }
 
   async listModels(): Promise<ModelCatalog> {
-    return {
-      default: "ollama@gemma4:4b",
-      background: "ollama@gemma4:4b",
-      models: [
-        { id: "ollama@gemma4:4b", provider: "ollama", model: "gemma4:4b", vision: true },
-        {
-        id: "openrouter@qwen3-235b",
-        provider: "openrouter",
-        model: "qwen3-235b",
-        reasoning: ["none", "low", "medium", "high"],
-        reasoning_default: "low",
-        routes: ["balanced", "nitro", "floor"],
-        route_default: "balanced",
-      },
-      { id: "openrouter@claude-sonnet", provider: "openrouter", model: "claude-sonnet", vision: true, reasoning: ["low", "medium", "high"], reasoning_default: "medium" },
-      ],
-    };
+    const all = mockCatalog();
+    return { ...all, models: all.models.filter((m) => !m.hidden) };
   }
 
   async vaultEvents(since: number, timeout: number, signal?: AbortSignal): Promise<VaultEvents> {
@@ -3010,6 +3009,19 @@ export class MockApi implements PortalApi {
     if (!f) throw new HttpError(422, JSON.stringify({ errors: { [path]: "Not an editable setting" } }));
     delete this.overrides[path];
     if (f.apply !== "restart") this.running[path] = MOCK_YAML[path];
+    return this.settingsPayload();
+  }
+
+  async patchCatalog(body: CatalogPatch): Promise<SettingsPayload> {
+    for (const [id, off] of Object.entries(body.hidden ?? {})) {
+      if (off) mockHidden.add(id);
+      else mockHidden.delete(id);
+    }
+    mockFetch = body.fetch?.ollama ?? mockFetch;
+    return this.settingsPayload();
+  }
+
+  async refreshCatalog(): Promise<SettingsPayload> {
     return this.settingsPayload();
   }
 

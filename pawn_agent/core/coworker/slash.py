@@ -7,6 +7,7 @@ changes only from ``/goal``, ``/park``, and ``/goal apply``.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from typing import Any, Optional
@@ -445,6 +446,10 @@ async def resolve_chat_message(
     if vision_reply is not None:
         return ChatResolution("reply", vision_reply)
 
+    if (text or "").strip().lower().startswith("/model"):
+        from pawn_agent.utils.model_discovery import refresh  # noqa: PLC0415
+
+        await asyncio.to_thread(refresh, cfg)
     model_reply = try_model_command(cfg, text)
     if model_reply is not None:
         return ChatResolution("reply", model_reply)

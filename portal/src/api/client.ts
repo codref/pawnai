@@ -100,6 +100,7 @@ import {
   type FolderPatch,
   type FolderTree,
   type MessageCreate,
+  type CatalogPatch,
   type ModelCatalog,
   type PortalApi,
   type LinkPreview,
@@ -938,6 +939,14 @@ export class HttpApi implements PortalApi {
 
   resetSetting(path: string): Promise<SettingsPayload> {
     return this.json<SettingsPayload>("DELETE", `/v1/portal/settings/${encodeURIComponent(path)}`);
+  }
+
+  patchCatalog(body: CatalogPatch): Promise<SettingsPayload> {
+    return this.json<SettingsPayload>("PATCH", "/v1/portal/settings/catalog", body);
+  }
+
+  refreshCatalog(): Promise<SettingsPayload> {
+    return this.json<SettingsPayload>("POST", "/v1/portal/settings/catalog/refresh");
   }
 
   settingsStatus(): Promise<SettingsStatus> {

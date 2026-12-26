@@ -491,6 +491,29 @@ export interface ModelChoice {
   reasoning_default?: string;
   routes?: string[];
   route_default?: string;
+  /** Left out of the pickers (only Settings receives these). */
+  hidden?: boolean;
+  /** In pawnai.yaml, but not installed on its server. */
+  missing?: boolean;
+  /** Listed by the server, not by pawnai.yaml. */
+  fetched?: boolean;
+  details?: { parameter_size?: string; quantization?: string; context_window?: number; size?: number };
+}
+
+export interface ModelProvider {
+  id: string;
+  /** What answers at the provider's address, when recognised. */
+  backend: "sallama" | "ollama" | null;
+  local: boolean;
+  fetch_models: boolean;
+  /** Null: never asked (remote providers). */
+  online: boolean | null;
+}
+
+/** `{model id: hidden}` and `{provider: fetch_models}` changes. */
+export interface CatalogPatch {
+  hidden?: Record<string, boolean>;
+  fetch?: Record<string, boolean>;
 }
 
 export interface ModelCatalog {
@@ -500,6 +523,8 @@ export interface ModelCatalog {
   configured_default?: string;
   background: string;
   models: ModelChoice[];
+  /** Absent on old servers. */
+  providers?: ModelProvider[];
 }
 
 export interface VaultEvent {
@@ -3599,6 +3624,8 @@ export interface PortalApi {
   getSettings(): Promise<SettingsPayload>;
   patchSettings(values: Record<string, unknown>): Promise<SettingsPayload>;
   resetSetting(path: string): Promise<SettingsPayload>;
+  patchCatalog(body: CatalogPatch): Promise<SettingsPayload>;
+  refreshCatalog(): Promise<SettingsPayload>;
   settingsStatus(): Promise<SettingsStatus>;
   settingsScheduler(): Promise<SchedulerDiagnostics>;
   settingsConfig(): Promise<ConfigDiagnostics>;

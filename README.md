@@ -129,7 +129,7 @@ coworker:
   goals_path: Goals.md
 ```
 
-Chat models are a catalog under `agent.providers`. Selectable ids look like `ollama@gemma4:4b`. `/model <id>` changes the background default at runtime; autonomous jobs (scheduler, coworker, Matrix, vault watcher) use that default when no model is passed.
+Chat models are a catalog under `agent.providers`. Selectable ids look like `ollama@gemma4:4b`. `/model <id>` changes the background default at runtime; autonomous jobs (scheduler, coworker, Matrix, vault watcher) use that default when no model is passed. Set `fetch_models: true` on a Sallama or Ollama provider to offer every chat model it has installed, without listing them.
 
 ---
 

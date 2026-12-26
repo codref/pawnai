@@ -21,6 +21,7 @@ from typing import Any, Callable, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Body, Depends, HTTPException
+from pydantic import BaseModel
 
 from pawn_server.core import settings_registry as reg
 
@@ -28,6 +29,13 @@ logger = logging.getLogger(__name__)
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 # Portal-started backups run as tasks; keep references so they are not GC'd.
 _BACKGROUND: set[asyncio.Task] = set()
+
+
+class CatalogPatch(BaseModel):
+    """``{model id: hidden}`` and ``{provider: fetch_models}`` changes."""
+
+    hidden: Optional[dict[str, bool]] = None
+    fetch: Optional[dict[str, bool]] = None
 
 
 class SettingsError(Exception):
@@ -49,7 +57,7 @@ def _catalog(cfg: Any) -> dict[str, Any]:
     try:
         from pawn_agent.utils.model_catalog import public_catalog  # noqa: PLC0415
 
-        return public_catalog(cfg)
+        return public_catalog(cfg, include_hidden=True)
     except Exception as exc:  # noqa: BLE001 - legacy configs without a catalog
         logger.debug("settings catalog failed: %s", exc)
         return {"default": None, "background": None, "models": []}
@@ -316,6 +324,58 @@ def reset_field(cfg: Any, path: str) -> dict[str, Any]:
     return settings_payload(cfg)
 
 
+def refresh_models(cfg: Any, *, force: bool = False) -> None:
+    """Ask the local model servers what they have (blocking, never raises)."""
+    from pawn_agent.utils import model_discovery  # noqa: PLC0415
+
+    model_discovery.refresh(cfg, max_age=0 if force else model_discovery.STALE_SECONDS)
+
+
+def patch_catalog(
+    cfg: Any,
+    *,
+    hidden: Optional[dict[str, bool]] = None,
+    fetch: Optional[dict[str, bool]] = None,
+) -> dict[str, Any]:
+    """Hide or show models in the pickers, and turn ``fetch_models`` on or off."""
+    from pawn_agent.utils.model_catalog import (  # noqa: PLC0415
+        default_selection,
+        get_background_model,
+    )
+
+    mod = _config_mod()
+    overrides = mod.read_overrides(cfg)
+    providers = cfg.agent.providers
+    unknown = [name for name in fetch or {} if name not in providers]
+    if unknown:
+        raise SettingsError({"fetch": f"Unknown provider {unknown[0]!r}"})
+    for name, on in (fetch or {}).items():
+        overrides = mod.deep_merge(
+            overrides, {"agent": {"providers": {name: {"fetch_models": on}}}}
+        )
+    hidden_ids = set(cfg.agent.hidden_models)
+    background = get_background_model(cfg)
+    for model_id, off in (hidden or {}).items():
+        if off and model_id == background:
+            raise SettingsError({"hidden": "The default model cannot be hidden"})
+        (hidden_ids.add if off else hidden_ids.discard)(model_id)
+    if hidden:
+        overrides = mod.deep_merge(overrides, {"agent": {"hidden_models": sorted(hidden_ids)}})
+    try:
+        candidate = mod.build_config(overrides)
+        if any((fetch or {}).values()):
+            refresh_models(candidate, force=True)
+        default_selection(candidate)
+    except Exception as exc:  # noqa: BLE001 - would leave a catalog that cannot load
+        raise SettingsError({"_": str(exc)}) from exc
+    mod.write_overrides(cfg, overrides)
+    cfg.agent.hidden_models = sorted(hidden_ids)
+    for name, on in (fetch or {}).items():
+        providers[name].fetch_models = on
+    cfg._catalog_cache = None
+    return settings_payload(cfg)
+
+
 # ── status ────────────────────────────────────────────────────────────────────
 
 
@@ -382,6 +442,7 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
 
     @router.get("")
     async def settings_get(cfg: Any = Depends(get_cfg)) -> dict:
+        await asyncio.to_thread(refresh_models, cfg)
         return await asyncio.to_thread(settings_payload, cfg)
 
     @router.patch("")
@@ -392,6 +453,20 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
             return await asyncio.to_thread(apply_patch, cfg, values)
         except SettingsError as exc:
             raise _http(exc) from exc
+
+    @router.patch("/catalog")
+    async def settings_catalog(body: CatalogPatch, cfg: Any = Depends(get_cfg)) -> dict:
+        try:
+            return await asyncio.to_thread(
+                patch_catalog, cfg, hidden=body.hidden, fetch=body.fetch
+            )
+        except SettingsError as exc:
+            raise _http(exc) from exc
+
+    @router.post("/catalog/refresh")
+    async def settings_catalog_refresh(cfg: Any = Depends(get_cfg)) -> dict:
+        await asyncio.to_thread(refresh_models, cfg, force=True)
+        return await asyncio.to_thread(settings_payload, cfg)
 
     @router.get("/status")
     async def settings_status(cfg: Any = Depends(get_cfg)) -> dict:
