@@ -1,3 +1,5 @@
+import { Notify } from "quasar";
+import { isEncryptedKey } from "@/lib/noteText";
 import { defineStore } from "pinia";
 import { ref } from "vue";
 
@@ -13,6 +15,10 @@ export const useComposerStore = defineStore("composer", () => {
   }
 
   function addNote(chatId: string, path: string): void {
+    if (isEncryptedKey(path)) {
+      Notify.create({ message: "Encrypted notes can't be sent to a chat", position: "bottom-right", timeout: 2500 });
+      return;
+    }
     const cur = notesFor(chatId);
     if (!cur.includes(path)) notes.value = { ...notes.value, [chatId]: [...cur, path] };
   }

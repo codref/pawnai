@@ -82,6 +82,28 @@ def media_path(cfg: Any, item_id: str, *, now: Optional[int] = None) -> str:
     return f"/v1/media/{item_id}?exp={exp}&sig={sig}"
 
 
+def cover_path(cfg: Any, item_id: str, *, now: Optional[int] = None) -> str:
+    """Signed URL of the item's artwork. The expiry moves once a day, so the
+    browser can cache the picture."""
+    day = (int(time.time()) if now is None else int(now)) // 86400
+    exp = (day + 2) * 86400
+    sig = media_signature(str(getattr(cfg, "api_token", "") or ""), f"cover:{item_id}", exp)
+    return f"/v1/media/{item_id}/cover?exp={exp}&sig={sig}"
+
+
+def read_cover(cfg: Any, item_id: str, *, store: Any = None) -> bytes:
+    with _get_session(cfg.db_dsn) as db:
+        row = db.get(LibraryItem, item_id)
+        key = str((row.media_meta or {}).get("cover") or "") if row is not None else ""
+    if not key:
+        raise MediaError("no cover", status_code=404)
+    store = store or library._store(cfg)
+    try:
+        return bytes(store.read_bytes(key))
+    except Exception as exc:  # noqa: BLE001
+        raise MediaError("cover file not found", status_code=404) from exc
+
+
 def open_media(
     cfg: Any, item_id: str, range_header: Optional[str], *, store: Any = None
 ) -> tuple[int, str, dict[str, str], Iterator[bytes]]:
@@ -273,6 +295,7 @@ def normalize_target(target: Any) -> dict[str, Any]:
         "query",
         "shelf",
         "resume",
+        "playlist",
         "kind",
         "shuffle",
         "limit",
@@ -290,6 +313,48 @@ def normalize_target(target: Any) -> dict[str, Any]:
     return clean
 
 
+def _collection_or_playlist(cfg: Any, name: str) -> tuple[str, Optional[dict[str, Any]]]:
+    """What "the collection X" means: assistants say that for playlists too.
+    An exact name wins over a near one, a collection over a playlist."""
+    from pawn_server.core import playlists  # noqa: PLC0415
+
+    found = _match_collection(cfg, name)
+    if found and found.lower() == name.strip().lower():
+        return found, None
+    exact = playlists.match(cfg, name, fuzzy=False)
+    if exact:
+        return "", exact
+    if found:
+        return found, None
+    return "", playlists.match(cfg, name)
+
+
+def _shared_pickup(cfg: Any, device_id: str) -> tuple[list[dict[str, Any]], float]:
+    """The shared queue, when it is what a bare "play" on this device should
+    continue: it changed after the device last played something of its own."""
+    from pawn_server.core import player  # noqa: PLC0415
+
+    try:
+        stamp = player.queue_time(cfg)
+        last = device_media_state(cfg, device_id)
+        if not stamp or (last and str(last.get("at") or "") > stamp):
+            return [], 0.0
+        ids, position = player.pickup(cfg, device_id)
+        return [library.get_item(cfg.db_dsn, i) for i in ids], position
+    except Exception as exc:  # noqa: BLE001 — voice must still answer without it
+        logger.warning("media: shared queue unavailable: %s", exc)
+        return [], 0.0
+
+
+def _share(cfg: Any, device_id: str, queue: list[dict[str, Any]], *, append: bool) -> None:
+    from pawn_server.core import player  # noqa: PLC0415
+
+    try:
+        player.hand_to_device(cfg, device_id, [q["item_id"] for q in queue], append=append)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("media: could not mirror the queue of %s: %s", device_id, exc)
+
+
 def resolve(
     cfg: Any,
     target: Any,
@@ -297,6 +362,7 @@ def resolve(
     device_id: str = "",
     lang: str = "en",
     narrate: bool = True,
+    append: bool = False,
 ) -> dict[str, Any]:
     """What to play for ``target``.
 
@@ -311,6 +377,7 @@ def resolve(
     kind = str(tg.get("kind") or "")
     name = ""
     resumed = False
+    shared_at: Optional[float] = None  # set when continuing the shared queue
     views: list[dict[str, Any]]
     if tg.get("item_id"):
         try:
@@ -318,14 +385,32 @@ def resolve(
         except library.LibraryError as exc:
             raise MediaError(str(exc), status_code=404) from exc
         what = views[0]["title"]
+    elif tg.get("playlist"):
+        from pawn_server.core import playlists  # noqa: PLC0415
+
+        what = str(tg["playlist"])
+        found = playlists.match(cfg, what)
+        name = found["name"] if found else ""
+        views = playlists.views(cfg, found["id"]) if found else []
     elif tg.get("collection"):
-        name = _match_collection(cfg, str(tg["collection"]))
+        from pawn_server.core import playlists  # noqa: PLC0415
+
         what = str(tg["collection"])
-        views = _views(cfg, collection=name, sort="position") if name else []
+        name, listed = _collection_or_playlist(cfg, what)
+        if listed:
+            name, views = listed["name"], playlists.views(cfg, listed["id"])
+        else:
+            views = _views(cfg, collection=name, sort="position") if name else []
     elif tg.get("query"):
+        from pawn_server.core import playlists  # noqa: PLC0415
+
         what = str(tg["query"])
-        views = find_items(cfg, what, limit=min(limit, 20))
-        name = t["results"]
+        listed = playlists.match(cfg, what, fuzzy=False)
+        if listed:
+            name, views = listed["name"], playlists.views(cfg, listed["id"])
+        else:
+            views = find_items(cfg, what, limit=min(limit, 20))
+            name = t["results"]
     elif tg.get("latest"):
         what = "latest"
         views = _views(cfg, shelf="all", sort="saved", desc=True)
@@ -334,8 +419,15 @@ def resolve(
         views = views[:1]
     else:
         shelf = str(tg.get("shelf") or "")
-        last = None if shelf else _last_played(cfg, device_id)
-        if last is not None and last.get("audio_path"):
+        queued: list[dict[str, Any]] = []
+        at = 0.0
+        if device_id and not shelf and not kind and not tg.get("shuffle"):
+            queued, at = _shared_pickup(cfg, device_id)
+        last = None if shelf or queued else _last_played(cfg, device_id)
+        if queued and queued[0].get("audio_path"):
+            views, shared_at, what, resumed = queued, at, queued[0]["title"], at > 1
+            name = t["results"]
+        elif last is not None and last.get("audio_path"):
             views, resumed, what = [last], True, last["title"]
         else:
             shelf = shelf or ("music" if kind == "audio" else "listen")
@@ -356,9 +448,15 @@ def resolve(
     pending: list[dict[str, Any]] = []
     for v in views:
         if v.get("audio_path"):
-            queue.append(track(cfg, v))
+            queue.append(track(cfg, v, resume=shared_at is None or v["kind"] != "audio"))
         elif v["kind"] == "article":
             pending.append({"item_id": v["id"], "title": v["title"]})
+    if shared_at is not None and queue:
+        queue[0].pop("start_s", None)
+        if shared_at > 1:
+            queue[0]["start_s"] = round(shared_at, 1)
+    elif device_id and queue and narrate:
+        _share(cfg, device_id, queue, append=append)
     if pending and narrate:
         for p in pending:
             request_narration(cfg, p["item_id"], device_id=device_id, lang=lang)
@@ -477,7 +575,16 @@ def library_overview(cfg: Any) -> dict[str, Any]:
         key=lambda v: v.get("played_at") or "",
         reverse=True,
     )
+    from pawn_server.core import playlists  # noqa: PLC0415
+
+    by_id = {v["id"]: v for v in views}
+    lists = []
+    for p in playlists.list_playlists(cfg):
+        members = [by_id[i] for i in p["item_ids"] if i in by_id]
+        if members:
+            lists.append({"id": p["id"], "name": p["name"], "color": p["color"], **_tally(members)})
     return {
+        "playlists": lists,
         "collections": collections,
         "shelves": {
             "listen": _tally([v for v in ready if v.get("kind") != "audio"]),
@@ -493,6 +600,7 @@ def library_items(
     cfg: Any,
     *,
     collection: str = "",
+    playlist: str = "",
     shelf: str = "",
     q: str = "",
     limit: int = 50,
@@ -508,7 +616,12 @@ def library_items(
     if limit < 1 or offset < 0:
         raise MediaError("limit must be at least 1 and offset not negative")
     limit = min(limit, MAX_QUEUE)
-    if collection:
+    if playlist:
+        from pawn_server.core import playlists  # noqa: PLC0415
+
+        found = playlists.match(cfg, playlist, fuzzy=False)
+        views = playlists.views(cfg, found["id"]) if found else []
+    elif collection:
         views = library.list_items(cfg, collection=collection, sort="position", limit=_ALL)
         views = views["items"]
     elif q.strip():
@@ -606,6 +719,20 @@ def record_progress(
         if row is None:
             raise MediaError("unknown device", status_code=404)
         row.media_state = media_state
+        device_name = row.name
+    from pawn_server.core import player  # noqa: PLC0415
+
+    try:
+        player.device_report(
+            cfg,
+            device_id,
+            device_name,
+            item_id=item_id,
+            position_s=float(position_s or 0.0),
+            state_name=state,
+        )
+    except Exception as exc:  # noqa: BLE001 — the report itself is stored
+        logger.warning("media: shared queue not updated: %s", exc)
     return media_state
 
 
@@ -663,8 +790,18 @@ def after_narration(cfg: Any, item_id: str, view: dict[str, Any]) -> None:
     if not pending or not pending.get("device_id"):
         return
     device = str(pending["device_id"])
+    if device == "portal":  # asked for on screen: it joins the shared queue
+        from pawn_server.core import player  # noqa: PLC0415
+
+        try:
+            if view.get("audio_path"):
+                player.edit(cfg, "add", item_ids=[view["id"]], by="agent")
+        except Exception as exc:  # noqa: BLE001
+            logger.info("media: could not queue narration of %s: %s", item_id, exc)
+        return
     try:
         if view.get("narration_status") == "done" and view.get("audio_path"):
+            _share(cfg, device, [{"item_id": view["id"]}], append=True)
             queue_play(
                 cfg,
                 [track(cfg, view)],

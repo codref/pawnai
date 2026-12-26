@@ -31,7 +31,8 @@ const SHOWN = 5;
 
 onMounted(async () => {
   await pulses.load(props.event.pulse_id);
-  if (props.event.kind === "alert" && !logged.value && props.event.id) {
+  // A deleted pulse took its events with it: don't ask for each one.
+  if (props.event.kind === "alert" && !logged.value && props.event.id && !gone.value) {
     try {
       fetched.value = await api().pulseEvent(props.event.id);
     } catch {

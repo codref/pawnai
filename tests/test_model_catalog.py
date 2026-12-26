@@ -248,3 +248,36 @@ def test_model_slash_lists_and_sets(tmp_path: Path) -> None:
     unknown = asyncio.run(resolve_chat_message(cfg, "/model nope@nope"))
     assert unknown.mode == "reply"
     assert "Unknown model" in unknown.text
+
+
+def test_cli_tools_run_on_the_parent_turns_model(tmp_path: Path, monkeypatch) -> None:
+    """lineage_env exports the turn's model; a CliTool's config boot applies it."""
+    from pawn_agent.core.coworker.lineage import lineage_env
+    from pawn_agent.tools.cli import _boot
+
+    _write_profile(tmp_path / "profiles")
+    cfg = _cfg(
+        tmp_path,
+        default="ollama@gemma4:4b",
+        providers={
+            "ollama": {
+                "base_url": "http://127.0.0.1:11434/v1",
+                "api_key": "ollama",
+                "models": [{"profile": "gemma.yaml"}, {"model": "bonsai-2:27b", "profile": "gemma.yaml"}],
+            },
+        },
+    )
+    monkeypatch.delenv("PAWN_PARENT_MODEL", raising=False)
+    with lineage_env("run-1", model="ollama@bonsai-2:27b"):
+        tool_cfg = copy.copy(cfg)
+        _boot._apply_parent_model(tool_cfg)
+        assert tool_cfg.chat_model_id == "ollama@bonsai-2:27b"
+    import os
+
+    assert "PAWN_PARENT_MODEL" not in os.environ
+    # Unknown ids, or no parent, keep the yaml default.
+    for env in ("nope@x", ""):
+        monkeypatch.setenv("PAWN_PARENT_MODEL", env)
+        tool_cfg = copy.copy(cfg)
+        _boot._apply_parent_model(tool_cfg)
+        assert tool_cfg.chat_model_id == "ollama@gemma4:4b"

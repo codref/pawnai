@@ -4,12 +4,16 @@ Tracks per-IP 401 (auth fail) and 404 (path scan) counts inside a sliding
 window.  When a threshold is crossed the IP is persisted to
 ``api_ip_blacklist`` and subsequent requests are rejected with 403.
 
-Whitelisted IPs (config ``api.whitelist_ips``) skip all checks.  Counters are
+Whitelisted IPs (config ``api.whitelist_ips``) skip all checks.  A 404 on a
+request that carries the valid API token is not counted: a client that holds
+the token is not scanning, it is asking for something that went away (a
+pruned pulse event, a deleted chat), and a page can ask for many at once.  Counters are
 process-local; the durable ban list lives in PostgreSQL.
 """
 
 from __future__ import annotations
 
+import hmac
 import logging
 import threading
 import time
@@ -178,6 +182,17 @@ def maybe_blacklist(
         logger.exception("Failed to blacklist IP %s", ip)
 
 
+def has_valid_token(request: Request, token: Optional[str]) -> bool:
+    """True when *request* carries ``Authorization: Bearer <token>``."""
+    if not token:
+        return False
+    header = request.headers.get("authorization") or ""
+    scheme, _, value = header.partition(" ")
+    if scheme.lower() != "bearer" or not value:
+        return False
+    return hmac.compare_digest(value.strip().encode(), str(token).encode())
+
+
 def check_blacklisted(dsn: str, ip: str) -> bool:
     """Return True if *ip* is actively blacklisted. Fail-open on DB errors."""
     try:
@@ -227,7 +242,9 @@ class IpGuardMiddleware(BaseHTTPMiddleware):
         kind: Optional[str] = None
         if response.status_code == 401:
             kind = "auth_fail"
-        elif response.status_code == 404:
+        elif response.status_code == 404 and not has_valid_token(
+            request, getattr(cfg, "api_token", None)
+        ):
             kind = "not_found"
         if kind is None:
             return response

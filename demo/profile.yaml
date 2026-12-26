@@ -1,0 +1,29 @@
+# sallm CompiledProfile — 10× default ModelProfile token budgets.
+# Loaded via agent.sallm.profile (YAML or JSON). Budgets overlay ModelProfile.
+schema_version: 1
+target_model: ""
+instructions:
+  controller: ""
+  extractor: ""
+  ingest: ""
+  converse: ""
+  rewriter: ""
+demonstrations:
+  controller: ""
+  extractor: ""
+  ingest: ""
+  converse: ""
+  rewriter: ""
+budgets:
+  prompt_budget: 15000
+  max_output_tokens: 6000
+  recent_history_tokens: 7000
+  retrieval_tokens: 3500
+  history_step_tokens: 3000
+  control_max_tokens: 2560
+  extract_max_tokens: 3840
+  instruction_tokens: 3000
+  demo_tokens: 4000
+metadata:
+  note: "Demo profile: the large one overflowed a 32k context on long tool output."
+  version: demo-32k-v1

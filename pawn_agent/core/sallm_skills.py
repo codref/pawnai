@@ -22,7 +22,7 @@ CONVERSE = Skill(
     ),
     prompt=(
         "Active skill: converse.\n"
-        "Stay helpful and concise. Do not invent diarization session ids.\n"
+        "Do not invent diarization session ids.\n"
         "When the user asks to list / show / find stored sessions, call "
         "sessions_list via a ```run block (optionally --limit N).\n"
         "For transcripts or analysis use session_transcript / session_analyze.\n"
@@ -41,6 +41,8 @@ CONVERSE = Skill(
         "For who someone is (bio, facts, past meetings), use people_show / "
         "speakers_show — not chat memory. Durable facts go to people_append "
         "(confirm with the user). Person notes live under People/{speaker_id}.md.\n"
+        "For the user themself use about_me. For something said in another chat, "
+        "use chats_search before you say you do not remember.\n"
         "Existing vault transcript notes refresh automatically; if the user "
         "also wants a vault note and none exists yet, add --push-vault.\n"
         "To delete a diarization session, ALWAYS ask the user to confirm the "
@@ -873,8 +875,10 @@ LIBRARY = Skill(
         "Pages the user only visited (not saved) are in their browsing history: "
         "web_history_search --query '…' (--since/--until YYYY-MM-DD, --domain), then "
         "web_page_show --id ID for the text.\n"
-        "Play / listen: when the user names what to play (latest article, a "
-        "collection, a title, my music), call media_play right away and answer with "
+        "Playlists: library_playlist list/show/create/add/remove (find track ids with "
+        "library_search first). Play / listen: when the user names what to play (latest "
+        "article, a playlist, a collection, a title, my music), call media_play right away "
+        "and answer with "
         "its 'Say:' line only. When the request is vague ('something about X'), call "
         "media_find, offer at most three options in one short sentence each, then "
         "media_play --id ID on their pick. pause/resume/next/stop/seek go to "
@@ -890,6 +894,7 @@ LIBRARY = Skill(
         "media_find",
         "media_control",
         "media_now",
+        "library_playlist",
         "knowledge_search",
         "note_read",
         "browser_open",

@@ -1,0 +1,346 @@
+{
+ "folders": [
+  {
+   "name": "Sprig 2",
+   "icon": "rocket_launch",
+   "tint": "hot",
+   "gradient": "synthwave"
+  },
+  {
+   "name": "Customers",
+   "icon": "yard",
+   "tint": "toxic",
+   "gradient": "acid"
+  },
+  {
+   "name": "Team",
+   "icon": "groups",
+   "tint": "violet",
+   "gradient": "nightcity"
+  }
+ ],
+ "tags": {
+  "launch": "hot",
+  "supplier": "ember",
+  "battery": "volt",
+  "halden": "toxic",
+  "hiring": "violet",
+  "radio": "ice"
+ },
+ "chats": [
+  {
+   "title": "Kestrel delay: what are our options?",
+   "folder": "Sprig 2",
+   "day": 0,
+   "time": "08:40",
+   "pinned": true,
+   "tags": [
+    "launch",
+    "supplier"
+   ],
+   "turns": [
+    "Kestrel can't deliver the enclosures on time. What did we decide, what is still open, and does 10 March still hold? Check the meetings.",
+    "Write that up as a one-page note I can send to Jonas and Elena, with the dates in a table."
+   ],
+   "model": "ollama@bonsai-2:27b"
+  },
+  {
+   "title": "What can we say about battery life?",
+   "folder": "Sprig 2",
+   "day": -1,
+   "time": "16:20",
+   "tags": [
+    "battery"
+   ],
+   "turns": [
+    "Sam wants to print a battery life on the product page. What did we measure, what did we promise, and what can we honestly say today?"
+   ]
+  },
+  {
+   "title": "Halden Gardens: everything so far",
+   "folder": "Customers",
+   "day": -2,
+   "time": "14:05",
+   "tags": [
+    "halden"
+   ],
+   "turns": [
+    "Summarise the Halden Gardens pilot in five lines, then list what we promised Ruth and whether it is done."
+   ]
+  },
+  {
+   "title": "First week for Ines",
+   "folder": "Team",
+   "day": -3,
+   "time": "17:30",
+   "tags": [
+    "hiring"
+   ],
+   "turns": [
+    "Ines Duarte starts on Tuesday 16 February 2027. Draft a plan for her first week. Use what Priya and Theo said they need help with."
+   ],
+   "model": "ollama@bonsai-2:27b"
+  }
+ ],
+ "checks": [
+  "Send Ines the contract",
+  "Tell Sam: no battery number on the page yet",
+  "Call Ruth about the quote"
+ ],
+ "articles": [
+  {
+   "url": "https://en.wikipedia.org/wiki/LoRa",
+   "collection": "Radio",
+   "tags": [
+    "radio"
+   ]
+  },
+  {
+   "url": "https://en.wikipedia.org/wiki/Exponential_backoff",
+   "collection": "Firmware",
+   "tags": [
+    "firmware",
+    "battery"
+   ]
+  },
+  {
+   "url": "https://en.wikipedia.org/wiki/Vapour-pressure_deficit",
+   "collection": "Growing",
+   "tags": [
+    "greenhouse"
+   ]
+  },
+  {
+   "url": "https://en.wikipedia.org/wiki/Injection_moulding",
+   "collection": "Hardware",
+   "tags": [
+    "enclosure"
+   ]
+  },
+  {
+   "url": "https://en.wikipedia.org/wiki/IP_code",
+   "collection": "Hardware",
+   "tags": [
+    "enclosure"
+   ]
+  },
+  {
+   "url": "https://en.wikipedia.org/wiki/Greenhouse",
+   "collection": "Growing",
+   "tags": [
+    "greenhouse"
+   ]
+  }
+ ],
+ "web_notes": [
+  {
+   "url": "https://en.wikipedia.org/wiki/IP_code",
+   "title": "IP code",
+   "quote": "protected against water splashed from any direction",
+   "body": "Ask Brightwater for the test report, not just the number on the data sheet.",
+   "tags": [
+    "enclosure"
+   ],
+   "color": "yellow"
+  },
+  {
+   "url": "https://en.wikipedia.org/wiki/Exponential_backoff",
+   "title": "Exponential backoff",
+   "quote": "multiplicatively decrease the rate of some process",
+   "body": "This is what Priya wants for the radio retries.",
+   "tags": [
+    "battery"
+   ],
+   "color": "green"
+  }
+ ],
+ "trail": [
+  [
+   "https://en.wikipedia.org/wiki/LoRa",
+   "LoRa",
+   0,
+   "08:12",
+   410
+  ],
+  [
+   "https://en.wikipedia.org/wiki/Spread_spectrum",
+   "Spread spectrum",
+   0,
+   "08:20",
+   95
+  ],
+  [
+   "https://en.wikipedia.org/wiki/IP_code",
+   "IP code",
+   -1,
+   "15:02",
+   260
+  ],
+  [
+   "https://en.wikipedia.org/wiki/Injection_moulding",
+   "Injection moulding",
+   -1,
+   "15:10",
+   540
+  ],
+  [
+   "https://en.wikipedia.org/wiki/Polycarbonate",
+   "Polycarbonate",
+   -1,
+   "15:21",
+   180
+  ],
+  [
+   "https://en.wikipedia.org/wiki/Exponential_backoff",
+   "Exponential backoff",
+   -2,
+   "11:40",
+   300
+  ],
+  [
+   "https://en.wikipedia.org/wiki/Greenhouse",
+   "Greenhouse",
+   -3,
+   "09:05",
+   220
+  ],
+  [
+   "https://en.wikipedia.org/wiki/Vapour-pressure_deficit",
+   "Vapour-pressure deficit",
+   -3,
+   "09:12",
+   385
+  ]
+ ],
+ "drops": [
+  "Ask Theo if the spare gateway can go to Halden before the holidays",
+  "The seed catalogue uses a dot grid on its covers. Show it to Elena for the box."
+ ],
+ "devices": [
+  {
+   "name": "Desk computer",
+   "kind": "desktop",
+   "platform": "linux"
+  },
+  {
+   "name": "Nora's phone",
+   "kind": "phone",
+   "platform": "android"
+  }
+ ],
+ "extra_chats": [
+  {
+   "title": "IP65 or IP67 for a greenhouse?",
+   "folder": "Sprig 2",
+   "day": -5,
+   "time": "15:30",
+   "tags": [
+    "supplier"
+   ],
+   "turns": [
+    "/research https://en.wikipedia.org/wiki/IP_code Is IP65 enough for a sensor hub that is hosed down in a greenhouse, or do we need IP67?"
+   ]
+  },
+  {
+   "title": "Supplier update, the way Elena likes it",
+   "folder": "Sprig 2",
+   "day": -2,
+   "time": "17:45",
+   "tags": [
+    "supplier"
+   ],
+   "turns": [
+    "Elena wants supplier news as three lines: what changed, what it does to 10 March, what we need from her. Write one for Kestrel from the meetings.",
+    "That's exactly right. Make this a skill, with /supplier as the command, and propose it so I can approve it."
+   ]
+  },
+  {
+   "title": "Friday wrap-up",
+   "folder": "Team",
+   "day": -6,
+   "time": "16:10",
+   "tags": [
+    "launch"
+   ],
+   "turns": [
+    "Every Friday at 16:00, summarise this week's meetings and list what I still owe people. Please propose that as a schedule."
+   ]
+  }
+ ],
+ "tracks": [
+  [
+   "First Light on Glass",
+   [
+    110,
+    164.8,
+    220,
+    277.2
+   ]
+  ],
+  [
+   "Drip Line",
+   [
+    98,
+    146.8,
+    196,
+    246.9
+   ]
+  ],
+  [
+   "House Two, 3 a.m.",
+   [
+    87.3,
+    130.8,
+    174.6,
+    220
+   ]
+  ]
+ ],
+ "narrate": [
+  "Exponential backoff",
+  "Vapour",
+  "LoRa"
+ ],
+ "voice": [
+  "What do I have to do today?",
+  "And did we promise Ruth anything?"
+ ],
+ "prep": "Contract call with Ines Duarte",
+ "board": {
+  "title": "Can we still ship on 10 March?",
+  "question": "Will the Sprig 2 hub enclosures arrive in time to ship the first 500 units on 10 March?",
+  "words": [
+   "enclosure",
+   "kestrel",
+   "brightwater",
+   "10 march",
+   "march 10",
+   "launch",
+   "radio test",
+   "soft tool"
+  ],
+  "claims": [
+   "Yes: the 500 soft-tool parts from Kestrel arrive by mid-January",
+   "Only with Brightwater as the second supplier",
+   "No: the enclosures are late and the launch has to move"
+  ]
+ },
+ "pulse": {
+  "chat": {
+   "title": "Zephyr releases",
+   "folder": "Sprig 2",
+   "day": -4,
+   "time": "10:15",
+   "tags": [
+    "radio"
+   ],
+   "turns": [
+    "What came out since October? Newest first, as a small table with version, date and link. Leave out release candidates."
+   ]
+  },
+  "name": "Zephyr releases",
+  "url": "https://github.com/zephyrproject-rtos/zephyr/releases",
+  "steps": "Open the releases page and read version, title, date and link of every release.",
+  "script": "return await page.$$eval('a.Link--primary[href*=\"/releases/tag/\"]', links => links.map(a => { const box = a.closest('section') || a.closest('.Box'); const when = box && box.querySelector('relative-time'); return { id: a.href.split('/').pop(), title: a.textContent.trim(), date: when ? when.getAttribute('datetime').slice(0, 10) : '', link: a.href }; }));"
+ }
+}

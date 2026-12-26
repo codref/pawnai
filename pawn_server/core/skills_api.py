@@ -37,6 +37,8 @@ BUILTIN_COMMANDS: list[dict[str, str]] = [
     {"command": "/park", "usage": "/park <line>", "help": "Park a goal thread."},
     {"command": "/goals", "usage": "/goals", "help": "List goal threads."},
     {"command": "/inbox", "usage": "/inbox", "help": "List open inbox items."},
+    {"command": "/me", "usage": "/me", "help": "Show what Pawn knows about you."},
+    {"command": "/remember", "usage": "/remember <fact about you>", "help": "Save a fact about yourself."},
     {"command": "/model", "usage": "/model [id|reset]", "help": "Show or change the background model."},
     {"command": "/skills", "usage": "/skills", "help": "List your skills."},
     {"command": "/reset", "usage": "/reset", "help": "Clear this conversation."},

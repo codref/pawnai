@@ -29,6 +29,8 @@ from pawn_core.vault import (
     VaultError,
     VaultStat,
     VaultStore,
+    is_encrypted_key,
+    is_self_key,
     is_obsidian_meta,
     normalize_vault_key,
     parse_frontmatter,
@@ -48,6 +50,8 @@ _CAPTION_PROMPT = (
 )
 
 _tasks: set[asyncio.Task] = set()
+# Delayed keys (autosave): one timer per key, restarted by each save.
+_pending: dict[str, asyncio.TimerHandle] = {}
 
 
 def _now() -> datetime:
@@ -56,6 +60,11 @@ def _now() -> datetime:
 
 def visible_key(key: str) -> bool:
     return bool(key) and not is_obsidian_meta(key) and not key.startswith(".") and "/." not in key
+
+
+def indexable_key(key: str) -> bool:
+    """Visible and not encrypted: an encrypted note never gets an index row."""
+    return visible_key(key) and not is_encrypted_key(key)
 
 
 def file_kind(key: str) -> str:
@@ -155,7 +164,13 @@ def extract(key: str, data: bytes, cfg: Any = None, *, captions: bool = True) ->
             out["content"] = _pdf_text(data)
         elif kind == "docx":
             out["content"] = _docx_text(data)
-        elif kind == "image" and captions and cfg is not None and not key.lower().endswith(".svg"):
+        elif (
+            kind == "image"
+            and captions
+            and cfg is not None
+            and not key.lower().endswith(".svg")
+            and "/media/covers/" not in key  # library artwork: not worth a model call
+        ):
             if bool(getattr(getattr(cfg, "portal", None), "index_images", True)):
                 out["content"] = _caption(cfg, key, data)
     except ImportError as exc:
@@ -181,7 +196,7 @@ def index_stats(cfg: Any, store: VaultStore, stats: Iterable[VaultStat]) -> int:
     count = 0
     for stat in stats:
         key = normalize_vault_key(stat.key)
-        if not visible_key(key):
+        if not indexable_key(key) or is_self_key(key, store.agent_root):
             continue
         kind = file_kind(key)
         if stat.size > _max_bytes(cfg) or kind in ("audio", "other"):
@@ -229,6 +244,9 @@ def index_keys(cfg: Any, keys: Iterable[str], store: Optional[VaultStore] = None
         key = normalize_vault_key(raw)
         if not visible_key(key):
             continue
+        if is_encrypted_key(key):
+            gone.append(key)
+            continue
         stat = store.stat(key)
         if stat is None:
             gone.append(key)
@@ -258,27 +276,53 @@ def refresh_tags(cfg: Any, key: str, frontmatter: Optional[list[str]] = None) ->
 def reconcile(cfg: Any, store: Optional[VaultStore] = None) -> dict[str, int]:
     """Bring the index in line with the vault; returns counts."""
     store = store or _store(cfg)
-    stats = [s for s in store.list_meta("") if visible_key(s.key)]
+    from pawn_server.core import note_store  # noqa: PLC0415
+    from pawn_server.core.portal_models import PortalDocEdit  # noqa: PLC0415
+
+    everything = store.list_meta("")
+    # The agent's own space never turns up in search (docs/PERSONA.md).
+    stats = [
+        s for s in everything if indexable_key(s.key) and not is_self_key(s.key, store.agent_root)
+    ]
+    present = {s.key for s in everything}
     live = {s.key: s for s in stats}
     with _get_session(cfg.db_dsn) as db:
         known = dict(db.execute(select(PortalFileIndex.key, PortalFileIndex.etag)).all())
+        edited = list(db.scalars(select(PortalDocEdit.key)))
         gone = [k for k in known if k not in live]
         for i in range(0, len(gone), _BATCH):
             db.execute(delete(PortalFileIndex).where(PortalFileIndex.key.in_(gone[i : i + _BATCH])))
+    note_store.drop_edits(cfg, [k for k in edited if k not in present])
     changed = [s for k, s in live.items() if known.get(k) != s.etag]
     indexed = index_stats(cfg, store, changed)
     return {"files": len(live), "indexed": indexed, "removed": len(gone)}
 
 
-def schedule_index(cfg: Any, keys: list[str]) -> None:
-    """Index *keys* in a worker thread without blocking the request."""
+def schedule_index(cfg: Any, keys: list[str], *, delay: float = 0.0) -> None:
+    """Index *keys* in a worker thread without blocking the request.
+
+    With *delay*, a key is indexed once it has been quiet for that many seconds
+    (autosave writes the same note every few seconds).
+    """
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return
+    if delay > 0:
+        for key in keys:
+            old = _pending.pop(key, None)
+            if old is not None:
+                old.cancel()
+            _pending[key] = loop.call_later(delay, _index_later, cfg, key)
+        return
     task = loop.create_task(asyncio.to_thread(_safe_index, cfg, list(keys)))
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
+
+
+def _index_later(cfg: Any, key: str) -> None:
+    _pending.pop(key, None)
+    schedule_index(cfg, [key])
 
 
 def _safe_index(cfg: Any, keys: list[str]) -> None:

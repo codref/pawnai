@@ -235,8 +235,17 @@ def chat_count(dsn: str, conversation: str) -> int:
 # ── Delivery ──────────────────────────────────────────────────────────────
 
 
-def _post(dsn: str, conversation: str, content: str, context: dict[str, Any]) -> Optional[str]:
-    """Append an assistant message to the portal chat for *conversation*."""
+def _post(
+    dsn: str,
+    conversation: str,
+    content: str,
+    context: dict[str, Any],
+    *,
+    model: Optional[str] = None,
+    run_id: Optional[str] = None,
+) -> Optional[str]:
+    """Append an assistant message to the portal chat for *conversation* (with the model and
+    run of the agent turn that wrote it, when there was one)."""
     try:
         from pawn_server.core.portal_models import PortalChat, PortalMessage  # noqa: PLC0415
 
@@ -255,6 +264,8 @@ def _post(dsn: str, conversation: str, content: str, context: dict[str, Any]) ->
                 role="assistant",
                 content=content,
                 context=context,
+                model=model,
+                run_id=run_id,
                 created_at=now,
             )
             db.add(msg)
@@ -307,6 +318,11 @@ def react_prompt(pulse: dict[str, Any], entries: list[dict[str, Any]], *, board:
     return f"{head}\n{body}\n\n{ask}"
 
 
+def _turn_meta(result: Any) -> dict[str, Any]:
+    """``model`` / ``run_id`` of an agent turn result for :func:`_post` (stubs may lack them)."""
+    return {"model": getattr(result, "model", None), "run_id": getattr(result, "run_id", None)}
+
+
 async def _default_turn(cfg: Any, **kwargs: Any) -> Any:
     from pawn_agent.core.agent_runner import run_agent_turn  # noqa: PLC0415
     from pawn_agent.core.sallm_registry import SallmSessionRegistry  # noqa: PLC0415
@@ -336,6 +352,7 @@ async def react_chat(
         conversation,
         result.response,
         {"pulse_react": {"id": pulse["id"], "name": pulse["name"], "entries": len(entries)}},
+        **_turn_meta(result),
     )
 
 
@@ -378,7 +395,9 @@ async def react_board(
     context: dict[str, Any] = {"pulse_react": {"id": pulse["id"], "name": pulse["name"]}}
     if proposals:
         context["board_proposals"] = proposals
-    return await asyncio.to_thread(_post, cfg.db_dsn, conversation, result.response, context)
+    return await asyncio.to_thread(
+        _post, cfg.db_dsn, conversation, result.response, context, **_turn_meta(result)
+    )
 
 
 def _spawn(coro: Awaitable[Any], what: str) -> None:

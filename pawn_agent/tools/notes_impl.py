@@ -9,6 +9,7 @@ from pawn_core.vault import (
     VaultNotFound,
     VaultWriteDenied,
     dump_frontmatter,
+    is_self_key,
     normalize_vault_key,
     parse_frontmatter,
     resolve_path_template,
@@ -148,6 +149,8 @@ def note_search_impl(
         keys = store.list(prefix)
     except Exception as exc:
         return f"Error listing {prefix!r}: {exc}"
+    # The agent's own space is opened with self_read; it is not a source of facts.
+    keys = [k for k in keys if not is_self_key(k, agent_root)]
 
     cap = max(1, int(limit))
     if not tag.strip():

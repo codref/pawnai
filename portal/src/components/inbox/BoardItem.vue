@@ -89,8 +89,8 @@ function onDragStart(ev: DragEvent): void {
       </q-btn>
     </div>
     <div v-if="proposal" class="row q-gutter-x-xs q-mt-xs actions">
-      <q-btn flat dense no-caps size="sm" color="positive" icon="check" label="Approve" @click.stop="emit('action', 'approve')" />
-      <q-btn flat dense no-caps size="sm" icon="block" label="Reject" @click.stop="emit('action', 'reject')" />
+      <q-btn flat dense no-caps size="sm" color="positive" icon="check" :label="item.kind === 'voice_unknown' ? 'Name it' : 'Approve'" @click.stop="emit('action', 'approve')" />
+      <q-btn flat dense no-caps size="sm" icon="block" :label="item.kind === 'voice_unknown' ? 'Don\'t ask again' : 'Reject'" @click.stop="emit('action', 'reject')" />
     </div>
   </div>
 </template>

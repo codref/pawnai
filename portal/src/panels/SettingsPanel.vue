@@ -12,6 +12,7 @@ import { loadString, saveString } from "@/lib/storage";
 import { MODE_OPTIONS, SKIN_OPTIONS, mode, setMode, setSkin, skin, type ThemeMode } from "@/lib/theme";
 import { FONT_OPTIONS, font, fontOption, loadFont, setFont } from "@/lib/fonts";
 import { ICONS, settingsIcon } from "@/lib/icons";
+import { pickable } from "@/lib/models";
 import type { SegmentOption } from "@/lib/segment";
 import SegmentedControl from "@/components/SegmentedControl.vue";
 import SchedulerActivity from "@/components/settings/SchedulerActivity.vue";
@@ -21,6 +22,8 @@ import AnalyticsView from "@/components/settings/AnalyticsView.vue";
 import BackupsView from "@/components/settings/BackupsView.vue";
 import SkillsView from "@/components/settings/SkillsView.vue";
 import ExtensionView from "@/components/settings/ExtensionView.vue";
+import OwnSpace from "@/components/settings/OwnSpace.vue";
+import ModelCatalogView from "@/components/settings/ModelCatalogView.vue";
 
 const props = defineProps<{ tabId: string }>();
 const chats = useChatsStore();
@@ -69,7 +72,7 @@ const APPLY: Record<string, string> = {
 /** One-line description under each group's title. */
 const GROUP_HINTS: Record<string, string> = {
   appearance: "Skin, light/dark mode and font for this browser.",
-  models: "The background model and the chat model catalog.",
+  models: "The default model, and which models the pickers offer.",
   agent: "Harness limits and behaviour of the sallm agent.",
   skills: "Your skills and slash commands, and switches for the built-in skill modes.",
   coworker: "Item extraction, goals and the morning/weekly loop.",
@@ -192,7 +195,7 @@ function onNavKey(ev: KeyboardEvent): void {
 const fields = computed(() =>
   searching.value ? matched.value : (data.value?.fields ?? []).filter((f) => f.group === group.value),
 );
-const modelOptions = computed(() => (data.value?.catalog.models ?? []).map((m) => m.id));
+const modelOptions = computed(() => pickable(data.value?.catalog.models ?? []).map((m) => m.id));
 const zones = (() => {
   try {
     return (Intl as unknown as { supportedValuesOf(k: string): string[] }).supportedValuesOf("timeZone");
@@ -315,6 +318,11 @@ function merge(payload: SettingsPayload, keep: string[]): void {
   const kept = Object.fromEntries(keep.map((p) => [p, drafts.value[p]]));
   setData(payload);
   drafts.value = { ...drafts.value, ...kept };
+}
+
+function onCatalog(payload: SettingsPayload): void {
+  merge(payload, otherDirty(""));
+  void chats.loadModels();
 }
 
 function otherDirty(path: string): string[] {
@@ -715,26 +723,8 @@ onMounted(load);
                   <a href="#" class="link" @click.prevent="pick('config')">running configuration</a> instead.
                 </div>
               </div>
-              <div v-if="view === 'models' && data.catalog.models.length" class="q-mb-md">
-                <div class="sub-label">Model catalog</div>
-                <q-markup-table flat bordered dense>
-                  <thead>
-                    <tr><th class="text-left">Id</th><th class="text-left">Provider</th><th>Vision</th></tr>
-                  </thead>
-                  <tbody>
-                    <tr v-for="m in data.catalog.models" :key="m.id">
-                      <td class="mono">
-                        {{ m.id }}
-                        <q-badge v-if="m.id === data.catalog.default" outline color="blue-grey" label="yaml default" class="q-ml-xs" />
-                        <q-badge v-if="m.id === data.catalog.background" color="primary" label="background" class="q-ml-xs" />
-                      </td>
-                      <td>{{ m.provider }}</td>
-                      <td class="text-center"><q-icon v-if="m.vision" name="visibility" /></td>
-                    </tr>
-                  </tbody>
-                </q-markup-table>
-                <div class="text-caption text-muted q-mt-xs">Providers and models are edited in pawnai.yaml.</div>
-              </div>
+              <OwnSpace v-if="view === 'agent'" />
+              <ModelCatalogView v-if="view === 'models'" :catalog="data.catalog" @updated="onCatalog" />
 
               <div
                 v-for="f in fields"

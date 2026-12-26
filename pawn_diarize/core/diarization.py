@@ -34,6 +34,23 @@ warnings.filterwarnings("ignore")
 
 _ANON_SPEAKER_RE = re.compile(r"^SPEAKER_\d+$")
 
+# A shorter turn has too little voice for a voiceprint. It keeps its label.
+MIN_VOICEPRINT_SECONDS = 0.5
+
+
+def _voices_with_a_real_turn(turns: List[Dict[str, Any]]) -> set:
+    """Labels heard for at least ``MIN_VOICEPRINT_SECONDS`` in one go.
+
+    A label that only ever has blips is noise from the diarizer, and there is
+    nothing to recognise it by: its words go to the nearest speaker.
+    """
+    return {
+        t["speaker"]
+        for t in turns
+        if float(t["end"]) - float(t["start"]) >= MIN_VOICEPRINT_SECONDS
+    }
+
+
 
 def is_anonymous_speaker_label(label: str) -> bool:
     """True for backend-local labels like ``SPEAKER_00`` (not display names)."""
@@ -377,7 +394,7 @@ class DiarizationEngine:
                 speaker = turn["speaker"]
                 seg_start = float(turn["start"])
                 seg_end = float(turn["end"])
-                if seg_end - seg_start < 0.5:
+                if seg_end - seg_start < MIN_VOICEPRINT_SECONDS:
                     continue
                 embedding = self._embed_crop(waveform, sample_rate, seg_start, seg_end)
                 if embedding is None:
@@ -397,12 +414,8 @@ class DiarizationEngine:
                         "local_label": local_label,
                         "mean": _mean_emb(emb_list),
                         "emb_list": emb_list,
-                        "turns": [
-                            t
-                            for t in turns
-                            if t["speaker"] == local_label
-                            and float(t["end"]) - float(t["start"]) >= 0.5
-                        ],
+                        # Short ones too ("yes", "ok"): the label is known.
+                        "turns": [t for t in turns if t["speaker"] == local_label],
                         "file_offset": file_offset,
                         "source_file": str(path),
                     }
@@ -411,10 +424,9 @@ class DiarizationEngine:
             # Turns with no usable embedding still need a provisional label later.
             embedded_locals = set(local_speaker_embeddings)
             orphan_turns: Dict[str, List[Dict[str, Any]]] = {}
+            heard = _voices_with_a_real_turn(turns)
             for turn in turns:
-                if turn["speaker"] in embedded_locals:
-                    continue
-                if float(turn["end"]) - float(turn["start"]) < 0.5:
+                if turn["speaker"] in embedded_locals or turn["speaker"] not in heard:
                     continue
                 orphan_turns.setdefault(turn["speaker"], []).append(turn)
             for local_label, turn_list in orphan_turns.items():
@@ -830,11 +842,13 @@ class DiarizationEngine:
 
             speakers = set()
             print("Extracting speaker embeddings...")
+            heard = _voices_with_a_real_turn(single_file_turns)
+            single_file_turns = [t for t in single_file_turns if t["speaker"] in heard]
             for turn in single_file_turns:
                 speaker = turn["speaker"]
                 start_time = float(turn["start"])
                 end_time = float(turn["end"])
-                if end_time - start_time < 0.5:
+                if end_time - start_time < MIN_VOICEPRINT_SECONDS:
                     continue
                 embedding = self._embed_crop(waveform, sample_rate, start_time, end_time)
                 if embedding is not None:
@@ -966,8 +980,6 @@ class DiarizationEngine:
             for turn in single_file_turns:
                 start_t = float(turn["start"])
                 end_t = float(turn["end"])
-                if end_t - start_t < 0.5:
-                    continue
                 speaker = turn["speaker"]
                 display_name = matched_speakers.get(speaker, speaker)
                 segments.append({

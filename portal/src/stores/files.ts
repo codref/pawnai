@@ -3,6 +3,7 @@ import { computed, ref } from "vue";
 import { api, type FileListing } from "@/api";
 import { loadJson, saveJson } from "@/lib/storage";
 import { isAbort, notifyError } from "@/lib/errors";
+import { useDraftsStore } from "@/stores/drafts";
 import { useStylesStore } from "@/stores/styles";
 
 export interface RecentEntry {
@@ -30,6 +31,8 @@ export const useFilesStore = defineStore("files", () => {
   const recent = ref<RecentEntry[]>(loadJson<RecentEntry[]>("files.recent", []));
   /** Bumped per key when it changes on the server (open FilePanels reload). */
   const changed = ref<Record<string, number>>({});
+  /** Etag of the last write per key, when the event told us (portal saves). */
+  const etags = new Map<string, string>();
   let allKeys: string[] | null = null;
   let polling: AbortController | null = null;
   /** Subscribers to vault writes under some key prefixes (Inbox refresh). */
@@ -130,13 +133,36 @@ export const useFilesStore = defineStore("files", () => {
     await Promise.all([...prefixes].map((p) => load(p)));
   }
 
+  /** A listed file got new content: update its row instead of re-listing. */
+  function touch(key: string): boolean {
+    const prefix = parentOf(key);
+    const listing = listings.value[prefix];
+    if (!listing) return true;
+    if (!listing.files.some((f) => f.path === key)) return false;
+    const modified = new Date().toISOString();
+    const files = listing.files.map((f) => (f.path === key ? { ...f, modified } : f));
+    listings.value = { ...listings.value, [prefix]: { ...listing, files } };
+    return true;
+  }
+
+  /** The editor saved *key*. The vault event that follows carries the same etag. */
+  function savedHere(key: string, etag: string, created: boolean): void {
+    etags.set(key, etag);
+    if (created || !touch(key)) void refreshFor([key]);
+    if (created) allKeys = null;
+  }
+
   async function exists(key: string): Promise<boolean> {
     const listing = listings.value[parentOf(key)] ?? (await load(parentOf(key)));
     return Boolean(listing?.files.some((f) => f.path === key));
   }
 
-  function recordEvent(paths: string[], source: string, markUnseen: boolean): void {
+  function recordEvent(paths: string[], source: string, markUnseen: boolean, etag?: string): void {
     const at = Date.now();
+    for (const p of paths) {
+      if (etag) etags.set(p, etag);
+      else etags.delete(p);
+    }
     const existing = recent.value.filter((r) => !paths.includes(r.path));
     recent.value = [...paths.map((path) => ({ path, at, source })), ...existing].slice(0, RECENT_MAX);
     if (markUnseen && source !== "portal") {
@@ -160,10 +186,12 @@ export const useFilesStore = defineStore("files", () => {
       try {
         const res = await api().vaultEvents(since, first ? 0 : POLL_TIMEOUT, ctl.signal);
         if (!first && res.events.length) {
-          for (const ev of res.events) recordEvent(ev.paths, ev.source, true);
+          for (const ev of res.events) recordEvent(ev.paths, ev.source, true, ev.etag);
           const changed = res.events.flatMap((e) => e.paths);
           notifyWatchers(changed);
-          await refreshFor(changed);
+          // Editor saves come every few seconds: only a new file needs a listing.
+          const relist = res.events.filter((e) => !e.etag || !e.paths.every(touch)).flatMap((e) => e.paths);
+          if (relist.length) await refreshFor(relist);
         }
         if (res.resync) await Promise.all(Object.keys(listings.value).map((p) => load(p)));
         since = res.seq;
@@ -224,9 +252,13 @@ export const useFilesStore = defineStore("files", () => {
   }
 
   async function move(src: string, dst: string, overwrite = false): Promise<string | null> {
+    const drafts = useDraftsStore();
     try {
+      if (!(await drafts.settle(src))) throw new Error("this note has text that is not on the server yet");
       const stat = await api().moveFile(src, dst, overwrite);
       recordEvent([src, stat.key], "portal", false);
+      await drafts.rename(src, stat.key, stat.etag);
+      void drafts.refreshRecent();
       useStylesStore().moveEntry("file", src, stat.key);
       markSeen(src);
       await refreshFor([src, stat.key]);
@@ -237,9 +269,11 @@ export const useFilesStore = defineStore("files", () => {
     }
   }
 
-  async function remove(key: string): Promise<boolean> {
+  async function remove(key: string, purge = false): Promise<boolean> {
     try {
-      await api().deleteFile(key);
+      await api().deleteFile(key, purge);
+      await useDraftsStore().discard(key);
+      void useDraftsStore().refreshRecent();
       markSeen(key);
       useStylesStore().dropEntry("file", key);
       recordEvent([key], "portal", false);
@@ -265,6 +299,8 @@ export const useFilesStore = defineStore("files", () => {
     unseen,
     recent,
     changed,
+    etagOf: (key: string) => etags.get(key),
+    savedHere,
     isUnseen,
     folderUnseen,
     markSeen,

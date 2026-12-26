@@ -4,10 +4,14 @@
 import { computed, onMounted, ref } from "vue";
 import { api, type PlannerEvent, type SessionSummary } from "@/api";
 import { clockOf, dayHeading, minutesOf, todayISO } from "@/lib/planner";
-import { openChat, openDay, openSession, openSessions } from "@/router";
+import { openChat, openDay, openFile, openSession, openSessions } from "@/router";
+import { useDraftsStore } from "@/stores/drafts";
+import { newNote } from "@/lib/newNote";
+import { relativeTime } from "@/lib/time";
 import { isSideChat, useChatsStore } from "@/stores/chats";
 
 const chats = useChatsStore();
+const drafts = useDraftsStore();
 const today = todayISO();
 const events = ref<PlannerEvent[]>([]);
 const needs = ref<SessionSummary[]>([]);
@@ -97,6 +101,23 @@ onMounted(() => void load());
       <q-card-actions>
         <q-btn flat no-caps icon="calendar_today" label="Open day" @click="openDay({ date: today })" />
         <q-btn flat no-caps icon="auto_awesome" label="Plan my day" @click="planDay" />
+      </q-card-actions>
+    </q-card>
+
+    <q-card flat bordered class="card q-mt-md">
+      <q-card-section class="q-pb-xs text-subtitle2">Latest edited</q-card-section>
+      <q-list dense>
+        <q-item v-for="r in drafts.recent.slice(0, 5)" :key="r.key" clickable @click="openFile(r.key, { pin: true })">
+          <q-item-section avatar><q-icon :name="r.encrypted ? 'lock' : 'description'" /></q-item-section>
+          <q-item-section class="ellipsis-1">{{ r.title }}</q-item-section>
+          <q-item-section side class="text-caption">{{ relativeTime(r.edited_at) }}</q-item-section>
+        </q-item>
+        <q-item v-if="!drafts.recent.length">
+          <q-item-section class="text-muted">Documents you edit show up here.</q-item-section>
+        </q-item>
+      </q-list>
+      <q-card-actions>
+        <q-btn flat no-caps icon="note_add" label="New document" @click="newNote()" />
       </q-card-actions>
     </q-card>
 

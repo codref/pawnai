@@ -48,6 +48,7 @@ Runs once a night under a budget (`night_max_calls`, default 400; `night_max_min
 | `council` | Decisions you tagged `council: true` get five critiques and a pre-mortem | `Pawn/Decisions/…-council.md` |
 | `retros` | The last finished week, month and quarter get a retrospective with the priority mirror and calibration | `Pawn/Retros/…` |
 | `prompt_search` | Off by default (add it to `night_jobs`): tries prompt variants against your labels | `Pawn/Reviews/prompt-search-…` |
+| `self_reflection` | One model call over the day's chats and meeting summaries: the agent writes for itself, or writes nothing ([PERSONA.md](PERSONA.md#its-own-space)). Paused with `agent.self_space.enabled: false` | `Pawn/Self.md` |
 | `task_proposals` | No model calls. Open decisions, commitments and blocks that keep coming back (recurrence ≥ 2) or sit on an active goal thread get a `task_proposal` Inbox item (at most 3 a night, each item once). Approve in the portal opens the guided Task chat on the original item | Inbox |
 | `importance` | No model calls. Retrains the importance model: Keep/Check (`accept`) versus Mute (`background`, bulk included) labels with embeddings, same features as the ranker; needs 30 labels with at least 5 of each. New items get `payload.importance_score`, which the Inbox uses to pick each session's top items | `{state_dir}/emergence/importance.json` |
 

@@ -20,6 +20,10 @@ from .speakers_cmd import speakers_app  # noqa: E402
 
 app.add_typer(speakers_app, name="speakers")
 
+from .eval_cmd import eval_app  # noqa: E402
+
+app.add_typer(eval_app, name="eval")
+
 
 def _resolve_s3_paths(
     paths: List[str],
@@ -2529,8 +2533,8 @@ def listen(
       {
         "command": "transcribe-diarize",
         "audio_paths": ["s3://bucket/audio.flac"],
-        "threshold": 0.2,
-        "cross_file_threshold": 0.2,
+        "threshold": 0.7,
+        "cross_file_threshold": 0.55,
         "session": "tom-20260305",
         "device": "cpu"
       }

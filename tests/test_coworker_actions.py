@@ -126,3 +126,24 @@ def test_item_note_key_readable():
     assert key.startswith("Pawn/Items/2026-10-07-")
     assert key.endswith("-abcd1234.md")
     assert "keep-the-recordings" in key
+
+
+def test_ordinary_sentences_are_not_commands():
+    for text in (
+        "check the internet for rustfs CVE - I'm interested in the past months only",
+        "file a report on x",
+        "delete the last note",
+        "task list for today",
+        "done with that",
+        "ignore that",
+        "todo buy milk",
+        "check abcd12345 now",
+        "check database",
+    ):
+        assert parse_coworker_command(text) is None, text
+
+
+def test_command_accepts_full_id_and_any_case():
+    full = "0024014b-1111-4222-8333-444455556666"
+    assert parse_coworker_command(f"done {full}") == ("done", full, None)
+    assert parse_coworker_command("Check ABCD1234 today") == ("check", "abcd1234", "today")

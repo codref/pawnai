@@ -76,6 +76,7 @@ def record_turn(
     display: Optional[str] = None,
     run_id: Optional[str] = None,
     ended: bool = False,
+    model: Optional[str] = None,
 ) -> None:
     """Upsert the thread after a turn and mirror it to the portal (best effort)."""
     now = _now()
@@ -117,6 +118,8 @@ def record_turn(
             display=display,
             run_id=run_id,
             at=now,
+            access=access,
+            model=model,
         )
         if new_chat and new_chat != chat_id:
             with _get_session(dsn) as db:
@@ -211,8 +214,14 @@ def mirror_to_portal(
     display: Optional[str] = None,
     run_id: Optional[str] = None,
     at: Optional[datetime] = None,
+    access: Optional[str] = None,
+    model: Optional[str] = None,
 ) -> str:
-    """Append the user + assistant messages to the portal chat for *conversation*."""
+    """Append the user + assistant messages to the portal chat for *conversation*.
+
+    *access* (``chat`` | ``full``) is kept on both messages' ``context.origin``: the thread row
+    only holds the latest turn's, and this is how a turn's tool surface is told apart later.
+    """
     from pawn_server.core.portal_api import _title_from  # noqa: PLC0415
     from pawn_server.core.portal_import import _ensure_folder  # noqa: PLC0415
     from pawn_server.core.portal_models import PortalChat, PortalMessage  # noqa: PLC0415
@@ -244,6 +253,8 @@ def mirror_to_portal(
             or 0
         )
         origin = {"source": "voice", "device": device_name}
+        if access:
+            origin["access"] = access
         db.add(
             PortalMessage(
                 id=uuid.uuid4().hex,
@@ -265,6 +276,7 @@ def mirror_to_portal(
                 content=body,
                 context={"origin": origin},
                 run_id=run_id,
+                model=model or None,
                 created_at=now,
             )
         )

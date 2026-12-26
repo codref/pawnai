@@ -1,33 +1,30 @@
 <script setup lang="ts">
-// The "audio deck" for a library narration (docs/LIBRARY.md#listen): play,
-// ±15 s, speed chips, a mono time readout and level bars. While a narration is
-// being made it shows a segmented progress bar (writing → speaking n/m).
-// The audio streams from a signed /v1/media link (Range), so long episodes
-// start at once.
-import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { api } from "@/api";
-import { errorText } from "@/lib/errors";
-import { clock } from "@/lib/library";
+// The library's handle on one item's audio (docs/LIBRARY.md#listen). The sound
+// itself plays in the floating Deck (stores/deck.ts), so it goes on when this
+// row or tab goes away; here are play, play next and add to queue. While a
+// narration is being made it shows a segmented progress bar
+// (writing → speaking n/m).
+import { computed } from "vue";
+import { clock, narrationFailure } from "@/lib/library";
+import { useDeckStore } from "@/stores/deck";
 import ListenButton from "@/components/library/ListenButton.vue";
 
 const props = defineProps<{
   itemId: string;
   hasAudio: boolean;
   status: string;
+  /** The item's activity log; the last "[listen] failed: …" line says why. */
+  log?: string[];
   seconds?: number | null;
   compact?: boolean;
 }>();
 const emit = defineEmits<{ (e: "narrate", lang: string, voice: string): void }>();
 
-const SPEEDS = [0.9, 1, 1.15, 1.3, 1.5];
-const audio = ref<HTMLAudioElement | null>(null);
-const src = ref("");
-const playing = ref(false);
-const loading = ref(false);
-const error = ref("");
-const t = ref(0);
-const dur = ref(props.seconds ?? 0);
-const speed = ref(1);
+const deck = useDeckStore();
+const isCurrent = computed(() => deck.current?.item_id === props.itemId);
+const playing = computed(() => isCurrent.value && deck.sounding);
+const total = computed(() => (isCurrent.value && deck.length ? deck.length : (props.seconds ?? 0)));
+const at = computed(() => (isCurrent.value ? deck.time : 0));
 
 const progress = computed(() => {
   const s = props.status || "none";
@@ -39,88 +36,31 @@ const progress = computed(() => {
   return null;
 });
 
-watch(
-  () => props.itemId,
-  () => {
-    stop();
-    if (src.value.startsWith("blob:")) URL.revokeObjectURL(src.value);
-    src.value = "";
-    t.value = 0;
-    dur.value = props.seconds ?? 0;
-  },
-);
+const failure = computed(() => narrationFailure(props.log));
 
-watch(
-  () => props.seconds,
-  (s) => {
-    if (!dur.value && s) dur.value = s;
-  },
-);
-
-onBeforeUnmount(() => {
-  stop();
-  if (src.value.startsWith("blob:")) URL.revokeObjectURL(src.value);
-});
-
-function stop(): void {
-  audio.value?.pause();
-  playing.value = false;
-}
-
-async function toggle(): Promise<void> {
+function toggle(): void {
   if (!props.hasAudio) return;
-  if (!src.value) {
-    loading.value = true;
-    error.value = "";
-    try {
-      src.value = await api().libraryAudioUrl(props.itemId);
-    } catch (e) {
-      error.value = errorText(e);
-      loading.value = false;
-      return;
-    }
-    loading.value = false;
-    await new Promise((r) => setTimeout(r, 0));
-  }
-  const el = audio.value;
-  if (!el) return;
-  el.playbackRate = speed.value;
-  if (el.paused) {
-    await el.play().catch((e) => (error.value = errorText(e)));
-  } else el.pause();
-}
-
-function skip(delta: number): void {
-  const el = audio.value;
-  if (!el) return;
-  el.currentTime = Math.max(0, Math.min((el.duration || dur.value) - 0.1, el.currentTime + delta));
-}
-
-function setSpeed(s: number): void {
-  speed.value = s;
-  if (audio.value) audio.value.playbackRate = s;
+  if (isCurrent.value) deck.toggle();
+  else void deck.play([props.itemId]);
 }
 
 function seek(ev: MouseEvent): void {
-  const el = audio.value;
-  const bar = ev.currentTarget as HTMLElement;
-  if (!el || !dur.value) return;
-  const r = bar.getBoundingClientRect();
-  el.currentTime = ((ev.clientX - r.left) / r.width) * dur.value;
+  if (!isCurrent.value || !total.value) return;
+  const r = (ev.currentTarget as HTMLElement).getBoundingClientRect();
+  deck.seek(((ev.clientX - r.left) / r.width) * total.value);
 }
 
-/** Jump to `seconds` and play (chapters), loading the audio first if needed. */
-async function seekTo(seconds: number): Promise<void> {
+/** Jump to `seconds` and play (chapters). */
+function seekTo(seconds: number): void {
   if (!props.hasAudio) return;
-  if (!src.value || audio.value?.paused) await toggle();
-  const el = audio.value;
-  if (!el) return;
-  const go = () => (el.currentTime = Math.max(0, seconds));
-  if (el.readyState >= 1) go();
-  else el.addEventListener("loadedmetadata", go, { once: true });
+  if (!isCurrent.value) void deck.play([props.itemId], 0, seconds);
+  else {
+    deck.seek(seconds);
+    if (!deck.sounding) deck.toggle();
+  }
 }
 
-defineExpose({ toggle, skip, seekTo });
+defineExpose({ toggle, seekTo });
 </script>
 
 <template>
@@ -131,43 +71,24 @@ defineExpose({ toggle, skip, seekTo });
         dense
         round
         size="sm"
-        :loading="loading"
         :icon="playing ? 'pause' : 'play_arrow'"
         class="deck__play"
-        :aria-label="playing ? 'Pause narration' : 'Play narration'"
+        :aria-label="playing ? 'Pause' : 'Play'"
         @click="toggle"
       />
-      <q-btn v-if="!compact" flat dense round size="sm" icon="replay_10" aria-label="Back 15 seconds" @click="skip(-15)" />
-      <q-btn v-if="!compact" flat dense round size="sm" icon="forward_10" aria-label="Forward 15 seconds" @click="skip(15)" />
+      <q-btn flat dense round size="sm" icon="playlist_play" aria-label="Play next" @click="deck.enqueue([itemId], 'next')">
+        <q-tooltip>Play next</q-tooltip>
+      </q-btn>
+      <q-btn flat dense round size="sm" icon="add_to_queue" aria-label="Add to queue" @click="deck.enqueue([itemId])">
+        <q-tooltip>Add to queue</q-tooltip>
+      </q-btn>
       <span class="deck__levels" aria-hidden="true">
         <span v-for="i in 7" :key="i" class="deck__lvl" :style="{ animationDelay: `${(i * 137) % 600}ms` }" />
       </span>
-      <span class="deck__bar" role="progressbar" :aria-valuenow="Math.round(t)" @click="seek">
-        <span class="deck__fill" :style="{ width: dur ? `${(t / dur) * 100}%` : '0%' }" />
+      <span class="deck__bar" role="progressbar" :aria-valuenow="Math.round(at)" @click="seek">
+        <span class="deck__fill" :style="{ width: total ? `${(at / total) * 100}%` : '0%' }" />
       </span>
-      <span class="deck__time">{{ clock(t) }}/{{ clock(dur) }}</span>
-      <span v-if="!compact" class="deck__speeds">
-        <button
-          v-for="s in SPEEDS"
-          :key="s"
-          type="button"
-          class="deck__speed"
-          :class="{ 'deck__speed--on': speed === s }"
-          @click="setSpeed(s)"
-        >
-          {{ s.toFixed(s % 1 ? 2 : 1).replace(/0$/, "") }}x
-        </button>
-      </span>
-      <audio
-        ref="audio"
-        :src="src || undefined"
-        preload="none"
-        @play="playing = true"
-        @pause="playing = false"
-        @ended="playing = false"
-        @timeupdate="t = audio?.currentTime ?? 0"
-        @loadedmetadata="dur = audio?.duration || dur"
-      />
+      <span class="deck__time">{{ clock(at) }}/{{ clock(total) }}</span>
     </template>
 
     <template v-else-if="progress">
@@ -184,9 +105,8 @@ defineExpose({ toggle, skip, seekTo });
         tooltip="Write a 2–6 min spoken retelling and narrate it (kept in the library); the arrow picks a language"
         @listen="(lang, voice) => emit('narrate', lang, voice)"
       />
-      <span v-if="status === 'failed'" class="deck__err">last try failed</span>
+      <span v-if="status === 'failed'" class="deck__err">{{ failure ? `failed: ${failure}` : "last try failed" }}</span>
     </template>
-    <span v-if="error" class="deck__err">{{ error }}</span>
   </div>
 </template>
 
@@ -232,23 +152,6 @@ defineExpose({ toggle, skip, seekTo });
 .deck__time {
   color: var(--pawn-muted);
   white-space: nowrap;
-}
-.deck__speeds {
-  display: inline-flex;
-  gap: 2px;
-}
-.deck__speed {
-  border: 1px solid var(--pawn-border);
-  background: transparent;
-  color: var(--pawn-muted);
-  font: inherit;
-  font-size: 10px;
-  padding: 0 4px;
-  cursor: pointer;
-}
-.deck__speed--on {
-  color: var(--pawn-neon, var(--q-primary));
-  border-color: currentColor;
 }
 .deck__segs {
   display: inline-flex;

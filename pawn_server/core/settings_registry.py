@@ -31,6 +31,7 @@ GROUPS: list[tuple[str, str]] = [
     ("browser", "Browser history"),
     ("speech", "Speech"),
     ("portal", "Portal"),
+    ("sharing", "Sharing"),
     ("backup", "Backup"),
 ]
 
@@ -225,9 +226,47 @@ FIELDS: list[SettingField] = [
         "Anima file",
         "agent",
         "str",
-        "Path to the persona Markdown file. Empty for none.",
-        apply="new_chats",
+        "Path to your own persona file. Empty uses Pawn's built-in one (docs/PERSONA.md).",
         nullable=True,
+    ),
+    SettingField(
+        "agent.about_me.enabled",
+        "Use About me",
+        "agent",
+        "bool",
+        "Pawn/About me.md is part of every chat, except locked voice and rooms with other people.",
+    ),
+    SettingField(
+        "agent.about_me.learn",
+        "Learn about me from chats",
+        "agent",
+        "bool",
+        "Saves lasting facts you say about yourself, shown under the answer with Undo. Uses one "
+        "short model call when a message looks personal.",
+    ),
+    SettingField(
+        "agent.about_me.prompt_chars",
+        "About me: characters in the prompt",
+        "agent",
+        "int",
+        "How much of the note, from the top, goes into each chat (about 4 characters a token).",
+        min=200,
+    ),
+    SettingField(
+        "agent.self_space.enabled",
+        "Pawn's own space",
+        "agent",
+        "bool",
+        "Pawn keeps notes for itself in Pawn/Self.md and carries a few lines into every chat. You "
+        "can read them. Off pauses it: nothing is written and nothing is carried.",
+    ),
+    SettingField(
+        "agent.self_space.carry_chars",
+        "Own space: characters carried",
+        "agent",
+        "int",
+        "The most Pawn may carry from its own notes into each chat.",
+        min=0,
     ),
     SettingField(
         "agent.strip_thinking",
@@ -1250,6 +1289,46 @@ FIELDS: list[SettingField] = [
         "portal",
         "int",
         "0 names a chat after its first answer only.",
+        min=0,
+    ),
+    SettingField(
+        "sharing.enabled",
+        "Allow sharing",
+        "sharing",
+        "bool",
+        "Public read-only links (dead drops). Off: existing links stop working.",
+    ),
+    SettingField(
+        "sharing.public_url",
+        "Public address",
+        "sharing",
+        "str",
+        "Base URL put into new links, e.g. https://host:4000. Empty: the address you are on.",
+    ),
+    SettingField(
+        "sharing.default_ttl", "Default lifetime", "sharing", "str", "1h, 24h, 7d, 30d …"
+    ),
+    SettingField("sharing.max_ttl", "Longest lifetime", "sharing", "str", "No link lives longer."),
+    SettingField(
+        "sharing.allow_no_expiry",
+        "Allow links that never expire",
+        "sharing",
+        "bool",
+        "Not recommended.",
+    ),
+    SettingField(
+        "sharing.default_password",
+        "Password by default",
+        "sharing",
+        "bool",
+        "Suggest a generated password for every new link.",
+    ),
+    SettingField(
+        "sharing.access_log_days",
+        "Keep access log (days)",
+        "sharing",
+        "int",
+        "0 keeps it forever.",
         min=0,
     ),
     SettingField(

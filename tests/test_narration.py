@@ -121,6 +121,8 @@ def test_narration_prompt_asks_to_translate() -> None:
     same = narration.build_narration_prompt(item, "a", words=300, lang="en", article_lang="en")
     other = narration.build_narration_prompt(item, "a", words=300, lang="it", article_lang="en")
     assert "translate" not in same and "Italian (translate" in other
+    # repeated after the article, where the model still follows it
+    assert "entirely in Italian" in other.split("Article:")[1]
 
 
 def test_narrate_item_in_requested_language(env: SimpleNamespace) -> None:  # noqa: F811
@@ -149,12 +151,45 @@ def test_narrate_item_records_failures(env: SimpleNamespace) -> None:  # noqa: F
         env.cfg, item["id"], complete=lambda *a, **k: "too short", engine=FakeEngine()
     )
     assert out["narration_status"] == "failed" and not out["audio_path"]
+    assert "only 2 words" in out["enrich_log"][-1]
     short, _ = library.save(env.cfg, _read("https://s.example/x", markdown="Tiny."))
     out = narration.narrate_item(
         env.cfg, short["id"], complete=lambda *a, **k: SCRIPT, engine=FakeEngine()
     )
     assert out["narration_status"] == "failed"
     assert "too short" in out["enrich_log"][-1]
+
+
+@pytest.mark.parametrize("model", ["", "fake@m"])
+def test_script_call_is_capped_without_reasoning(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, model: str  # noqa: F811
+) -> None:
+    """Both model paths turn reasoning off, and a cut-off reply is an error."""
+    calls: list[dict[str, Any]] = []
+    reply = {"content": SCRIPT, "finish_reason": "stop"}
+
+    def fake(**kwargs: Any) -> dict[str, Any]:
+        calls.append(kwargs)
+        return reply
+
+    selection = SimpleNamespace(
+        litellm_model="openai/m", api_base="http://x", api_key="", catalog_id="fake@m"
+    )
+    monkeypatch.setattr("sallm.llm.complete", fake)
+    monkeypatch.setattr(
+        "pawn_server.core.background_llm.background_selection", lambda *a, **k: selection
+    )
+    monkeypatch.setattr(
+        "pawn_agent.utils.model_catalog.apply_model_selection", lambda *a, **k: selection
+    )
+    monkeypatch.setattr("pawn_agent.utils.model_catalog.completion_headers", lambda *a, **k: {})
+    env.cfg.library.model = model
+    item, _ = library.save(env.cfg, _read(markdown="Words about curves and keys. " * 60))
+    narration.write_script(env.cfg, item["id"], lang="it")
+    assert calls[-1]["think"] is False and calls[-1]["max_tokens"] >= 4096
+    reply["finish_reason"] = "length"
+    with pytest.raises(RuntimeError, match="output limit"):
+        narration.write_script(env.cfg, item["id"], lang="it")
 
 
 @pytest.mark.skipif(not narration.shutil.which("ffmpeg"), reason="ffmpeg not installed")

@@ -51,13 +51,16 @@ export const SKIN_OPTIONS: { id: ThemeSkin; label: string }[] = [
   { id: "cyberpunk", label: "Cyberpunk" },
 ];
 
+/** The public browser demo opens in the look of its website. */
+const DEMO = import.meta.env.VITE_PAWN_SEED === "demo";
+
 function readMode(): ThemeMode {
-  const value = loadString("theme", "auto");
+  const value = loadString("theme", DEMO ? "dark" : "auto");
   return value === "dark" || value === "light" || value === "auto" ? value : "auto";
 }
 
 function readSkin(): ThemeSkin {
-  return loadString("skin", "default") === "cyberpunk" ? "cyberpunk" : "default";
+  return loadString("skin", DEMO ? "cyberpunk" : "default") === "cyberpunk" ? "cyberpunk" : "default";
 }
 
 export const mode = ref<ThemeMode>(readMode());

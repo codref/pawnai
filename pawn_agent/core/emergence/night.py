@@ -34,6 +34,7 @@ JOBS = (
     "prompt_search",
     "task_proposals",
     "importance",
+    "self_reflection",
 )
 
 
@@ -87,6 +88,10 @@ async def _job(name: str, cfg: Any, store: Any, budget: Budget, today: date) -> 
         from pawn_agent.core.emergence import importance  # noqa: PLC0415
 
         return importance.train(cfg).get("status")
+    if name == "self_reflection":
+        from pawn_agent.core import self_space  # noqa: PLC0415
+
+        return await self_space.reflect(cfg, store=store, budget=budget)
     if name == "prompt_search":
         results = {}
         for type_name in ("decision", "commitment", "block"):

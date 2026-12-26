@@ -115,6 +115,44 @@ class AgentRunWrite(_Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
 
+class AgentMemoryLog(_Base):
+    """One change to ``About me.md`` made by the agent (``core/about_me.py``).
+
+    ``op`` is ``add|replace|remove``. ``undone_at`` set means the user took it
+    back, so the fact is never learned again (migration 0063).
+    """
+
+    __tablename__ = "agent_memory_log"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    op: Mapped[str] = mapped_column(String, nullable=False, default="add")
+    section: Mapped[str] = mapped_column(String, nullable=False, default="")
+    text: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    old_text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    quote: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    source: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    conversation: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
+    run_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    undone_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AgentSelfState(_Base):
+    """Last version of the agent's own note (``core/self_space.py``, migration 0063).
+
+    The vault copy is a mirror: when it differs from ``text`` somebody else
+    edited it, and the next access puts this version back.
+    """
+
+    __tablename__ = "agent_self_state"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    text: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    rev: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_by: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+
+
 class AgentSchedule(_Base):
     """A durable schedule for future pawn-agent turns."""
 
@@ -752,6 +790,63 @@ class LibraryCollection(_Base):
     position: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     color: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
+class LibraryPlaylist(_Base):
+    """A playlist: an ordered list of library items, repeats allowed
+    (docs/LIBRARY.md#playlists). Database only; no vault note."""
+
+    __tablename__ = "library_playlists"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    name: Mapped[str] = mapped_column(String, nullable=False, unique=True)
+    color: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    position: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
+class LibraryPlaylistEntry(_Base):
+    """One track's place in a playlist."""
+
+    __tablename__ = "library_playlist_entries"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    playlist_id: Mapped[str] = mapped_column(
+        String, ForeignKey("library_playlists.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    item_id: Mapped[str] = mapped_column(
+        String, ForeignKey("library_items.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    position: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    added_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
+class PlayerQueue(_Base):
+    """The one shared play queue (row ``main``, docs/LIBRARY.md#player).
+
+    ``rev`` changes with edits, ``command_seq`` with transport commands the
+    holder must obey; position reports change neither. ``clients`` are the
+    portals currently listening to the stream."""
+
+    __tablename__ = "player_queue"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    entries: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)  # [{key, item_id}]
+    original: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)  # keys before shuffle
+    current_key: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    position_s: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    state: Mapped[str] = mapped_column(String, nullable=False, default="paused")
+    shuffle: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    repeat: Mapped[str] = mapped_column(String, nullable=False, default="off")
+    holder_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    holder_name: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    pickup: Mapped[Optional[str]] = mapped_column(String, nullable=True)  # device handed the queue
+    clients: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    rev: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    command_seq: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    changed_by: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
 
 class CoworkerThread(_Base):

@@ -1,12 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { Dialog } from "quasar";
 import { api, HttpError, type Chat } from "@/api";
 import { useFilesStore } from "@/stores/files";
 import { useTabsStore } from "@/stores/tabs";
 import { isSideChat, useChatsStore } from "@/stores/chats";
 import { useAnnotationsStore } from "@/stores/annotations";
-import { openChat, openDay, openSession } from "@/router";
+import { closeTab, openChat, openDay, openFile, openSession } from "@/router";
 import { vTarget, type Target } from "@/lib/targets";
 import { fileIcon } from "@/lib/icons";
 import EntryBanner from "@/components/style/EntryBanner.vue";
@@ -14,6 +13,10 @@ import { toWorkspace } from "@/lib/workspace";
 import { errorText, notifyError } from "@/lib/errors";
 import { promptTags } from "@/lib/dialogs";
 import { splitFrontmatter } from "@/lib/markdown";
+import { frontFromYaml, frontYaml, isEncryptedKey } from "@/lib/noteText";
+import { decryptNote, encryptNote, renameNote } from "@/lib/newNote";
+import { useDraftsStore } from "@/stores/drafts";
+import { useNoteKeyStore } from "@/stores/noteKey";
 import { fullTime, relativeTime } from "@/lib/time";
 import MarkdownView from "@/components/MarkdownView.vue";
 import CodeEditor from "@/components/CodeEditor.vue";
@@ -23,6 +26,8 @@ const props = defineProps<{ fileKey: string; tabId: string; edit?: boolean }>();
 const files = useFilesStore();
 const tabs = useTabsStore();
 const chats = useChatsStore();
+const drafts = useDraftsStore();
+const noteKey = useNoteKeyStore();
 
 const IMAGE_RE = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i;
 const TEXT_RE = /\.(md|txt|json|ya?ml|csv|base|canvas)$/i;
@@ -35,17 +40,26 @@ const writable = ref(false);
 const lastModified = ref<string | null>(null);
 const blobUrl = ref("");
 const editing = ref(false);
-const draft = ref("");
-const saving = ref(false);
-const remoteChanged = ref(false);
+/** Encrypted note without its key: the envelope waiting to be opened. */
+const locked = ref("");
 const tags = ref<string[]>([]);
 const tagsSource = ref<"frontmatter" | "db" | "">("");
 const savingTags = ref(false);
 
+const encrypted = computed(() => isEncryptedKey(props.fileKey));
 const isImage = computed(() => IMAGE_RE.test(props.fileKey));
-const isText = computed(() => TEXT_RE.test(props.fileKey) || !/\.[a-z0-9]+$/i.test(props.fileKey));
-const isMarkdown = computed(() => /\.md$/i.test(props.fileKey));
-const dirty = computed(() => editing.value && draft.value !== content.value);
+const isText = computed(() => encrypted.value || TEXT_RE.test(props.fileKey) || !/\.[a-z0-9]+$/i.test(props.fileKey));
+const isMarkdown = computed(() => encrypted.value || /\.md$/i.test(props.fileKey));
+/** The autosave session while editing (stores/drafts.ts owns the text). */
+const session = computed(() => (editing.value ? drafts.sessions[props.fileKey] : undefined));
+const body = computed({
+  get: () => session.value?.body ?? "",
+  set: (v: string) => drafts.edit(props.fileKey, { body: v }),
+});
+const dirty = computed(() => {
+  const s = drafts.sessions[props.fileKey];
+  return Boolean(s && drafts.isDirty(s));
+});
 const parts = computed(() => splitFrontmatter(content.value));
 const crumbs = computed(() => props.fileKey.split("/"));
 
@@ -61,11 +75,17 @@ const eventDay = computed(() => front("start").slice(0, 10));
 async function load(): Promise<void> {
   loading.value = true;
   error.value = "";
-  remoteChanged.value = false;
   try {
     if (isText.value) {
       const f = await api().readFile(props.fileKey);
-      content.value = f.content;
+      locked.value = "";
+      if (f.encrypted) {
+        if (await noteKey.canOpen(f.content)) content.value = await noteKey.decrypt(f.content);
+        else {
+          content.value = "";
+          locked.value = f.content;
+        }
+      } else content.value = f.content;
       etag.value = f.etag;
       writable.value = f.writable;
       lastModified.value = f.last_modified;
@@ -79,9 +99,28 @@ async function load(): Promise<void> {
     }
     files.markSeen(props.fileKey);
   } catch (e) {
-    error.value = e instanceof HttpError && e.status === 404 ? "This file no longer exists." : errorText(e);
+    const gone = e instanceof HttpError && e.status === 404;
+    if (gone && props.edit && isText.value && (await unlockForNew())) {
+      // A new note, reloaded before anything was typed.
+      drafts.create(props.fileKey, encrypted.value);
+      resumeEdit();
+      return;
+    }
+    error.value = gone ? "This file no longer exists." : errorText(e);
   } finally {
     loading.value = false;
+  }
+}
+
+async function unlockForNew(): Promise<boolean> {
+  return !encrypted.value || noteKey.ensure().catch(() => false);
+}
+
+async function unlock(): Promise<void> {
+  try {
+    if (await noteKey.ensure(locked.value)) await load();
+  } catch (e) {
+    notifyError(e, "Could not unlock");
   }
 }
 
@@ -100,13 +139,17 @@ async function editTags(): Promise<void> {
   if (next === null) return;
   savingTags.value = true;
   try {
+    if (!(await drafts.settle(props.fileKey))) throw new Error("this note has text that is not on the server yet");
     const t = await api().setFileTags(props.fileKey, next);
     tags.value = t.tags;
     tagsSource.value = t.source;
     tabs.pin(props.tabId);
     void files.refreshFor([props.fileKey]);
     // Frontmatter edits change the file body (and its etag).
-    if (t.source === "frontmatter" && !editing.value) await load();
+    if (t.source === "frontmatter") {
+      if (editing.value) await drafts.remoteChanged(props.fileKey);
+      else await load();
+    }
   } catch (e) {
     notifyError(e, "Could not save tags");
   } finally {
@@ -114,82 +157,112 @@ async function editTags(): Promise<void> {
   }
 }
 
+// ── editing: autosaved, see docs/PORTAL.md#notes ─────────────────────────
 function startEdit(): void {
-  draft.value = content.value;
+  if (editing.value) return;
+  drafts.open(props.fileKey, content.value, etag.value, encrypted.value);
   editing.value = true;
   tabs.pin(props.tabId);
   tabs.clearEdit(props.tabId);
 }
 
-async function cancelEdit(): Promise<void> {
-  if (dirty.value && !(await confirmDiscard())) return;
-  editing.value = false;
-  if (remoteChanged.value) await load();
+/** Continue a session that already runs: a new note, a rename, a recovered draft. */
+function resumeEdit(): boolean {
+  const s = drafts.resume(props.fileKey);
+  if (!s) return false;
+  writable.value = true;
+  editing.value = true;
+  loading.value = false;
+  tabs.pin(props.tabId);
+  return true;
 }
 
-function confirmDiscard(): Promise<boolean> {
-  return new Promise((resolve) => {
-    Dialog.create({
-      title: "Discard changes?",
-      message: `Your edits to ${props.fileKey} are not saved.`,
-      cancel: { label: "Keep editing", flat: true },
-      ok: { label: "Discard", color: "negative", flat: true },
-    })
-      .onOk(() => resolve(true))
-      .onCancel(() => resolve(false))
-      .onDismiss(() => resolve(false));
-  });
+// A new note exists from its first save on: a reload must not start it over.
+watch(
+  () => session.value?.etag,
+  (tag) => {
+    if (tag) tabs.clearEdit(props.tabId);
+  },
+);
+
+function saveNow(): void {
+  void drafts.flush(props.fileKey);
 }
 
-async function save(force = false): Promise<void> {
-  if (!editing.value || saving.value) return;
-  saving.value = true;
-  try {
-    let tag = etag.value;
-    if (force) tag = (await api().readFile(props.fileKey)).etag;
-    const stat = await api().writeFile(props.fileKey, draft.value, tag);
-    tabs.pin(props.tabId);
-    etag.value = stat.etag;
-    content.value = draft.value;
-    lastModified.value = new Date().toISOString();
-    remoteChanged.value = false;
+/** Show the preview at once; saving goes on in the background. */
+async function done(): Promise<void> {
+  const s = session.value;
+  if (!s) return;
+  const key = props.fileKey;
+  if (!s.etag && !drafts.isDirty(s)) {
     editing.value = false;
+    await drafts.close(key);
+    closeTab(props.tabId);
+    return;
+  }
+  content.value = s.front + s.body;
+  editing.value = false;
+  await drafts.close(key);
+  if (editing.value || props.fileKey !== key) return;
+  content.value = s.front + s.body;
+  etag.value = s.etag;
+  if (!drafts.isDirty(s)) lastModified.value = new Date().toISOString();
+}
+
+const statusChip = computed(() => {
+  const s = session.value;
+  if (!s) return null;
+  if (s.status === "conflict") return { label: "conflict", cls: "danger", hint: "The server has a different version" };
+  if (s.status === "local")
+    return s.journalFailed
+      ? { label: "not saved", cls: "danger", hint: `Neither the server nor this browser could store it: ${s.error}` }
+      : { label: "local only", cls: "warn", hint: `Kept in this browser, retrying. ${s.error}` };
+  if (drafts.isDirty(s)) return { label: "syncing", cls: "info busy", hint: "Saving… click to save now (Ctrl+S)" };
+  if (!s.etag) return { label: "new", cls: "", hint: "The file is created when you start typing" };
+  return { label: "synced", cls: "ok", hint: "Everything is saved" };
+});
+
+const canRevert = computed(() => Boolean(session.value && session.value.body !== session.value.startBody));
+
+async function saveCopy(): Promise<void> {
+  try {
+    const gone = !session.value?.remote;
+    const copy = await drafts.saveCopy(props.fileKey);
+    openFile(copy, { pin: true });
+    if (gone) closeTab(props.tabId);
   } catch (e) {
-    if (e instanceof HttpError && e.status === 409) onConflict();
-    else notifyError(e, "Save failed");
-  } finally {
-    saving.value = false;
+    notifyError(e, "Could not save the copy");
   }
 }
 
-/** Stale etag: someone (usually Pawn) wrote the file after we read it. */
-function onConflict(): void {
-  Dialog.create({
-    title: "File changed on the server",
-    message: `${props.fileKey} was changed after you opened it. Overwrite it with your version, or reload theirs and lose your edits?`,
-    cancel: { label: "Keep editing", flat: true },
-    ok: { label: "Overwrite", color: "negative", flat: true },
-    options: {
-      type: "radio",
-      model: "overwrite",
-      items: [
-        { label: "Overwrite with my version", value: "overwrite" },
-        { label: "Reload theirs (discard my edits)", value: "reload" },
-      ],
-    },
-  }).onOk(async (choice: string) => {
-    if (choice === "reload") {
-      editing.value = false;
-      await load();
-    } else {
-      await save(true);
-    }
-  });
+async function dropMine(): Promise<void> {
+  editing.value = false;
+  await drafts.discard(props.fileKey);
+  closeTab(props.tabId);
 }
+
+const showProps = ref(false);
+const yaml = computed(() => frontYaml(session.value?.front ?? ""));
+function setYaml(ev: Event): void {
+  const next = (ev.target as HTMLTextAreaElement).value;
+  if (next.trim() !== yaml.value.trim()) drafts.edit(props.fileKey, { front: frontFromYaml(next) });
+}
+
+// Locked (here or in another tab): the text leaves the screen.
+watch(
+  () => noteKey.lockCount,
+  () => {
+    if (!encrypted.value) return;
+    editing.value = false;
+    content.value = "";
+    void load();
+  },
+);
 
 // ── right-click layer: the body is a file target; side chats about it ────
 const fileName = computed(() => crumbs.value[crumbs.value.length - 1] ?? props.fileKey);
-const bodyTarget = computed<Target>(() => ({
+// Encrypted notes get no target: every verb would copy text into the database.
+const bodyTarget = computed<Target | null>(() => (encrypted.value ? null : {
   kind: "file",
   ref: props.fileKey,
   label: fileName.value,
@@ -200,7 +273,7 @@ const bodyTarget = computed<Target>(() => ({
 const annotations = useAnnotationsStore();
 const bodyEl = ref<HTMLElement | null>(null);
 const fileRefs = computed(() => [props.fileKey]);
-const fileNotes = computed(() => annotations.forTargets("file", fileRefs.value));
+const fileNotes = computed(() => (encrypted.value ? [] : annotations.forTargets("file", fileRefs.value)));
 function noteLabel(body: string, quote?: string): string {
   const one = (body || (quote ? `“${quote}”` : "")).replace(/\s+/g, " ").trim();
   return one.length > 60 ? one.slice(0, 59) + "…" : one || "Highlight";
@@ -225,24 +298,35 @@ function openSide(c: Chat, ev?: Event): void {
 watch(
   () => files.changed[props.fileKey],
   (n, old) => {
-    if (!n || n === old || saving.value) return;
-    if (editing.value) remoteChanged.value = true;
-    else void load();
+    if (!n || n === old) return;
+    const tag = files.etagOf(props.fileKey);
+    if (drafts.sessions[props.fileKey]) void drafts.remoteChanged(props.fileKey, tag);
+    else if (!tag || tag !== etag.value) void load();
+  },
+);
+
+// A background save finished (recovered text, or the tab was in preview): the
+// preview and the next edit must start from the new version.
+watch(
+  () => Boolean(drafts.sessions[props.fileKey]),
+  (running) => {
+    if (running) return;
+    setTimeout(() => {
+      const tag = files.etagOf(props.fileKey);
+      if (!editing.value && !loading.value && tag && tag !== etag.value) void load();
+    }, 50);
   },
 );
 
 watch(dirty, (d) => tabs.setStatus(props.tabId, { dirty: d }), { immediate: true });
 
-function beforeUnload(ev: BeforeUnloadEvent): void {
-  if (dirty.value) ev.preventDefault();
-}
 onMounted(async () => {
-  window.addEventListener("beforeunload", beforeUnload);
+  if (resumeEdit()) return;
   await load();
-  if (props.edit && writable.value) startEdit();
+  if (props.edit && writable.value && !editing.value && !locked.value) startEdit();
 });
 onBeforeUnmount(() => {
-  window.removeEventListener("beforeunload", beforeUnload);
+  if (editing.value) void drafts.close(props.fileKey);
   if (blobUrl.value) URL.revokeObjectURL(blobUrl.value);
 });
 </script>
@@ -256,10 +340,14 @@ onBeforeUnmount(() => {
       :default-icon="fileIcon(fileKey)"
     />
     <div class="row items-center no-wrap q-px-md q-py-sm border-b">
-      <q-icon :name="isImage ? 'image' : 'description'" size="20px" class="q-mr-sm text-muted" />
+      <q-icon :name="encrypted ? 'lock' : isImage ? 'image' : 'description'" size="20px" class="q-mr-sm text-muted" />
       <div class="col ellipsis-1">
         <span v-for="(c, i) in crumbs" :key="i">
-          <span :class="i === crumbs.length - 1 ? 'text-weight-medium' : 'text-muted'">{{ c }}</span>
+          <span v-if="i < crumbs.length - 1" class="text-muted">{{ c }}</span>
+          <span v-else-if="writable && isText" class="text-weight-medium cursor-pointer" @click="renameNote(fileKey)">
+            {{ c }}<q-tooltip>Rename</q-tooltip>
+          </span>
+          <span v-else class="text-weight-medium">{{ c }}</span>
           <span v-if="i < crumbs.length - 1" class="text-muted q-mx-xs">/</span>
         </span>
       </div>
@@ -271,12 +359,19 @@ onBeforeUnmount(() => {
         <q-tooltip>Outside Pawn/ and not marked “pawn: editable”</q-tooltip>
       </q-badge>
       <template v-if="editing">
-        <span v-if="dirty" class="pawn-status warn q-mr-sm">unsaved</span>
-        <q-btn flat dense no-caps label="Cancel" class="q-mr-xs" @click="cancelEdit" />
-        <q-btn unelevated dense no-caps color="primary" icon="save" label="Save" :loading="saving" @click="save()" />
+        <button v-if="statusChip" type="button" class="pawn-status save-chip q-mr-sm" :class="statusChip.cls" @click="saveNow">
+          {{ statusChip.label }}
+          <q-tooltip>{{ statusChip.hint }}</q-tooltip>
+        </button>
+        <q-btn flat dense no-caps icon="undo" label="Revert" class="q-mr-xs" :disable="!canRevert" @click="drafts.revert(fileKey)">
+          <q-tooltip>Back to the text from when you started editing (Ctrl+Z undoes it)</q-tooltip>
+        </q-btn>
+        <q-btn unelevated dense no-caps color="primary" icon="visibility" label="Done" @click="done">
+          <q-tooltip>Show the note; it saves by itself</q-tooltip>
+        </q-btn>
       </template>
       <q-btn
-        v-else-if="isText && writable && !loading && !error"
+        v-else-if="isText && writable && !loading && !error && !locked"
         flat
         dense
         no-caps
@@ -284,7 +379,7 @@ onBeforeUnmount(() => {
         label="Edit"
         @click="startEdit"
       />
-      <q-btn v-if="sideChats.length" flat dense no-caps size="sm" icon="question_answer" :label="String(sideChats.length)" class="q-ml-xs">
+      <q-btn v-if="sideChats.length && !encrypted" flat dense no-caps size="sm" icon="question_answer" :label="String(sideChats.length)" class="q-ml-xs">
         <q-tooltip>Side chats about this file</q-tooltip>
         <q-menu auto-close>
           <q-list dense style="min-width: 220px">
@@ -320,9 +415,33 @@ onBeforeUnmount(() => {
         </q-menu>
       </q-btn>
       <q-btn flat dense round icon="refresh" class="q-ml-xs" aria-label="Reload" :disable="editing" @click="load" />
+      <q-btn v-if="isMarkdown && writable && !loading && !error" flat dense round icon="more_vert" aria-label="Note actions">
+        <q-menu auto-close anchor="bottom right" self="top right">
+          <q-list dense style="min-width: 190px">
+            <q-item clickable @click="renameNote(fileKey)">
+              <q-item-section avatar><q-icon name="edit" /></q-item-section>
+              <q-item-section>Rename…</q-item-section>
+            </q-item>
+            <q-item v-if="!encrypted" clickable :disable="editing" @click="encryptNote(fileKey)">
+              <q-item-section avatar><q-icon name="lock" /></q-item-section>
+              <q-item-section>Encrypt…</q-item-section>
+            </q-item>
+            <template v-else>
+              <q-item v-if="!locked" clickable @click="drafts.lockNotes()">
+                <q-item-section avatar><q-icon name="lock_reset" /></q-item-section>
+                <q-item-section>Lock encrypted notes</q-item-section>
+              </q-item>
+              <q-item v-if="!locked" clickable :disable="editing" @click="decryptNote(fileKey)">
+                <q-item-section avatar><q-icon name="lock_open" /></q-item-section>
+                <q-item-section>Decrypt to plain note…</q-item-section>
+              </q-item>
+            </template>
+          </q-list>
+        </q-menu>
+      </q-btn>
     </div>
 
-    <div v-if="!loading && !error" class="row items-center q-px-md q-py-xs border-b tag-row">
+    <div v-if="!loading && !error && !encrypted" class="row items-center q-px-md q-py-xs border-b tag-row">
       <q-icon name="sell" size="14px" class="text-muted q-mr-xs" />
       <span v-for="t in tags" :key="t" class="tag-chip cursor-pointer" @click="editTags">#{{ t }}</span>
       <q-btn
@@ -332,6 +451,7 @@ onBeforeUnmount(() => {
         size="sm"
         :label="tags.length ? 'Edit' : 'Add tags'"
         :loading="savingTags"
+        :disable="Boolean(session && !session.etag)"
         class="text-muted"
         @click="editTags"
       >
@@ -364,8 +484,25 @@ onBeforeUnmount(() => {
       </template>
     </q-banner>
 
-    <q-banner v-if="remoteChanged && editing" dense class="pawn-banner warn">
-      This file changed on the server while you were editing. Saving will ask before overwriting.
+    <q-banner v-if="session?.status === 'conflict'" dense class="pawn-banner danger" role="alert">
+      {{
+        session.remote
+          ? "This note was also changed elsewhere. Autosave is paused; your text is safe in this browser."
+          : "This file was deleted elsewhere. Your text is safe in this browser."
+      }}
+      <template #action>
+        <q-btn flat dense no-caps label="Keep mine" @click="drafts.keepMine(fileKey)" />
+        <q-btn v-if="session.remote" flat dense no-caps label="Take theirs" @click="drafts.takeTheirs(fileKey)" />
+        <q-btn v-else flat dense no-caps label="Discard mine" @click="dropMine" />
+        <q-btn flat dense no-caps label="Save mine as a copy" @click="saveCopy" />
+      </template>
+    </q-banner>
+    <q-banner v-if="session?.discarded" dense class="pawn-banner warn">
+      Another version of your text is kept in this browser.
+      <template #action>
+        <q-btn flat dense no-caps label="Restore it" @click="drafts.restoreDiscarded(fileKey)" />
+        <q-btn flat dense no-caps label="Dismiss" @click="drafts.dismissDiscarded(fileKey)" />
+      </template>
     </q-banner>
 
     <div v-if="loading" class="col flex flex-center"><q-spinner size="32px" /></div>
@@ -373,8 +510,29 @@ onBeforeUnmount(() => {
       <q-icon name="error_outline" size="40px" />
       <div class="q-mt-sm">{{ error }}</div>
     </div>
-    <div v-else-if="editing" class="col q-pa-md editor-wrap">
-      <CodeEditor v-model="draft" @save="save()" />
+    <div v-else-if="locked" class="col flex flex-center column text-muted">
+      <q-icon name="lock" size="40px" />
+      <div class="q-my-md">This note is encrypted.</div>
+      <q-btn unelevated no-caps color="primary" icon="lock_open" label="Unlock" @click="unlock" />
+    </div>
+    <div v-else-if="editing" class="col column no-wrap editor-wrap" :class="{ 'q-pa-md': !isMarkdown }">
+      <div v-if="session && isMarkdown && !encrypted" class="props">
+        <button type="button" class="props-head" :aria-expanded="showProps" @click="showProps = !showProps">
+          <q-icon :name="showProps ? 'expand_more' : 'chevron_right'" /> Properties
+        </button>
+        <textarea
+          v-if="showProps"
+          class="props-yaml"
+          :value="yaml"
+          :rows="yaml.split('\n').length"
+          aria-label="Note properties (YAML)"
+          spellcheck="false"
+          @change="setYaml"
+        />
+      </div>
+      <div class="col editor-wrap">
+        <CodeEditor v-model="body" :prose="isMarkdown" @save="saveNow" @blur="saveNow" />
+      </div>
     </div>
     <div v-else class="col pawn-scroll">
       <div class="row no-wrap q-pa-lg file-row">
@@ -395,7 +553,7 @@ onBeforeUnmount(() => {
         </template>
         <pre v-else class="plain" data-pawn-anchor-root>{{ content }}</pre>
       </div>
-      <AnnotationLayer v-if="isText" kind="file" :refs="fileRefs" :root-for="() => bodyEl" />
+      <AnnotationLayer v-if="isText && !encrypted" kind="file" :refs="fileRefs" :root-for="() => bodyEl" />
       </div>
     </div>
   </div>
@@ -416,6 +574,41 @@ onBeforeUnmount(() => {
 }
 .editor-wrap {
   min-height: 0;
+}
+.save-chip {
+  border: 0;
+  cursor: pointer;
+  font-family: inherit;
+}
+.props {
+  flex: none;
+  width: 100%;
+  max-width: 80ch;
+  margin: 0 auto;
+  padding: 8px 16px 0;
+  /* Same font as the editor, so 80ch is the same column. */
+  font: 15px var(--pawn-mono);
+}
+.props-head {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--pawn-muted);
+  font-family: inherit;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+.props-yaml {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  padding: 6px 10px;
+  resize: vertical;
+  border: 1px solid var(--pawn-border);
+  background: var(--pawn-code-bg);
+  color: inherit;
+  font-family: var(--pawn-mono);
+  font-size: 0.8rem;
 }
 .file-image {
   max-width: 100%;

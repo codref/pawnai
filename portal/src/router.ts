@@ -28,6 +28,7 @@ export const router = createRouter({
     { path: "/drops", name: "drops", component: Empty },
     { path: "/webnotes", name: "webnotes", component: Empty },
     { path: "/trail", name: "trail", component: Empty },
+    { path: "/shares", name: "shares", component: Empty },
     { path: "/brainmap/:board", name: "brainmap", component: Empty },
     { path: "/web", name: "web", component: Empty },
     { path: "/:pathMatch(.*)*", redirect: "/" },
@@ -133,6 +134,7 @@ function locationFor(kind: string, ref: string): RouteLocationRaw {
   if (kind === "library") return { name: "library" };
   if (kind === "webnotes") return { name: "webnotes" };
   if (kind === "trail") return { name: "trail" };
+  if (kind === "shares") return { name: "shares" };
   if (kind === "drops") {
     const date = ref && ref !== TOOL_REF ? ref : dropsRoute.date;
     return { name: "drops", query: date ? { date } : {} };
@@ -189,7 +191,7 @@ router.afterEach((to) => {
     brainmapRoute.board = board;
     brainmapRoute.focus = queryString(to.query.focus);
     if (tabs.activeId !== tabId("brainmap", board)) tabs.open("brainmap", board, { pin: true });
-  } else if (to.name === "inbox" || to.name === "settings" || to.name === "sessions" || to.name === "day" || to.name === "speakers" || to.name === "pulses" || to.name === "assistants" || to.name === "browser" || to.name === "drops" || to.name === "library" || to.name === "webnotes" || to.name === "trail") {
+  } else if (to.name === "inbox" || to.name === "settings" || to.name === "sessions" || to.name === "day" || to.name === "speakers" || to.name === "pulses" || to.name === "assistants" || to.name === "browser" || to.name === "drops" || to.name === "library" || to.name === "webnotes" || to.name === "trail" || to.name === "shares") {
     if (to.name === "day") {
       const date = queryString(to.query.date);
       const view = queryString(to.query.view);
@@ -313,6 +315,12 @@ export function openTrail(opts: OpenOptions = {}): void {
   void router.push(routeFor(tab));
 }
 
+/** Dead drops tool tab: public share links. */
+export function openShares(opts: OpenOptions = {}): void {
+  const tab = useTabsStore().open("shares", TOOL_REF, { ...opts, pin: true });
+  void router.push(routeFor(tab));
+}
+
 /** Assistants tool tab (voice assistants: phone, laptop). */
 export function openAssistants(opts: OpenOptions = {}): void {
   const tab = useTabsStore().open("assistants", TOOL_REF, { ...opts, pin: true });
@@ -359,6 +367,7 @@ export function openTarget(kind: TabKind, ref: string, opts: OpenOptions = {}): 
   else if (kind === "library") openLibrary(opts);
   else if (kind === "webnotes") openWebNotes(opts);
   else if (kind === "trail") openTrail(opts);
+  else if (kind === "shares") openShares(opts);
   else if (kind === "drops") openDrops(ref && ref !== TOOL_REF ? ref : undefined, opts);
   else if (kind === "brainmap") openBrainmap(ref || "items", "", opts);
   else if (kind === "web") openWeb(ref, opts);

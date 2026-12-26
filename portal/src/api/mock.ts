@@ -2,16 +2,21 @@
 // State lives in memory only; a reload starts from the seed data again.
 
 import { applyByteRange, silentWav, wavBlob } from "@/lib/wav";
+import { frontFromYaml, frontYaml, noteName, splitHead } from "@/lib/noteText";
 import { MockBrainmap, mockObservationId } from "./mockBrainmap";
 import { egoGraph } from "@/lib/brainmap/graph";
 import { MockBoards } from "./mockBoards";
 import { MockDrops } from "./mockDrops";
+import { MockPlayer } from "./mockPlayer";
 import { MockPulses } from "./mockPulses";
 import { MockSkills } from "./mockSkills";
+import { MockShares } from "./mockShares";
 import { MockTrail } from "./mockTrail";
 import { GRADIENT_KEYS as MOCK_GRADIENTS, SWATCH_KEYS as MOCK_SWATCHES } from "@/lib/palette";
 import {
   HttpError,
+  type LearnedFact,
+  type OwnSpace,
   type Annotation,
   type Board,
   type BoardCreate,
@@ -95,6 +100,8 @@ import {
   type FileListing,
   type FileHit,
   type FileStat,
+  type NoteCryptoParams,
+  type RecentEdit,
   type FileTags,
   type Folder,
   type FolderCreate,
@@ -114,12 +121,19 @@ import {
   type PulseSubscribe,
   type PulseSubscription,
   type MessageCreate,
+  type CatalogPatch,
   type ModelCatalog,
   type PortalApi,
   type ReindexResult,
   type LinkPreview,
   type LibraryBulkOp,
   type LibraryBulkResult,
+  type PlayerControl,
+  type PlayerEdit,
+  type PlayerReport,
+  type PlayerState,
+  type Playlist,
+  type PlaylistDetail,
   type LibraryCounts,
   type LibraryItem,
   type SourceBundle,
@@ -152,6 +166,14 @@ import {
   type DropsTimeline,
   type WebNote,
   type WebNotePatch,
+  type Share,
+  type ShareAccess,
+  type ShareCreate,
+  type ShareDoc,
+  type ShareLink,
+  type ShareList,
+  type SharePatch,
+  type ShareSource,
   type TrailConfig,
   type TrailPage,
   type TrailPageDetail,
@@ -464,22 +486,35 @@ const MOCK_FIELDS: Omit<SettingField, "value" | "running" | "source" | "yaml_val
   },
 ];
 
+const mockHidden = new Set<string>(["ollama@medgemma2:26b"]);
+let mockFetch = true;
+
 function mockCatalog(): ModelCatalog {
+  const fetched: ModelCatalog["models"] = [
+    { id: "ollama@bonsai-2:9b", provider: "ollama", model: "bonsai-2:9b", vision: true, fetched: true, details: { parameter_size: "9.0B", quantization: "Q2_0", context_window: 32768, size: 3_180_879_995 } },
+    { id: "ollama@medgemma2:26b", provider: "ollama", model: "medgemma2:26b", vision: true, fetched: true, details: { parameter_size: "25.2B", quantization: "Q4_K_M", context_window: 32768, size: 18_740_726_008 } },
+  ];
+  const models: ModelCatalog["models"] = [
+    { id: "ollama@gemma4:4b", provider: "ollama", model: "gemma4:4b", vision: true },
+    ...(mockFetch ? fetched : []),
+    {
+      id: "openrouter@qwen3-235b",
+      provider: "openrouter",
+      model: "qwen3-235b",
+      reasoning: ["none", "low", "medium", "high"],
+      reasoning_default: "low",
+      routes: ["balanced", "nitro", "floor"],
+      route_default: "balanced",
+    },
+    { id: "openrouter@claude-sonnet", provider: "openrouter", model: "claude-sonnet", vision: true, reasoning: ["low", "medium", "high"], reasoning_default: "medium" },
+  ];
   return {
     default: "ollama@gemma4:4b",
     background: "ollama@gemma4:4b",
-    models: [
-      { id: "ollama@gemma4:4b", provider: "ollama", model: "gemma4:4b", vision: true },
-      {
-        id: "openrouter@qwen3-235b",
-        provider: "openrouter",
-        model: "qwen3-235b",
-        reasoning: ["none", "low", "medium", "high"],
-        reasoning_default: "low",
-        routes: ["balanced", "nitro", "floor"],
-        route_default: "balanced",
-      },
-      { id: "openrouter@claude-sonnet", provider: "openrouter", model: "claude-sonnet", vision: true, reasoning: ["low", "medium", "high"], reasoning_default: "medium" },
+    models: models.map((m) => (mockHidden.has(m.id) ? { ...m, hidden: true } : m)),
+    providers: [
+      { id: "ollama", backend: "sallama", local: true, fetch_models: mockFetch, online: true },
+      { id: "openrouter", backend: null, local: false, fetch_models: false, online: null },
     ],
   };
 }
@@ -509,6 +544,26 @@ const MOCK_YAML: Record<string, unknown> = {
   "tts.xtts.enabled": true,
   "tts.xtts.accept_license": false,
 };
+
+function mockTracks(): LibraryNote[] {
+  const rows: [string, string, string, number, string][] = [
+    ["Night City Run", "Neon Harbor", "Chrome Rain", 243, "Focus"],
+    ["Chrome Rain", "Neon Harbor", "Chrome Rain", 221, "Focus"],
+    ["Ghost Signal", "Neon Harbor", "Chrome Rain", 310, ""],
+    ["Blue Grid", "Vektor", "Grid Lines", 187, ""],
+    ["Static Bloom", "Vektor", "Grid Lines", 264, ""],
+    ["An extraordinarily long track title that has to truncate somewhere sensible", "Aoi Mori", "Undertow", 402, ""],
+  ];
+  return rows.map(([title, artist, album, seconds, collection], n) => ({
+    ...mockLibraryItem(`trk${n + 1}`, title, album, `pawn-media:trk${n + 1}`, ["music"], "unread", { collection, audio: true }),
+    kind: "audio" as const,
+    artist,
+    album,
+    track: n + 1,
+    audio_path: `Pawn/Library/media/${artist} - ${title}.mp3`,
+    audio_seconds: seconds,
+  }));
+}
 
 function mockLibraryItem(
   id: string,
@@ -970,9 +1025,9 @@ export class MockApi implements PortalApi {
     return c;
   }
 
-  private publish(paths: string[], source: string, runId: string | null = null): void {
+  private publish(paths: string[], source: string, runId: string | null = null, etag?: string): void {
     this.eventSeq += 1;
-    this.events.push({ seq: this.eventSeq, paths, source, run_id: runId });
+    this.events.push({ seq: this.eventSeq, paths, source, run_id: runId, ...(etag ? { etag } : {}) });
     if (this.events.length > 200) this.events.shift();
     const w = this.waiters;
     this.waiters = [];
@@ -1356,6 +1411,12 @@ export class MockApi implements PortalApi {
         reply.context = { ...reply.context, pulse_events: [ref] };
         h.onPulses?.([ref]);
       }
+      if (/\b(i am|i'm|i like|my)\b/i.test(text)) {
+        // Mock agent: a fact picked up from the message, with Undo.
+        const fact: LearnedFact = { id: `fact-${Date.now()}`, op: "add", section: "Who I am", text: text.slice(0, 120), old_text: null, undone: false };
+        reply.context = { ...reply.context, learned: [fact] };
+        h.onLearned?.([fact]);
+      }
       if (/^\/teams\b|teams/i.test(text)) {
         // Mock agent: a workflow run that waits for the user's OK.
         const a = this.skills.queueAction("teams-send-message", text.replace(/^\/teams\s*/i, "") || "hello");
@@ -1365,7 +1426,7 @@ export class MockApi implements PortalApi {
       }
       list.push(reply);
       chat.last_message_at = nowIso();
-      h.onMessage?.({ id: reply.id, seq: reply.seq, role: "assistant" });
+      h.onMessage?.({ id: reply.id, seq: reply.seq, role: "assistant", model: reply.model });
       if (list.length === 2 && chat.title_auto !== false) {
         // Mimic background auto-naming after the first answer.
         await sleep(500, signal);
@@ -1581,10 +1642,81 @@ export class MockApi implements PortalApi {
       mockLibraryItem("lib3", "Why elliptic curves are suddenly in trouble", "Filippo Valsorda", "https://words.filippo.io/nsa-advisory/", [], "unread", { enrich: "failed" }),
       mockLibraryItem("lib4", "Growing tomatoes on a balcony", "Garden Weekly", "https://garden.example/tomatoes", ["gardening"], "unread", { dead: true, days: 45 }),
       mockLibraryItem("lib5", "NSA Urging Rapid Transition to Post-Quantum Cryptography", "Mirror", "https://mirror.example/nsa-pqc", ["pqc"], "unread", {}),
+      ...mockTracks(),
     ].map((i) => [i.id, i]),
   );
   private libCollections: { name: string; position: number; color: string }[] = [{ name: "Crypto", position: 1, color: "" }];
   private libUndo = new Map<string, LibraryItem[]>();
+
+  // ── playlists and the shared queue (in memory) ──
+  private playlists: { id: string; name: string; color: string; position: number; entries: { entry_id: string; item_id: string }[] }[] = [
+    { id: "pl1", name: "Night drive", color: "hot", position: 1, entries: ["trk1", "trk3", "trk5"].map((item_id, n) => ({ entry_id: `e${n}`, item_id })) },
+  ];
+  private player = new MockPlayer((id) => this.library.get(id)!);
+  private seq = 0;
+
+  mediaHref(path: string): string {
+    return path;
+  }
+
+  private playlistDetail(id: string): PlaylistDetail {
+    const p = this.playlists.find((x) => x.id === id);
+    if (!p) throw new HttpError(404, "no such playlist");
+    const entries = p.entries.filter((e) => this.library.has(e.item_id)).map((e) => ({ entry_id: e.entry_id, item: { ...this.library.get(e.item_id)! } }));
+    return {
+      id: p.id, name: p.name, color: p.color, position: p.position, count: entries.length,
+      seconds: entries.reduce((n, e) => n + (e.item.audio_seconds ?? 0), 0),
+      item_ids: entries.map((e) => e.item.id), entries,
+    };
+  }
+
+  async libraryPlaylists(): Promise<Playlist[]> {
+    await sleep(20);
+    return this.playlists.map((p) => this.playlistDetail(p.id));
+  }
+  async libraryPlaylist(id: string): Promise<PlaylistDetail> {
+    await sleep(20);
+    return this.playlistDetail(id);
+  }
+  async libraryPlaylistCreate(name: string, itemIds: string[] = []): Promise<PlaylistDetail> {
+    const id = `pl${++this.seq + 1}`;
+    this.playlists.push({ id, name, color: "", position: this.playlists.length + 1, entries: [] });
+    return itemIds.length ? this.libraryPlaylistAdd(id, itemIds) : this.playlistDetail(id);
+  }
+  async libraryPlaylistPatch(id: string, body: { name?: string; color?: string; position?: number }): Promise<void> {
+    Object.assign(this.playlists.find((p) => p.id === id) ?? {}, body);
+    this.playlists.sort((a, b) => a.position - b.position);
+  }
+  async libraryPlaylistDelete(id: string): Promise<void> {
+    this.playlists = this.playlists.filter((p) => p.id !== id);
+  }
+  async libraryPlaylistAdd(id: string, itemIds: string[], after?: string): Promise<PlaylistDetail & { added?: string[] }> {
+    const p = this.playlists.find((x) => x.id === id)!;
+    const fresh = itemIds.map((item_id) => ({ entry_id: `e${++this.seq}x`, item_id }));
+    const at = after === undefined ? p.entries.length : after === "" ? 0 : p.entries.findIndex((e) => e.entry_id === after) + 1;
+    p.entries.splice(at, 0, ...fresh);
+    return { ...this.playlistDetail(id), added: fresh.map((e) => e.entry_id) };
+  }
+  async libraryPlaylistRemove(id: string, entryIds: string[]): Promise<PlaylistDetail> {
+    const p = this.playlists.find((x) => x.id === id)!;
+    p.entries = p.entries.filter((e) => !entryIds.includes(e.entry_id));
+    return this.playlistDetail(id);
+  }
+  async libraryPlaylistMove(id: string, entryId: string, after: string): Promise<PlaylistDetail> {
+    const p = this.playlists.find((x) => x.id === id)!;
+    const moving = p.entries.find((e) => e.entry_id === entryId)!;
+    p.entries = p.entries.filter((e) => e !== moving);
+    p.entries.splice(after ? p.entries.findIndex((e) => e.entry_id === after) + 1 : 0, 0, moving);
+    return this.playlistDetail(id);
+  }
+
+  playerState = () => this.player.state();
+  playerQueue = (body: PlayerEdit) => this.player.edit(body);
+  playerControl = (body: PlayerControl) => this.player.control(body);
+  playerClaim = (clientId: string, name: string, play = true) => this.player.claim(clientId, name, play);
+  playerReport = (body: PlayerReport) => this.player.report(body);
+  playerStream = (_clientId: string, _name: string, onState: (s: PlayerState) => void, signal: AbortSignal) =>
+    this.player.stream(onState, signal);
 
   private libShelf(i: LibraryItem, shelf: string): boolean {
     const dupes = new Set(
@@ -1640,7 +1772,7 @@ export class MockApi implements PortalApi {
     await sleep(40);
     const all = [...this.library.values()];
     const shelves = Object.fromEntries(
-      ["all", "intake", "untagged", "duplicates", "dead", "stale", "listen", "archived"].map((s) => [s, all.filter((i) => this.libShelf(i, s)).length]),
+      ["all", "intake", "untagged", "duplicates", "dead", "stale", "listen", "music", "podcasts", "archived"].map((s) => [s, all.filter((i) => this.libShelf(i, s)).length]),
     ) as LibraryCounts["shelves"];
     const tags = new Map<string, number>();
     for (const i of all) if (i.status !== "archived") for (const t of i.tags) tags.set(t, (tags.get(t) ?? 0) + 1);
@@ -2026,9 +2158,10 @@ export class MockApi implements PortalApi {
     return { bundle, job };
   }
 
-  async libraryAudioUrl(): Promise<string> {
+  async libraryAudioUrl(id = ""): Promise<string> {
     await sleep(30);
-    const bytes = this.audioBytes();
+    // Tracks need some length for the player to be worth looking at.
+    const bytes = id.startsWith("trk") ? silentWav(40, 8000) : this.audioBytes();
     let binary = "";
     for (const b of bytes) binary += String.fromCharCode(b);
     return `data:audio/wav;base64,${btoa(binary)}`;
@@ -2326,6 +2459,7 @@ export class MockApi implements PortalApi {
       last_modified: f.modified,
       writable,
       tags: this.fileTags.get(key) ?? [],
+      encrypted: key.endsWith(".md.enc"),
     };
   }
 
@@ -2343,9 +2477,43 @@ export class MockApi implements PortalApi {
     this.assertWritable(key, cur?.content);
     if (!etag && cur) throw new HttpError(409, `'${key}' already exists`);
     if (etag && (!cur || cur.etag !== etag)) throw new HttpError(409, `'${key}' changed since it was read`);
+    let front = "";
+    let head = "";
+    let title = noteName(key);
+    if (key.endsWith(".md")) {
+      const split = splitHead(content);
+      head = split.front;
+      const lines = frontYaml(head).split("\n").filter((l) => l && !/^updated:/.test(l));
+      title = /^\s*#+\s+(.+)/.exec(split.body)?.[1]?.trim() ?? title;
+      if (!lines.some((l) => l.startsWith("id:"))) {
+        lines.push(`id: ${Math.random().toString(16).slice(2, 14)}`, `title: ${JSON.stringify(title)}`, `created: ${nowIso()}`, "source: portal");
+      }
+      front = frontFromYaml([...lines, `updated: ${nowIso()}`].join("\n"));
+      content = front + split.body;
+    }
     const stat = this.writeKey(key, content);
-    this.publish([key], "portal");
-    return stat;
+    this.docEdits.set(key, { key, title, encrypted: key.endsWith(".md.enc"), edited_at: nowIso() });
+    this.publish([key], "portal", null, stat.etag);
+    return { ...stat, front, head };
+  }
+
+  private docEdits = new Map<string, RecentEdit>();
+  private crypto: NoteCryptoParams | null = null;
+
+  async recentEdits(limit = 8): Promise<RecentEdit[]> {
+    return [...this.docEdits.values()]
+      .filter((r) => this.files.has(r.key))
+      .sort((a, b) => (b.edited_at ?? "").localeCompare(a.edited_at ?? ""))
+      .slice(0, limit);
+  }
+
+  async noteCrypto(): Promise<NoteCryptoParams | null> {
+    return this.crypto;
+  }
+
+  async setNoteCrypto(params: NoteCryptoParams): Promise<void> {
+    if (this.crypto) throw new HttpError(409, "A passphrase is already set up");
+    this.crypto = params;
   }
 
   async moveFile(src: string, dst: string, overwrite = false): Promise<FileStat> {
@@ -2438,23 +2606,8 @@ export class MockApi implements PortalApi {
   }
 
   async listModels(): Promise<ModelCatalog> {
-    return {
-      default: "ollama@gemma4:4b",
-      background: "ollama@gemma4:4b",
-      models: [
-        { id: "ollama@gemma4:4b", provider: "ollama", model: "gemma4:4b", vision: true },
-        {
-        id: "openrouter@qwen3-235b",
-        provider: "openrouter",
-        model: "qwen3-235b",
-        reasoning: ["none", "low", "medium", "high"],
-        reasoning_default: "low",
-        routes: ["balanced", "nitro", "floor"],
-        route_default: "balanced",
-      },
-      { id: "openrouter@claude-sonnet", provider: "openrouter", model: "claude-sonnet", vision: true, reasoning: ["low", "medium", "high"], reasoning_default: "medium" },
-      ],
-    };
+    const all = mockCatalog();
+    return { ...all, models: all.models.filter((m) => !m.hidden) };
   }
 
   async vaultEvents(since: number, timeout: number, signal?: AbortSignal): Promise<VaultEvents> {
@@ -2859,6 +3012,19 @@ export class MockApi implements PortalApi {
     return this.settingsPayload();
   }
 
+  async patchCatalog(body: CatalogPatch): Promise<SettingsPayload> {
+    for (const [id, off] of Object.entries(body.hidden ?? {})) {
+      if (off) mockHidden.add(id);
+      else mockHidden.delete(id);
+    }
+    mockFetch = body.fetch?.ollama ?? mockFetch;
+    return this.settingsPayload();
+  }
+
+  async refreshCatalog(): Promise<SettingsPayload> {
+    return this.settingsPayload();
+  }
+
   async settingsStatus(): Promise<SettingsStatus> {
     await sleep(120);
     return {
@@ -3093,6 +3259,27 @@ export class MockApi implements PortalApi {
   async approveSkillProposal(slug: string, sha256: string): Promise<SkillRow> {
     await sleep(80);
     return this.skills.approveProposal(slug, sha256);
+  }
+
+  async undoLearned(id: string): Promise<LearnedFact> {
+    await sleep(60);
+    for (const list of this.messages.values())
+      for (const m of list) {
+        const learned = (m.context as { learned?: LearnedFact[] }).learned;
+        const hit = learned?.find((f) => f.id === id);
+        if (hit) return Object.assign(hit, { undone: true });
+      }
+    throw new HttpError(404, "no such change");
+  }
+
+  async ownSpace(): Promise<OwnSpace> {
+    await sleep(40);
+    return { path: "Pawn/Self.md", enabled: true, exists: true, carry_chars: 420, entries: 6 };
+  }
+
+  async resetOwnSpace(): Promise<{ archived: string | null }> {
+    await sleep(80);
+    return { archived: "Pawn/Self/reset.md" };
   }
 
   async rejectSkillProposal(slug: string): Promise<{ slug: string; rejected: boolean }> {
@@ -4052,6 +4239,40 @@ export class MockApi implements PortalApi {
       .filter((n) => !needle || [n.body_md, n.quote, n.page_title, n.url, ...n.tags].join(" ").toLowerCase().includes(needle))
       .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
       .slice(0, p.limit ?? 50);
+  }
+
+  private shares = new MockShares();
+
+  listShares(): Promise<ShareList> {
+    return this.shares.list();
+  }
+
+  createShare(body: ShareCreate): Promise<ShareLink> {
+    return this.shares.create(body);
+  }
+
+  previewShare(body: ShareSource): Promise<{ doc: ShareDoc; warnings: string[] }> {
+    return this.shares.preview(body);
+  }
+
+  patchShare(id: string, body: SharePatch): Promise<{ share: Share; password: string | null }> {
+    return this.shares.patch(id, body);
+  }
+
+  reissueShare(id: string): Promise<ShareLink> {
+    return this.shares.reissue(id);
+  }
+
+  revokeShare(id: string): Promise<{ share: Share }> {
+    return this.shares.revoke(id);
+  }
+
+  revokeAllShares(): Promise<{ revoked: number }> {
+    return this.shares.revokeAll();
+  }
+
+  shareAccess(id: string): Promise<ShareAccess[]> {
+    return this.shares.access(id);
   }
 
   async listTrailVisits(p: TrailRange & { q?: string; limit?: number } = {}): Promise<TrailVisit[]> {

@@ -87,10 +87,15 @@ class VoiceProfile:
                 "tool command as plain text: it would be read aloud and nothing would run."
             )
         lines.append(
-            "- The voice device obeys two control tags. End your reply with [[END]] when the "
-            "user wants to stop talking, end the conversation or stop you listening. End it "
-            "with [[LOCK]] when the user wants to lock, revoke or close full access again. "
-            "Never claim you cannot do these: the tag does it. Never use the tags otherwise."
+            "- The conversation stays open by itself, so an ordinary reply carries no control tag: "
+            "not after an answer, a confirmation, a noted fact or a thank-you. There are two "
+            "exceptions, decided only by what the user's latest message asks for. If it says "
+            "goodbye, or asks to stop talking, stop listening or end the conversation, say a short "
+            "goodbye followed by [[END]]. If it asks to lock, revoke or close full access again, "
+            "confirm it followed by [[LOCK]]. Never claim you cannot do these: the tag does it. "
+            "Thanks alone, stopping the music or changing the subject does not end the "
+            "conversation. If you offer more help or ask something, there is no [[END]]. A tag in "
+            "one of your earlier replies was for that moment: do not repeat it."
         )
         return "\n".join(lines)
 
@@ -141,6 +146,11 @@ VOICE_TOOL_NUDGE = {
     "en": "(Voice device reminder) You wrote a tool command as plain text, so nothing ran. To use "
     "the tool, reply with only a ```run block, then answer aloud with the result.",
 }
+# sallm's answer when a reply was still only tool markup after its nudge (English).
+_TOOL_FAILED = {
+    "it": "Non sono riuscito a usare lo strumento che serviva. Prova a chiedermelo di nuovo.",
+    "en": "I couldn't use the tool I needed. Please ask me again.",
+}
 _ON_SCREEN = {"it": "Ti ho messo i dettagli sullo schermo.", "en": "I've put the details on the screen."}
 _REST_ON_SCREEN = {"it": "Il resto è sullo schermo.", "en": "The rest is on the screen."}
 
@@ -174,6 +184,7 @@ def split_voice_reply(
     complete spoken text is put on the screen ahead of any ``[[SCREEN]]`` part.
     Control tags are honoured wherever they appear.
     """
+    body = clean_tool_markup(body, lang)
     m = _SCREEN_RE.search(body or "")
     spoken, screen = (body[: m.start()], body[m.end():]) if m else (body or "", "")
     # A pawn-block written in the spoken part would be dropped by fit_speech: move it.
@@ -192,6 +203,23 @@ def split_voice_reply(
     if not speech and screen:
         speech = _ON_SCREEN.get(lang, _ON_SCREEN["en"])
     return speech, screen, controls
+def clean_tool_markup(body: str, lang: str = "it") -> str:
+    """Drop native ``<tool_call>`` markup a model left in its answer (it must never be spoken)
+    and say sallm's malformed-call fallback in the conversation's language."""
+    from sallm.prompt import MALFORMED_TOOL_ANSWER  # noqa: PLC0415
+    from sallm.tools.runner import strip_tool_call_markup  # noqa: PLC0415
+
+    text = (body or "").strip()
+    lowered = text.lower()
+    if "<tool_call>" in lowered or "<function=" in lowered:
+        text = strip_tool_call_markup(text)
+        if not text:
+            return _TOOL_FAILED.get(lang, _TOOL_FAILED["en"])
+    if text == MALFORMED_TOOL_ANSWER:
+        return _TOOL_FAILED.get(lang, _TOOL_FAILED["en"])
+    return text
+
+
 _CONTROL_RE = re.compile(r"\[\[\s*(END|LOCK)\s*\]\]", re.I)
 
 

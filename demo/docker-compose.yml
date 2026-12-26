@@ -1,0 +1,33 @@
+# Stores for the Pawn demo (see README.md). Everything binds to localhost and
+# nothing is shared with docker/docker-compose.yml.
+name: pawn-demo
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    container_name: pawn-demo-postgres
+    environment:
+      POSTGRES_USER: demo
+      POSTGRES_PASSWORD: demo
+      POSTGRES_DB: pawndemo
+    ports: ["127.0.0.1:5434:5432"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ../docker/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U demo -d pawndemo"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  s3:
+    image: chrislusf/seaweedfs@sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef
+    container_name: pawn-demo-s3
+    command: ["server", "-dir=/data", "-s3", "-s3.config=/etc/seaweedfs/s3.json", "-ip.bind=0.0.0.0", "-volume.max=20"]
+    ports: ["127.0.0.1:9100:8333"]
+    volumes:
+      - s3data:/data
+      - ./s3.json:/etc/seaweedfs/s3.json:ro
+
+volumes:
+  pgdata:
+  s3data:

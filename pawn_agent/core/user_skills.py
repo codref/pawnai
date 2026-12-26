@@ -63,6 +63,7 @@ RESERVED_SLASH = frozenset(
     {
         "/idea", "/drop", "/note", "/event", "/goal", "/goals", "/park", "/research",
         "/inbox", "/model", "/stats", "/reset", "/exit", "/quit", "/skills", "/help",
+        "/me", "/remember",
     }
 )  # fmt: skip
 MAX_PROMPT_CHARS = 12_000

@@ -63,6 +63,8 @@ class _State:
         self.wake = threading.Event()
         self.last_prune = 0.0
         self.installed = False
+        self.cfg: Any = None
+        self.revision = -1
 
 
 _state = _State()
@@ -147,6 +149,10 @@ def _norm_base(api_base: Optional[str]) -> str:
 
 
 def _load_catalog(cfg: Any) -> None:
+    from pawn_agent.utils.model_discovery import revision  # noqa: PLC0415
+
+    _state.cfg = cfg
+    _state.revision = revision()
     _state.models.clear()
     _state.bare.clear()
     try:
@@ -163,6 +169,11 @@ def _load_catalog(cfg: Any) -> None:
 
 def resolve_model(model: str, api_base: Optional[str] = None) -> tuple[str, Optional[str]]:
     """``(catalog id, provider)`` for a LiteLLM model id, else ``(bare id, None)``."""
+    if _state.cfg is not None:
+        from pawn_agent.utils.model_discovery import revision  # noqa: PLC0415
+
+        if revision() != _state.revision:  # a model was installed since
+            _load_catalog(_state.cfg)
     bare = _bare_model(model)
     hit = _state.models.get((_norm_base(api_base), bare)) or _state.bare.get(bare)
     if hit:

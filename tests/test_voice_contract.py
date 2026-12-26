@@ -198,7 +198,9 @@ def test_media_library_golden_matches_browse_shape() -> None:
 
     body = json.loads((CONTRACTS / "voice" / "media_library.json").read_text(encoding="utf-8"))
     root, page = body["library"], body["items"]
-    assert {"collections", "shelves", "resume"} == set(root)
+    assert {"playlists", "collections", "shelves", "resume"} == set(root)
+    for p in root["playlists"]:
+        assert {"id", "name", "color", "count", "seconds"} == set(p)
     assert set(root["shelves"]) == set(media.BROWSE_SHELVES)
     for c in root["collections"]:
         assert {"name", "color", "count", "seconds"} == set(c)

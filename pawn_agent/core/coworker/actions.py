@@ -22,8 +22,12 @@ from pawn_core.vault_config import vault_store_from_config
 
 logger = logging.getLogger(__name__)
 
+# The id must look like one (short id or full UUID): these verbs also start
+# ordinary sentences ("check the internet for …") that belong to the agent.
+_ITEM_ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{8}"
 _COMMAND_RE = re.compile(
-    r"^(file|task|later|ignore|mute|unmute|check|done|approve|reject|todo|delete|promote|reopen|remind|track|not_mine)\s+(\S+)(?:\s+(.+))?$",
+    r"^(file|task|later|ignore|mute|unmute|check|done|approve|reject|todo|delete|promote|reopen|remind|track|not_mine)"
+    rf"\s+({_ITEM_ID})(?:\s+(.+))?$",
     re.IGNORECASE,
 )
 
@@ -55,12 +59,15 @@ _UNSAFE = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 
 
 def parse_coworker_command(text: str) -> Optional[tuple[str, str, Optional[str]]]:
-    """Parse ``<action> <id> [arg]`` for any action in ``ACTIONS``."""
+    """Parse ``<action> <id> [arg]`` for any action in ``ACTIONS``.
+
+    Returns None unless the second word has the shape of an item id.
+    """
     match = _COMMAND_RE.match((text or "").strip())
     if not match:
         return None
     action = match.group(1).lower()
-    item_id = match.group(2).strip()
+    item_id = match.group(2).lower()
     arg = (match.group(3) or "").strip() or None
     return action, item_id, arg
 
@@ -419,6 +426,14 @@ def _apply_sync(
         updated = itemdb.update_item(cfg.db_dsn, item["id"], status="dismissed")
         sink.note(updated or item, "dismissed")
         return f"Rejected people update {item['short_id']}."
+
+    if action in {"approve", "reject"} and item.get("kind") == "voice_unknown":
+        from pawn_server.core import unknown_voices  # noqa: PLC0415
+
+        receipt = unknown_voices.resolve_item(cfg, item, action, arg)
+        fresh = itemdb.get_item(cfg.db_dsn, item["id"]) or item
+        sink.note(fresh, fresh.get("status") or "")
+        return receipt
 
     if action in {"approve", "reject"} and item.get("kind") == "pulse_proposal":
         return _resolve_pulse(cfg, item, action, sink)

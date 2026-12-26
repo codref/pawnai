@@ -126,7 +126,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -1048,6 +1048,10 @@ from pawn_server.core.skills_api import build_router as _build_skills_router  # 
 
 app.include_router(_build_skills_router(_get_cfg, _require_token))
 
+from pawn_server.core.persona_api import build_router as _build_persona_router  # noqa: E402
+
+app.include_router(_build_persona_router(_get_cfg, _require_token))
+
 from pawn_server.core.workflows_api import build_router as _build_workflows_router  # noqa: E402
 
 app.include_router(_build_workflows_router(_get_cfg, _require_token))
@@ -1079,8 +1083,10 @@ app.include_router(_build_extension_router(_get_cfg, _require_token))
 
 # Library: saved articles, tags, collections, narrations — docs/LIBRARY.md.
 from pawn_server.core.library_api import build_router as _build_library_router  # noqa: E402
+from pawn_server.core.player_api import build_router as _build_player_router  # noqa: E402
 
 app.include_router(_build_library_router(_get_cfg, _require_token))
+app.include_router(_build_player_router(_get_cfg, _require_token))
 
 # Sources: save what a link points to (podcast episodes) — docs/plans/SOURCES.md.
 from pawn_server.core.sources_api import build_router as _build_sources_router  # noqa: E402
@@ -1096,6 +1102,13 @@ app.include_router(_build_drops_router(_get_cfg, _require_token))
 from pawn_server.core.web_api import build_router as _build_web_router  # noqa: E402
 
 app.include_router(_build_web_router(_get_cfg, _require_token))
+
+# Share links ("dead drops"): public /v1/share and the owner's /v1/portal/shares.
+from pawn_server.core.shares_api import build_owner_router as _build_shares_router  # noqa: E402
+from pawn_server.core.shares_api import build_public_router as _build_share_router  # noqa: E402
+
+app.include_router(_build_share_router(_get_cfg))
+app.include_router(_build_shares_router(_get_cfg, _require_token))
 
 # Edge API (/v1/pawn/edge) — stateless model calls for desktop assistants.
 from pawn_server.core.edge_api import build_router as _build_edge_router  # noqa: E402
@@ -1173,6 +1186,9 @@ async def chat_completions(
         cfg, _last_user_message(messages), registry=_sallm_registry
     )
     if resolved.mode == "reply":
+        _sallm_registry.note_exchange(
+            session_id, _last_user_message(messages), resolved.text, cfg
+        )
         if req.stream:
             return StreamingResponse(
                 _stream_sse(resolved.text, req.model), media_type="text/event-stream"
@@ -1222,9 +1238,11 @@ async def chat_completions(
 
 @app.get("/v1/pawn/models", dependencies=[Depends(_require_token)])
 async def list_pawn_models(cfg: Any = Depends(_get_cfg)) -> dict:
-    """Selectable catalog ids for the Pawn plugin. No credentials."""
+    """Selectable catalog ids for the model pickers. No credentials."""
     from pawn_agent.utils.model_catalog import public_catalog  # noqa: PLC0415
+    from pawn_agent.utils.model_discovery import refresh  # noqa: PLC0415
 
+    await asyncio.to_thread(refresh, cfg)
     return public_catalog(cfg)
 
 
@@ -1851,6 +1869,30 @@ async def sessions_audio(
             status_code=exc.status_code, detail=str(exc), headers=exc.headers or None
         ) from exc
     return StreamingResponse(chunks, status_code=status, media_type=mime, headers=headers)
+
+
+@app.get("/v1/media/{item_id}/cover")
+async def media_cover(
+    item_id: str,
+    sig: str = Query(default=""),
+    exp: int = Query(default=0),
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(_security),
+    cfg: Any = Depends(_get_cfg),
+) -> Response:
+    """A library item's artwork. Bearer token or a signed link."""
+    from pawn_server.core import media  # noqa: PLC0415
+
+    token = str(getattr(cfg, "api_token", "") or "")
+    bearer_ok = bool(token) and credentials is not None and credentials.credentials == token
+    if token and not bearer_ok and not media.signature_ok(token, f"cover:{item_id}", exp, sig):
+        raise HTTPException(status_code=403 if sig else 401, detail="Cover link expired or invalid")
+    try:
+        data = await asyncio.to_thread(media.read_cover, cfg, item_id)
+    except media.MediaError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return Response(
+        content=data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"}
+    )
 
 
 @app.get("/v1/media/{item_id}")
@@ -3229,6 +3271,7 @@ def pawn_chat_stream(
 
         resolved = await resolve_chat_message(cfg, message, registry=_sallm_registry)
         if resolved.mode == "reply":
+            _sallm_registry.note_exchange(conversation, message, resolved.text, cfg)
             async for chunk in _answer(resolved.text):
                 yield chunk
             yield _sse_event("done", {"conversation": conversation})
@@ -3422,9 +3465,70 @@ def pawn_chat_stream(
                     wf_actions,
                 ):
                     yield chunk
+                # The answer is stored and shown; learning only holds the stream open.
+                learning = _learn_from_turn(
+                    cfg,
+                    message,
+                    source=source,
+                    conversation=conversation,
+                    run_id=run_id,
+                    model=data.model,
+                    since=datetime.fromtimestamp(turn_t0, timezone.utc),
+                    hooks=hooks,
+                )
+                for _ in range(max(1, int(_LEARN_WAIT / keepalive))):
+                    finished, _pending = await asyncio.wait({learning}, timeout=keepalive)
+                    if finished:
+                        break
+                    yield _SSE_KEEPALIVE
+                if learning.done() and not learning.cancelled() and learning.result():
+                    yield _sse_event("learned", {"facts": learning.result(), "run_id": run_id})
         yield _sse_event("done", {"conversation": conversation, "run_id": run_id})
 
     return _gen()
+
+
+# How long a chat stream stays open for the "Learned" chip; past it, the chip
+# appears when the chat is opened again.
+_LEARN_WAIT = 60.0
+_LEARNERS: set[asyncio.Task] = set()
+
+
+def _learn_from_turn(
+    cfg: Any,
+    message: str,
+    *,
+    source: str,
+    conversation: str,
+    run_id: Optional[str],
+    model: Optional[str],
+    since: datetime,
+    hooks: Any = None,
+) -> asyncio.Task:
+    """Learn about the user from *message* in its own task (it outlives the stream).
+
+    Its result is every change of the turn, those the agent made with ``about_me``
+    included; they are stored on the answer so the chip survives a reload.
+    """
+    from pawn_agent.core import about_me  # noqa: PLC0415
+
+    async def _run() -> list[dict]:
+        await about_me.learn(
+            cfg, message, source=source, conversation=conversation, run_id=run_id, model=model
+        )
+        try:
+            facts = await asyncio.to_thread(about_me.for_conversation, cfg, conversation, since)
+            if facts and hooks is not None and hasattr(hooks, "on_learned"):
+                await hooks.on_learned(facts)
+        except Exception as exc:  # noqa: BLE001 — the chip is optional
+            logger.debug("learned facts not collected: %s", exc)
+            return []
+        return facts
+
+    task = asyncio.create_task(_run())
+    _LEARNERS.add(task)
+    task.add_done_callback(_LEARNERS.discard)
+    return task
 
 
 def _turn_pulse_events(dsn: str, conversation: str, since: datetime) -> list[dict]:
@@ -3685,6 +3789,13 @@ async def pawn_voice(body: PawnVoiceRequest, cfg: Any = Depends(_get_cfg)) -> St
                 yield _sse_event("error", {"message": data})
             elif event == "result":
                 run_id = data.run_id
+                logger.info(
+                    "pawn voice %r: run %s access=%s model=%s",
+                    conversation,
+                    run_id,
+                    voice.access,
+                    used["model"] or "(background)",
+                )
                 speech, screen, controls = split_voice_reply(
                     voice_answer_body(data.response or ""),
                     lang[:2],
@@ -3710,7 +3821,20 @@ async def pawn_voice(body: PawnVoiceRequest, cfg: Any = Depends(_get_cfg)) -> St
                     answer=speech,
                     display=screen or None,
                     run_id=run_id,
+                    model=used["model"] or None,
                 )
+                if voice.access == "full":
+                    # Locked voice may be anyone in the room: nothing is learned there.
+                    from pawn_agent.core import about_me  # noqa: PLC0415
+
+                    about_me.learn_later(
+                        cfg,
+                        message,
+                        source="voice",
+                        conversation=conversation,
+                        run_id=run_id,
+                        model=data.model,
+                    )
         done: dict[str, Any] = {
             "conversation": conversation,
             "run_id": run_id,
@@ -3845,8 +3969,34 @@ def create_app(cfg: Any) -> FastAPI:
     return app
 
 
+# The share page is public and shares an origin with the portal (and its token),
+# so it may run only its own scripts and load nothing from elsewhere.
+_SHARE_PAGES = ("/s", "/portal/share.html")
+SHARE_PAGE_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data:; media-src 'self'; font-src 'self'; connect-src 'self'; "
+        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    ),
+    "Referrer-Policy": "no-referrer",
+    "X-Robots-Tag": "noindex, nofollow",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Cache-Control": "no-store",
+}
+
+
+@app.middleware("http")
+async def _share_page_headers(request: Request, call_next: Any) -> Any:
+    response = await call_next(request)
+    if request.url.path in _SHARE_PAGES:
+        response.headers.update(SHARE_PAGE_HEADERS)
+    return response
+
+
 def _mount_portal(cfg: Any) -> None:
     """Serve the built portal SPA at ``/portal`` (no-op until ``make portal``)."""
+    from fastapi.responses import FileResponse  # noqa: PLC0415
     from fastapi.staticfiles import StaticFiles  # noqa: PLC0415
 
     if any(getattr(route, "path", None) == "/portal" for route in app.routes):
@@ -3855,4 +4005,9 @@ def _mount_portal(cfg: Any) -> None:
     path = Path(raw)
     if not raw or not (path / "index.html").is_file():
         return
+    share_page = path / "share.html"
+    if share_page.is_file() and not any(getattr(r, "path", None) == "/s" for r in app.routes):
+        app.add_api_route(
+            "/s", lambda: FileResponse(share_page), methods=["GET"], include_in_schema=False
+        )
     app.mount("/portal", StaticFiles(directory=str(path), html=True), name="portal")

@@ -16,7 +16,7 @@ from pawn_agent.utils.config import ApiSection, PortalConfig
 from pawn_agent.utils.db import AgentRun, VaultTask
 from pawn_core.config import VaultConfig
 from pawn_core.database import Base
-from pawn_core.vault import VaultStore
+from pawn_core.vault import VaultStore, parse_frontmatter
 from pawn_server.core import api_server
 from pawn_server.core.portal_api import build_tag_tree, list_folder, rename_tag
 from pawn_server.core.portal_models import PORTAL_TABLES
@@ -434,7 +434,9 @@ def test_files_list_read_write_move_delete(env: SimpleNamespace) -> None:
             json={"src": "Pawn/Scratch/n.md", "dst": "Pawn/Scratch/sub/m.md"},
         )
         assert moved.status_code == 200, moved.text
-        assert env.store.read("Pawn/Scratch/sub/m.md") == "v2"
+        moved_text = env.store.read("Pawn/Scratch/sub/m.md")
+        assert moved_text.endswith("\n---\n\nv2")
+        assert parse_frontmatter(moved_text)[0]["source"] == "portal"
         assert not env.store.exists("Pawn/Scratch/n.md")
 
         up = client.post(
@@ -804,3 +806,31 @@ def test_parse_archive_before() -> None:
     assert parse_archive_before("2026-12-01T00:00:00+01:00") == datetime(2026, 11, 30, 23, 0)
     with pytest.raises(ValueError):
         parse_archive_before("yesterday")
+
+
+def test_assistant_message_model_falls_back_to_its_run(env: SimpleNamespace) -> None:
+    """Turns on the background model (and voice mirrors) stored no model: the run's is shown."""
+    engine = sa.create_engine(env.cfg.db_dsn)
+    with TestClient(api_server.create_app(env.cfg)) as client:
+        chat = _chat(client)
+        events = _say(client, chat["id"], "hi")
+        assert [d for e, d in events if e == "message"][1]["model"] is None
+        with engine.begin() as conn:
+            conn.execute(
+                sa.insert(AgentRun.__table__).values(
+                    id="run-1", command="run", prompt="hi", status="completed",
+                    model="ollama@bonsai-2:27b",
+                )
+            )
+        full = client.get(f"/v1/portal/chats/{chat['id']}", headers=AUTH).json()
+        assert [m["model"] for m in full["messages"]] == [None, "ollama@bonsai-2:27b"]
+        page = client.get(f"/v1/portal/chats/{chat['id']}/messages", headers=AUTH).json()
+        assert page["data"][1]["model"] == "ollama@bonsai-2:27b"
+        # A requested model is stored and wins over the run lookup.
+        resp = client.post(
+            f"/v1/portal/chats/{chat['id']}/messages",
+            headers=AUTH,
+            json={"message": "again", "model": "ollama@gemma4:26b"},
+        )
+        msgs = client.get(f"/v1/portal/chats/{chat['id']}", headers=AUTH).json()["messages"]
+        assert msgs[-1]["model"] == "ollama@gemma4:26b", resp.text

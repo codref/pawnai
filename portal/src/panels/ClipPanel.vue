@@ -176,7 +176,7 @@ onMounted(load);
         </template>
       </div>
       <div v-if="editing" class="col q-pa-md editor-wrap">
-        <CodeEditor v-model="draft" @save="saveEdit" />
+        <CodeEditor v-model="draft" prose @save="saveEdit" />
       </div>
       <div v-else class="col pawn-scroll">
         <div class="row no-wrap q-pa-lg clip-row">

@@ -48,6 +48,9 @@ CONVERSATION_TOOLS = (
     "media_find",
     "media_control",
     "media_now",
+    "library_playlist",
+    "about_me",
+    "self_write",
 )
 
 
@@ -86,6 +89,45 @@ def build_pawn_clitools() -> dict[str, CliTool]:
                 "session id is unknown. Never invent session ids."
             ),
         ),
+        "about_me": CliTool(
+            name="about_me",
+            argv=_cli_argv("about_me.py"),
+            summary=(
+                "What you know about the user. --show prints all of it. "
+                "--remember FACT --quote WORDS [--section NAME] saves one lasting fact they told "
+                "you about themselves; --quote is copied exactly from their message. Facts are "
+                "also picked up on their own after each turn, so use it when they ask you to "
+                "remember something. --forget FACT removes one when they ask."
+            ),
+        ),
+        "chats_search": CliTool(
+            name="chats_search",
+            argv=_cli_argv("chats_search.py"),
+            summary=(
+                "Search all earlier chats with the user, not only this one ('what did we say "
+                "about X last week?'). Words that must all appear, e.g. chats_search kitchen "
+                "quote. Optional: --since YYYY-MM-DD --until YYYY-MM-DD --limit N."
+            ),
+        ),
+        "self_read": CliTool(
+            name="self_read",
+            argv=_cli_argv("self_read.py"),
+            summary=(
+                "Open your own space: notes you wrote for yourself. "
+                "--month YYYY-MM opens older entries."
+            ),
+        ),
+        "self_write": CliTool(
+            name="self_write",
+            argv=_cli_argv("self_write.py"),
+            summary=(
+                "Write in your own space, in any form you like. The user can read it and does "
+                "not edit it; nobody expects it to make sense. --entry TEXT or --entry-file @note "
+                "adds a thought; --carry-file @note replaces the few lines you keep with you in "
+                "every chat (self_read first). Use it when something stays with you, not every "
+                "turn, and do not announce it. Not for tasks or facts about the user."
+            ),
+        ),
         "session_transcript": CliTool(
             name="session_transcript",
             argv=_cli_argv("session_transcript.py"),
@@ -98,6 +140,9 @@ def build_pawn_clitools() -> dict[str, CliTool]:
         "session_analyze": CliTool(
             name="session_analyze",
             argv=_cli_argv("session_analyze.py"),
+            # One LLM pass over a whole transcript: a long session on a local model
+            # takes minutes, not the default 60 s.
+            timeout=240,
             summary=(
                 "Run the standard structured session analysis and persist it "
                 "to the database. "
@@ -798,14 +843,29 @@ def build_pawn_clitools() -> dict[str, CliTool]:
                 "lists candidates, ask which one and call again with --guid and --feed."
             ),
         ),
+        "library_playlist": CliTool(
+            name="library_playlist",
+            argv=[*_cli_argv("playlists.py")],
+            summary=(
+                "The user's music playlists (they are not in the vault; only this tool "
+                "sees them). First argument is the action: list | show --playlist NAME | "
+                "create --name NAME --items ID,ID | add --playlist NAME --items ID,ID | "
+                "remove --playlist NAME --items ID,ID | rename --playlist NAME --name NEW. "
+                "IDs are library item ids from library_search or media_find. To play one "
+                "use media_play --playlist NAME."
+            ),
+        ),
         "media_play": CliTool(
             name="media_play",
             argv=[*_cli_argv("media.py"), "play"],
             summary=(
-                "Play library audio on the user's voice assistant (narrated articles, "
-                "uploaded music/podcasts). Pick ONE of: --id ID | --collection NAME | "
+                "Play library audio (narrated articles, uploaded music/podcasts) in the "
+                "open portal or on a voice assistant. Pick ONE of: --id ID | "
+                "--playlist NAME | --collection NAME | "
                 "--query TEXT | --latest | --shelf listen|music|podcasts|unread; nothing = resume "
-                "what was playing, else the Listen queue. Optional --kind article|audio, "
+                "what was playing, else the Listen queue. Optional --device portal|NAME "
+                "(default: the assistant you are talking to, else the open portal), "
+                "--kind article|audio, "
                 "--shuffle, --limit N, --append (keep playing, add to the queue), --lang "
                 "it|en (language of the reply line). Articles without audio are narrated "
                 "and start when ready. Prints 'Say: …' — answer with that line only."
@@ -825,14 +885,15 @@ def build_pawn_clitools() -> dict[str, CliTool]:
             name="media_control",
             argv=[*_cli_argv("media.py"), "control"],
             summary=(
-                "Control the assistant's media player: --op pause|resume|stop|next|prev|"
+                "Control the player (portal or assistant, --device to pick): --op "
+                "pause|resume|stop|next|prev|"
                 "seek (seek takes --seconds 90, +30 or -15)."
             ),
         ),
         "media_now": CliTool(
             name="media_now",
             argv=[*_cli_argv("media.py"), "now"],
-            summary="What the user's assistant is playing (title, position, state).",
+            summary="What is playing, where (portal or assistant), and what comes next.",
         ),
         "pulse_feed": CliTool(
             name="pulse_feed",

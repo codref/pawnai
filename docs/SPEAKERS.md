@@ -47,6 +47,8 @@ pawn-diarize speakers purge-legacy-embeddings --confirm
 | `speakers enroll` | Approve a voiceprint (`--session/--from` or `--audio`) |
 | `speakers enrollments` | List / `--remove` enrollments |
 | `speakers reembed` | Rebuild enrollments after an embedding-model change |
+| `speakers doubtful [--below 0.6]` | Sessions where a name rests on a weak match, worst first |
+| `eval draft` / `eval score` | Measure transcripts against excerpts you corrected ([below](#measuring-quality)) |
 | `speakers purge-legacy-embeddings --confirm` | Clear old `embeddings` rows |
 | `reidentify --session` | Rematch labels from session centroids |
 | `rediarize --session --confirm` | Re-run diarization + identify (keeps ASR text); clears stale `session_speaker_map` so Sessions pills match the vault Speakers table |
@@ -56,6 +58,49 @@ Agent CliTools: `speakers_list`, `speakers_show`, `speakers_update`,
 `speaker_enroll`, `session_reidentify`, plus vault bio tools
 `people_show` / `people_ensure` / `people_append` (see [PEOPLE.md](PEOPLE.md)).
 The agent must confirm quality with you before `speaker_enroll`.
+
+## Unknown voices
+
+After each session, voices without a name are grouped across sessions by their
+voiceprint (`pawn_server/core/unknown_voices.py`). A group of at least three
+sessions and five minutes of talk becomes one Inbox item in the approvals lane:
+
+> This voice is in 6 sessions (58 min of talk), closest to Tom (0.66). Who is it?
+
+- **Name it** (or `approve <id> Tom` in Matrix) stores the most typical
+  voiceprint for that person and names the voice in every session of the group
+  that matches it. A voice the gallery already knows is only named.
+- If the name belongs to someone who sounds different, nothing is saved and the
+  question stays open.
+- **Don't ask again** leaves the voice unnamed for good.
+
+Nobody is enrolled without an answer. One question is open at a time; the next
+one comes right after you name a voice, or after the next session. Switch it
+off with `speakers.ask_unknown_voices: false`. It needs `coworker.enabled`.
+
+Only voiceprints of the model now in use are compared: old sessions made with
+another model need `rediarize` first.
+
+## Measuring quality
+
+```bash
+pawn-diarize eval draft monday-standup --start 10 --minutes 10
+# correct names and words in .pawn-eval/monday-standup@10.txt
+pawn-diarize eval score
+```
+
+| Column | Meaning |
+|---|---|
+| right name | Words found in the transcript under the right person |
+| right voice | The same, whatever the label: were the voices kept apart? |
+| misheard | A different word was written |
+| lost / extra | Said but not written / written but not said |
+| repeated | The same moment written for two people |
+
+Five excerpts of ten minutes, from different rooms and group sizes, are enough
+to see whether a change helps. `eval score FILE --session COPY` scores another
+session against the same excerpt. The files hold what people said; the folder
+is gitignored.
 
 ## Portal gallery
 
@@ -114,6 +159,9 @@ models:
 
 speakers:
   identify_threshold: 0.7
+  min_identify_threshold: 0.6      # floor for the threshold a job asks for
+  min_cross_file_threshold: 0.45   # floor for cross_file_threshold
+  ask_unknown_voices: true
   identify_margin: 0.05
   max_enrollments_per_speaker: 5
   min_enrollment_seconds: 1.5
@@ -123,6 +171,14 @@ speakers:
 
 Matching accepts a hit only when `best >= threshold` **and**
 `best - second_best >= margin` (open-set reject otherwise).
+
+Queue jobs can send `threshold` and `cross_file_threshold`. Values under the
+two floors are raised and logged: with 0.2, strangers get names. Neither
+setting changes how often the transcript switches speaker.
+
+Turns under half a second ("yes", "ok") keep their speaker, but never feed a
+voiceprint. When people talk over each other, each word goes to one speaker:
+the one whose sentence it continues, else the shortest turn.
 
 ## Models
 

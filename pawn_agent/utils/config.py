@@ -133,13 +133,22 @@ class AgentProviderConfig(BaseModel):
 
 
 class ProviderModelConfig(BaseModel):
-    """One compiled profile offered by a provider."""
+    """One compiled profile offered by a provider.
 
-    profile: str
+    With ``fetch_models`` on the provider, an entry only overrides what the
+    server reports for that model, and ``profile`` may be left out.
+    """
+
+    profile: str = ""
     # Wins over the profile ``target_model`` when set.
     model: Optional[str] = None
     # Chat turns may attach images only when this is true.
     vision: bool = False
+    # Offer the model sallm's native ``run`` function (provider-side tool calling) instead of
+    # describing tools only as text. Turn on for models trained on their own call format
+    # (Qwen / Bonsai on Ollama) that otherwise mix ``<tool_call>`` markup into ```run blocks.
+    # None keeps the profile's ``budgets.native_run_tool``.
+    native_tools: Optional[bool] = None
     # Optional price per 1M tokens (any currency) for the Usage & analytics page.
     price_input: Optional[float] = None
     price_output: Optional[float] = None
@@ -158,6 +167,11 @@ class LlmProviderConfig(BaseModel):
     reasoning: Optional[str] = None
     # OpenRouter provider route: balanced, nitro, floor, or exacto.
     route: Optional[str] = None
+    # Offer every chat model the server has installed (Sallama, Ollama, or any
+    # server with /v1/models). ``models`` then only holds per-model overrides.
+    fetch_models: bool = False
+    # sallm profile for fetched models. Empty uses ``agent.sallm.profile``.
+    profile: Optional[str] = None
     models: list[ProviderModelConfig] = Field(default_factory=list)
 
 
@@ -198,17 +212,42 @@ class SallmSection(BaseModel):
     embedding_api_base: str = "http://localhost:11434"
 
 
+class AboutMeConfig(BaseModel):
+    """``agent.about_me`` — what the agent knows about the user (docs/PERSONA.md)."""
+
+    enabled: bool = True
+    # Learn from the user's own chat messages; off keeps the note but adds nothing.
+    learn: bool = True
+    # Share of the note that enters every prompt (~4 characters per token).
+    prompt_chars: int = Field(default=2400, ge=200, le=12000)
+
+
+class SelfSpaceConfig(BaseModel):
+    """``agent.self_space`` — the agent's own note, ``{agent_root}/Self.md``."""
+
+    # Off = paused: nothing is written and the carried part leaves the prompt.
+    enabled: bool = True
+    carry_chars: int = Field(default=1500, ge=0, le=6000)
+    # Past this size older text moves to ``Self/{year-month}.md``.
+    max_chars: int = Field(default=24000, ge=2000, le=200000)
+
+
 class AgentSection(BaseModel):
     """Top-level ``agent:`` section."""
 
     name: str = "Bob"
+    # Persona file; empty = the packaged pawn_agent/persona/core.md.
     anima: Optional[str] = None
+    about_me: AboutMeConfig = Field(default_factory=AboutMeConfig)
+    self_space: SelfSpaceConfig = Field(default_factory=SelfSpaceConfig)
     strip_thinking: bool = True
     # Directory of user-owned compiled profiles. Relative paths resolve from cwd.
     profiles_dir: Optional[str] = None
     # Catalog id (``provider@model``) for turns that do not name a model.
     default: Optional[str] = None
     providers: dict[str, LlmProviderConfig] = Field(default_factory=dict)
+    # Catalog ids left out of the model pickers. They still run when named.
+    hidden_models: list[str] = Field(default_factory=list)
     openai: Optional[AgentProviderConfig] = None
     anthropic: Optional[AgentProviderConfig] = None
     google: Optional[AgentProviderConfig] = None
@@ -484,6 +523,25 @@ class AnalyticsConfig(BaseModel):
     retention_days: int = 365
     # Keep the conversation key on each row (off: rows carry only run ids).
     store_conversation: bool = True
+
+
+class SharingConfig(BaseModel):
+    """``sharing:`` — expiring public links ("dead drops", docs/SHARING.md)."""
+
+    # Off: no links can be created and every public route answers 404.
+    enabled: bool = False
+    # Base URL recipients use (https://host:4000). Empty: the portal's own origin.
+    public_url: str = ""
+    # Lifetimes like ``1h``, ``7d``.
+    default_ttl: str = "7d"
+    max_ttl: str = "90d"
+    allow_no_expiry: bool = False
+    # Suggest a generated password for every new share.
+    default_password: bool = True
+    # Largest image, PDF or audio file one share may expose (MB).
+    max_asset_mb: int = 300
+    # Delete access-log rows older than this. 0 = forever.
+    access_log_days: int = 90
 
 
 class LibraryConfig(BaseModel):
@@ -1057,6 +1115,7 @@ class EmergenceConfig(BaseModel):
             "provocations",
             "task_proposals",
             "importance",
+            "self_reflection",
         ]
     )
     # Morning brief.
@@ -1182,6 +1241,7 @@ class AgentConfig(PawnConfig):
 
     _selection_override: Optional[Any] = PrivateAttr(default=None)
     _catalog_cache: Optional[list] = PrivateAttr(default=None)
+    _catalog_revision: int = PrivateAttr(default=-1)
 
     agent: AgentSection = Field(default_factory=AgentSection)
     api: ApiSection = Field(default_factory=ApiSection)
@@ -1198,6 +1258,7 @@ class AgentConfig(PawnConfig):
     tasknotes: TaskNotesConfig = Field(default_factory=TaskNotesConfig)
     capture: CaptureConfig = Field(default_factory=CaptureConfig)
     library: LibraryConfig = Field(default_factory=LibraryConfig)
+    sharing: SharingConfig = Field(default_factory=SharingConfig)
     web_trail: WebTrailConfig = Field(default_factory=WebTrailConfig)
     analytics: AnalyticsConfig = Field(default_factory=AnalyticsConfig)
     sources: SourcesConfig = Field(default_factory=SourcesConfig)
@@ -1512,6 +1573,12 @@ def load_config(config_path: Optional[str] = None) -> AgentConfig:
         cfg = build_config(overrides)
     from pawn_agent.utils.model_catalog import catalog_entries  # noqa: PLC0415
 
+    if any(p.fetch_models for p in cfg.agent.providers.values()):
+        from pawn_agent.utils.model_discovery import refresh  # noqa: PLC0415
+
+        # A CliTool inside a turn reuses the list its parent process fetched.
+        in_turn = bool(os.environ.get("PAWN_PARENT_RUN_ID"))
+        refresh(cfg, max_age=float("inf") if in_turn else 600.0)
     catalog_entries(cfg)
     logging.basicConfig(
         level=cfg.logging.level.upper(),

@@ -189,8 +189,12 @@ def test_desktop_stream_delivers_commands(env: SimpleNamespace) -> None:
 # ── Voice threads ─────────────────────────────────────────────────────────────
 
 
-def _voice(client: TestClient, conv: str, device: str | None, msg: str = "che ore sono") -> list:
+def _voice(
+    client: TestClient, conv: str, device: str | None, msg: str = "che ore sono", access: str = ""
+) -> list:
     body: dict[str, Any] = {"conversation": conv, "message": msg}
+    if access:
+        body["access"] = access
     if device:
         body["device_id"] = device
     res = client.post("/v1/pawn/voice", json=body, headers=AUTH)
@@ -202,7 +206,7 @@ def test_voice_turn_records_thread_and_mirrors_portal(env: SimpleNamespace) -> N
     with TestClient(api_server.create_app(env.cfg)) as client:
         laptop, _ = _register(client, "laptop", "desktop", ["speak"])
         _voice(client, "voice:abc", laptop)
-        _voice(client, "voice:abc", laptop, "e domani?")
+        _voice(client, "voice:abc", laptop, "e domani?", access="full")
         active = client.get("/v1/pawn/voice/active", headers=AUTH).json()["thread"]
         assert active["conversation"] == "voice:abc" and active["device_name"] == "laptop"
         assert active["turns"] == 2 and active["last_answer"] == "Sono le tre."
@@ -216,6 +220,8 @@ def test_voice_turn_records_thread_and_mirrors_portal(env: SimpleNamespace) -> N
         msgs = conn.execute(sa.select(PortalMessage).order_by(PortalMessage.seq)).all()
         assert [m.role for m in msgs] == ["user", "assistant", "user", "assistant"]
         assert msgs[1].content.endswith("- 15:00")
+        # Each turn keeps the access it ran with (the thread row only has the latest).
+        assert [m.context["origin"]["access"] for m in msgs] == ["chat", "chat", "full", "full"]
         folder = conn.execute(sa.select(PortalChatFolder)).one()
         assert folder.name == "Voice"
 

@@ -2,6 +2,7 @@
 // `name`). Imported one by one so Vite tree-shakes the rest; the 4 MB symbols
 // web font is never loaded. Use these for chrome (header, sidebars, settings)
 // so icons share one stroke style.
+import { isEncryptedKey } from "./noteText";
 import {
   symOutlinedAccountTree,
   symOutlinedExtension,
@@ -137,6 +138,7 @@ export function fileIcon(path: string): string {
   if (/\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(path)) return ICONS.image;
   if (/\.pdf$/i.test(path)) return ICONS.pdf;
   if (/\.(mp3|wav|m4a|ogg|flac|webm|opus)$/i.test(path)) return "audiotrack";
+  if (isEncryptedKey(path)) return "lock";
   if (/\.md$/i.test(path)) return ICONS.markdown;
   return ICONS.doc;
 }

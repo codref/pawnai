@@ -199,7 +199,7 @@ def _native_ollama(selection: Any) -> tuple[str, Any]:
     model = str(selection.litellm_model or "")
     api_base = selection.api_base
     provider = str(getattr(selection, "provider", "") or "").lower()
-    if provider != "ollama" or not model.startswith("openai/"):
+    if provider not in {"ollama", "sallama"} or not model.startswith("openai/"):
         return model, api_base
     base = str(api_base or "").rstrip("/")
     if base.endswith("/v1"):

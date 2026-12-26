@@ -345,6 +345,13 @@ async def _speakers_refresh(params: Dict[str, Any], cfg: Any) -> None:
     result = await refresh_people_for_session(cfg, session_id, force=force)
     logger.info("speakers_refresh %s → %s", session_id, result)
 
+    from pawn_server.core.unknown_voices import refresh_question  # noqa: PLC0415
+
+    try:
+        await asyncio.to_thread(refresh_question, cfg)
+    except Exception as exc:  # noqa: BLE001 — a question can wait for the next session
+        logger.warning("unknown voices check failed: %s", exc, exc_info=True)
+
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Message handler

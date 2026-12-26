@@ -135,6 +135,15 @@ def test_extract_controls() -> None:
     assert "[[END]]" in VoiceProfile().system_extra()
 
 
+def test_control_tags_are_the_exception_in_both_access_modes() -> None:
+    # The old wording made models end ordinary answers ("thanks", "remember that…") with [[END]].
+    for access in ("chat", "full"):
+        text = VoiceProfile(access=access).system_extra()
+        assert "an ordinary reply carries no control tag" in text
+        assert "latest message" in text
+        assert "[[END]]" in text and "[[LOCK]]" in text
+
+
 def test_voice_answer_body_never_returns_the_tool_trail() -> None:
     from pawn_agent.core.voice_profile import voice_answer_body
 
@@ -260,3 +269,18 @@ def test_map_block_in_spoken_part_goes_to_screen() -> None:
     # Block after [[SCREEN]] stays where it is, next to the other details.
     speech, screen, _ = split_voice_reply(f"Eccola. [[SCREEN]] Via Roma 1\n{block}", "it")
     assert speech == "Eccola." and screen == f"Via Roma 1\n{block}"
+
+
+def test_split_voice_reply_never_speaks_tool_markup() -> None:
+    from sallm.prompt import MALFORMED_TOOL_ANSWER
+
+    from pawn_agent.core.voice_profile import split_voice_reply
+
+    leaked = "<tool_call>\n<function=phone_places>\n</function>\n</tool_call>"
+    speech, screen, _ = split_voice_reply(leaked, "it")
+    assert "tool_call" not in speech and "phone_places" not in speech and speech
+    assert not screen
+    speech, _, _ = split_voice_reply(MALFORMED_TOOL_ANSWER, "it")
+    assert speech.startswith("Non sono riuscito")
+    speech, _, _ = split_voice_reply("Hai parcheggiato in via Roma.\n<tool_call>x", "it")
+    assert speech == "Hai parcheggiato in via Roma."

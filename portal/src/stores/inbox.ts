@@ -256,6 +256,15 @@ export const useInboxStore = defineStore("inbox", () => {
         await startTask({ id: target, text: item.text.replace(/^Make a task of:\s*/, "") });
       }
     }
+    if (action === "approve" && item.kind === "voice_unknown" && arg === undefined) {
+      const { promptText } = await import("@/lib/dialogs");
+      const name = await promptText("Who is it?", String(item.payload?.closest ?? ""), {
+        message: item.text,
+        label: "Name",
+      });
+      if (!name) return false;
+      arg = name;
+    }
     // Drop the row right away when the action surely takes it out of view;
     // put it back where it was if the server refuses.
     const predicted = predictedStatus(item, action);

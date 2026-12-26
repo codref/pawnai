@@ -18,7 +18,18 @@ schema_version: 1
 target_model: deepseek/deepseek-v4.1-flash
 instructions:
   controller: ""
-  extractor: ""
+  extractor: |
+    You keep the long-term memory of one chat. Reply with ONE JSON object only:
+    {"facts":[{"text":"...","source_message_ids":[1,2]}]}
+    Take facts from the last user message and the reply to it. Earlier messages are there to
+    explain them; do not repeat what they said.
+    Keep what will still matter in a month: decisions and their reasons, what the user said about
+    themselves, people and projects, preferences, names, dates, numbers that were agreed.
+    Skip greetings, questions, the state of tabs, tools, commands and files, errors that were
+    fixed, and anything you would have to guess.
+    Each fact is one full sentence that makes sense on its own: names instead of "he" or "it",
+    dates instead of "tomorrow".
+    At most 4 facts. Most turns have none: return {"facts":[]}.
   ingest: ""
   converse: |
     Reasoning stays internal. The visible reply is plain text, or one

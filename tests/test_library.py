@@ -19,7 +19,13 @@ from pawn_agent.utils.config import (
     TtsConfig,
     PortalConfig,
 )
-from pawn_agent.utils.db import LibraryCollection, LibraryItem
+from pawn_agent.utils.db import (
+    LibraryCollection,
+    LibraryItem,
+    LibraryPlaylist,
+    LibraryPlaylistEntry,
+    PlayerQueue,
+)
 from pawn_core.config import VaultConfig
 from pawn_core.database import Base
 from pawn_core.vault import VaultStore, parse_frontmatter
@@ -60,7 +66,14 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     engine = sa.create_engine(dsn)
     Base.metadata.create_all(
         engine,
-        tables=[LibraryItem.__table__, LibraryCollection.__table__, *PORTAL_TABLES],
+        tables=[
+            LibraryItem.__table__,
+            LibraryCollection.__table__,
+            LibraryPlaylist.__table__,
+            LibraryPlaylistEntry.__table__,
+            PlayerQueue.__table__,
+            *PORTAL_TABLES,
+        ],
     )
     engine.dispose()
     store = VaultStore(bucket="b", agent_root="Pawn", client=FakeS3Client())

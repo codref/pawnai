@@ -17,6 +17,7 @@ import logging
 import mimetypes
 import re
 import uuid
+import weakref
 from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator, Callable, Iterable, Optional
 
@@ -35,11 +36,12 @@ from pawn_core.vault import (
     VaultStore,
     VaultWriteDenied,
     dump_frontmatter,
+    is_encrypted_key,
     is_obsidian_meta,
     normalize_vault_key,
     parse_frontmatter,
 )
-from pawn_server.core import file_index, portal_styles
+from pawn_server.core import file_index, note_meta, note_store, portal_styles, shares
 from pawn_server.core.chat_resources import chat_resources, resource_count
 from pawn_server.core.portal_models import (
     PortalAnnotation,
@@ -58,6 +60,21 @@ CHAT_SORTS = ("updated", "created", "name", "tag")
 TARGET_KINDS = ("message", "file", "item", "session", "clip", "capture", "event", "web")
 _TITLE_LEN = 80
 _TEXT_SUFFIXES = (".md", ".txt", ".json", ".yaml", ".yml", ".csv", ".base", ".canvas")
+
+
+# Seconds a saved note stays quiet before it is re-indexed (autosave).
+_INDEX_DELAY = 5.0
+
+# One lock per vault key around "check the etag, then write".
+_save_locks: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
+
+
+def _save_lock(key: str) -> asyncio.Lock:
+    lock = _save_locks.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _save_locks[key] = lock
+    return lock
 
 
 # ── helpers ───────────────────────────────────────────────────────────────────
@@ -246,6 +263,41 @@ def _message_out(msg: PortalMessage) -> dict[str, Any]:
         "created_at": _iso(msg.created_at),
         "archived": msg.archived_at is not None,
     }
+
+
+def _background_model(cfg: Any) -> Optional[str]:
+    """The catalog id a turn without a model ran on (best effort)."""
+    try:
+        from pawn_agent.utils.model_catalog import get_background_model  # noqa: PLC0415
+
+        return get_background_model(cfg) or None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _messages_out(db: Session, msgs: list[PortalMessage]) -> list[dict[str, Any]]:
+    """Serialized messages; an assistant message with no ``model`` gets the one its agent run
+    recorded (voice mirrors and turns on the background model never stored it)."""
+    out = [_message_out(m) for m in msgs]
+    missing = {m.run_id for m in msgs if m.role == "assistant" and m.run_id and not m.model}
+    if not missing:
+        return out
+    try:
+        from pawn_agent.utils.db import AgentRun  # noqa: PLC0415
+
+        with db.begin_nested():
+            run_models = dict(
+                db.execute(
+                    select(AgentRun.id, AgentRun.model).where(AgentRun.id.in_(missing))
+                ).all()
+            )
+    except Exception as exc:  # noqa: BLE001 - no agent_runs table: leave models empty
+        logger.debug("portal: run models not looked up: %s", exc)
+        return out
+    for item in out:
+        if not item["model"] and item["role"] == "assistant" and item["run_id"]:
+            item["model"] = run_models.get(item["run_id"]) or None
+    return out
 
 
 def _folder_out(folder: PortalChatFolder) -> dict[str, Any]:
@@ -659,11 +711,51 @@ def _move_file_style(cfg: Any, src: str, dst: str) -> None:
         portal_styles.move_entry_style(db, "file", src, dst)
 
 
+def _save_file(cfg: Any, store: VaultStore, key: str, content: str, etag: str) -> dict[str, Any]:
+    """Write one file for the portal editor: etag check, metadata stamp, PUT."""
+    current = store.stat(key)
+    if etag:
+        if current is None:
+            raise VaultConflict(f"{key!r}: the file no longer exists")
+        if current.etag and current.etag != etag.strip().strip('"'):
+            raise VaultConflict(f"{key!r} changed since it was read")
+    elif current is not None:
+        raise VaultConflict(f"{key!r} already exists")
+    front = head = ""
+    title = key.rsplit("/", 1)[-1]
+    auto: Optional[str] = None
+    if key.endswith(".md"):
+        # Check the guards on the user's text, before the stamp is added.
+        store.assert_writable(key, new_body=content)
+        goals = getattr(getattr(cfg, "coworker", None), "goals_path", None) or "Goals.md"
+        created = _naive(current.last_modified) if current else None
+        auto = note_meta.auto_title(key, note_meta.split_head(content)[1])
+        done = note_meta.stamp(
+            key,
+            content,
+            now=_now(),
+            created=created,
+            last_auto_title=note_store.last_auto_title(cfg, key),
+            skip=(normalize_vault_key(goals),),
+        )
+        content, front, head, title = done.content, done.front, done.head, done.title
+    stat = store.write(key, content)
+    note_store.record_edit(cfg, key, title, auto)
+    return {
+        "key": stat.key,
+        "etag": stat.etag,
+        "size": stat.size,
+        "front": front,
+        "head": head,
+    }
+
+
 def _drop_file_rows(cfg: Any, key: str) -> None:
     with _get_session(cfg.db_dsn) as db:
         db.execute(delete(PortalFileTags).where(PortalFileTags.key == key))
         db.execute(delete(PortalFileIndex).where(PortalFileIndex.key == key))
         portal_styles.drop_entry_style(db, "file", key)
+    note_store.drop_edits(cfg, [key])
 
 
 def _file_tags_state(cfg: Any, store: VaultStore, key: str) -> dict[str, Any]:
@@ -890,6 +982,13 @@ class FileWrite(BaseModel):
     content: str
     # Empty = create (must not exist); otherwise the etag last read.
     etag: str = ""
+
+
+class NoteCryptoPut(BaseModel):
+    kdf: str = Field(pattern="^PBKDF2-SHA256$")
+    iter: int = Field(ge=100_000, le=10_000_000)
+    salt: str = Field(min_length=16, max_length=200)
+    check: str = Field(min_length=1, max_length=2000)
 
 
 class FileTagsPut(BaseModel):
@@ -1180,7 +1279,9 @@ def _web_origin(cfg: Any, origin: dict[str, Any]) -> tuple[Optional[str], list[d
             "Its library note (summary, the user's notes, the article) is attached.",
             [{"path": item["note_path"], "inline": True}],
         )
-    supplied = bool(str(origin.get("page_text") or "").strip() or str(origin.get("html") or "").strip())
+    supplied = bool(
+        str(origin.get("page_text") or "").strip() or str(origin.get("html") or "").strip()
+    )
     try:
         if supplied:
             # Sent by the browser companion: works for logged-in/intranet pages.
@@ -1295,6 +1396,7 @@ class PortalMirrorHooks:
         self.chat_id = chat_id
         self.body = body
         self.context = context
+        self.answer_id: Optional[str] = None
 
     def _append(self, role: str, content: str, **extra: Any) -> PortalMessage:
         with _get_session(self.cfg.db_dsn) as db:
@@ -1348,10 +1450,11 @@ class PortalMirrorHooks:
             content,
             context=ctx,
             run_id=run_id,
-            model=(self.body.model or "").strip() or None,
+            model=(self.body.model or "").strip() or _background_model(self.cfg),
         )
+        self.answer_id = msg.id
         events: list[tuple[str, dict]] = [
-            ("message", {"id": msg.id, "seq": msg.seq, "role": "assistant"})
+            ("message", {"id": msg.id, "seq": msg.seq, "role": "assistant", "model": msg.model})
         ]
         try:
             update = await asyncio.wait_for(
@@ -1363,6 +1466,18 @@ class PortalMirrorHooks:
         if update:
             events.append(("chat", update))
         return events
+
+    async def on_learned(self, facts: list[dict]) -> None:
+        """Keep the turn's "Learned" chip with the answer."""
+
+        def _store_facts() -> None:
+            with _get_session(self.cfg.db_dsn) as db:
+                msg = db.get(PortalMessage, self.answer_id)
+                if msg is not None:
+                    msg.context = {**(msg.context or {}), "learned": facts}
+
+        if self.answer_id:
+            await asyncio.to_thread(_store_facts)
 
 
 _AUTONAME_TIMEOUT = 20.0
@@ -1564,7 +1679,7 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
             msgs = _messages(db, chat_id, archived=include_archived)
             side = list(db.scalars(select(PortalChat).where(PortalChat.parent_chat_id == chat_id)))
             out = _chat_out(chat, message_count=len(msgs))
-            out["messages"] = [_message_out(m) for m in msgs]
+            out["messages"] = _messages_out(db, msgs)
             out.update(_archive_state(db, chat_id))
             out["side_chats"] = [_chat_out(c) for c in side]
             out["pulse_count"] = _pulse_count(db, chat)
@@ -1606,7 +1721,7 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
             chat = _get_chat(db, chat_id)
             msgs = [m for m in _messages(db, chat_id) if m.seq > after_seq]
             return {
-                "data": [_message_out(m) for m in msgs],
+                "data": _messages_out(db, msgs),
                 "last_message_at": _iso(chat.last_message_at),
             }
 
@@ -1665,6 +1780,7 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
                 return key
 
         key = await asyncio.to_thread(_drop)
+        await asyncio.to_thread(shares.revoke_source, cfg, "chat", chat_id)
         try:
             await get_sallm_registry().reset(key, cfg.db_dsn)
         except Exception:  # noqa: BLE001 - mirror is gone; sallm cleanup is best effort
@@ -2288,6 +2404,8 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
             )
         if not body.target_ref.strip():
             raise HTTPException(status_code=422, detail="target_ref is required")
+        if body.target_kind == "file" and is_encrypted_key(body.target_ref):
+            raise HTTPException(status_code=422, detail="Encrypted notes cannot be annotated")
         with _get_session(cfg.db_dsn) as db:
             now = _now()
             ann = PortalAnnotation(
@@ -2377,7 +2495,8 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
         except VaultError as exc:
             raise _vault_http_error(exc) from exc
         media = mimetypes.guess_type(k)[0] or "application/octet-stream"
-        is_text = k.endswith(_TEXT_SUFFIXES) or media.startswith("text/")
+        encrypted = is_encrypted_key(k)
+        is_text = encrypted or k.endswith(_TEXT_SUFFIXES) or media.startswith("text/")
         if raw or not is_text:
             return Response(content=data, media_type=media, headers={"ETag": f'"{stat.etag}"'})
         writable = True
@@ -2406,6 +2525,7 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
             ),
             "writable": writable,
             "tags": tags,
+            "encrypted": encrypted,
         }
 
     @router.put("/files/content")
@@ -2413,17 +2533,36 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
         k = normalize_vault_key(body.key)
         store = _store(cfg)
         try:
-            if body.etag:
-                stat = await asyncio.to_thread(store.write_if_unchanged, k, body.content, body.etag)
-            else:
-                if await asyncio.to_thread(store.exists, k):
-                    raise VaultConflict(f"{k!r} already exists")
-                stat = await asyncio.to_thread(store.write, k, body.content)
+            async with _save_lock(k):
+                out = await asyncio.to_thread(_save_file, cfg, store, k, body.content, body.etag)
         except VaultError as exc:
             raise _vault_http_error(exc) from exc
-        _publish([stat.key])
-        file_index.schedule_index(cfg, [stat.key])
-        return {"key": stat.key, "etag": stat.etag, "size": stat.size}
+        _publish([k], etag=out["etag"])
+        if not is_encrypted_key(k):
+            file_index.schedule_index(cfg, [k], delay=_INDEX_DELAY)
+        return out
+
+    @router.get("/files/recent-edits")
+    async def files_recent_edits(
+        limit: int = Query(default=8, ge=1, le=50), cfg: Any = Depends(get_cfg)
+    ) -> dict:
+        return {"files": await asyncio.to_thread(note_store.recent_edits, cfg, limit)}
+
+    @router.get("/files/crypto")
+    async def files_crypto_get(cfg: Any = Depends(get_cfg)) -> dict:
+        params = await asyncio.to_thread(note_store.get_crypto, cfg)
+        return {"configured": params is not None, **(params or {})}
+
+    @router.put("/files/crypto", status_code=201)
+    async def files_crypto_put(body: NoteCryptoPut, cfg: Any = Depends(get_cfg)) -> dict:
+        ok = await asyncio.to_thread(
+            lambda: note_store.set_crypto(
+                cfg, kdf=body.kdf, iterations=body.iter, salt=body.salt, check=body.check
+            )
+        )
+        if not ok:
+            raise HTTPException(status_code=409, detail="A passphrase is already set up")
+        return {"configured": True}
 
     @router.post("/files/move")
     async def files_move(body: FileMove, cfg: Any = Depends(get_cfg)) -> dict:
@@ -2435,12 +2574,15 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
         src = normalize_vault_key(body.src)
         await asyncio.to_thread(_move_file_tags, cfg, src, stat.key)
         await asyncio.to_thread(_move_file_style, cfg, src, stat.key)
+        await asyncio.to_thread(note_store.move_edit, cfg, src, stat.key)
+        await asyncio.to_thread(shares.revoke_source, cfg, "file", src)
         _publish([src, stat.key])
         file_index.schedule_index(cfg, [src, stat.key])
         return {"key": stat.key, "etag": stat.etag}
 
     @router.delete("/files")
-    async def files_delete(key: str, cfg: Any = Depends(get_cfg)) -> dict:
+    async def files_delete(key: str, purge: bool = False, cfg: Any = Depends(get_cfg)) -> dict:
+        """Delete a file; *purge* also forgets its indexed text and annotations."""
         k = normalize_vault_key(key)
         store = _store(cfg)
         try:
@@ -2448,6 +2590,9 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
         except VaultError as exc:
             raise _vault_http_error(exc) from exc
         await asyncio.to_thread(_drop_file_rows, cfg, k)
+        if purge:
+            await asyncio.to_thread(note_store.purge_text, cfg, k)
+        await asyncio.to_thread(shares.revoke_source, cfg, "file", k)
         _publish([k])
         return {"deleted": k}
 
@@ -2493,10 +2638,13 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
         k = normalize_vault_key(body.key)
         if not k or not _visible_key(k):
             raise HTTPException(status_code=404, detail="Not found")
+        if is_encrypted_key(k):
+            raise HTTPException(status_code=422, detail="Encrypted notes cannot have tags")
         tags = clean_tags(body.tags)
         store = _store(cfg)
         try:
-            out = await asyncio.to_thread(_set_file_tags, cfg, store, k, tags)
+            async with _save_lock(k):
+                out = await asyncio.to_thread(_set_file_tags, cfg, store, k, tags)
         except VaultError as exc:
             raise _vault_http_error(exc) from exc
         if out.get("source") == "frontmatter":
@@ -2536,8 +2684,8 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
     return router
 
 
-def _publish(paths: list[str]) -> None:
+def _publish(paths: list[str], etag: Optional[str] = None) -> None:
     """Tell the files sidebar (and other clients) that the portal wrote these keys."""
     from pawn_server.core.vault_events import publish_vault_event  # noqa: PLC0415
 
-    publish_vault_event(paths, source="portal")
+    publish_vault_event(paths, source="portal", etag=etag)

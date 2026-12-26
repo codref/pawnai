@@ -15,6 +15,10 @@ app = typer.Typer(
 )
 console = Console()
 
+from pawn_agent.cli.me_commands import app as _me_app  # noqa: E402
+
+app.add_typer(_me_app, name="me")
+
 from pawn_agent.utils.model_utils import _PYDANTIC_PREFIXES, _apply_model_override  # noqa: F401
 
 

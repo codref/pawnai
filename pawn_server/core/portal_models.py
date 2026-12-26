@@ -381,6 +381,36 @@ class PortalFileIndex(Base):
     error: Mapped[Optional[str]] = mapped_column(String, nullable=True)
 
 
+class PortalDocEdit(Base):
+    """A document the user edited in the portal ("Latest edited")."""
+
+    __tablename__ = "portal_doc_edits"
+
+    key: Mapped[str] = mapped_column(String, primary_key=True)
+    title: Mapped[str] = mapped_column(String, nullable=False, default="")
+    # The title the last save stamped; a different one in the note is the user's.
+    auto_title: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    encrypted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    edited_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True, index=True)
+
+
+class PortalNoteCrypto(Base):
+    """Public parameters of the encrypted-notes passphrase (one row).
+
+    ``check`` is an envelope only the right passphrase can open, so a typo is
+    caught in the browser. No key or passphrase is ever stored.
+    """
+
+    __tablename__ = "portal_note_crypto"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    kdf: Mapped[str] = mapped_column(String, nullable=False)
+    iterations: Mapped[int] = mapped_column(Integer, nullable=False)
+    salt: Mapped[str] = mapped_column(String, nullable=False)
+    check: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
 class PortalEntryStyle(Base):
     """Appearance of one sidebar entry: custom icon, icon tint, header banner.
 
@@ -454,7 +484,52 @@ class WebVisit(Base):
     device: Mapped[Optional[str]] = mapped_column(String, nullable=True)
 
 
+class PortalShare(Base):
+    """One "dead drop": a read-only public link to a chat, vault file, library
+    item or session (docs/SHARING.md). Only the sha256 of the link token is
+    stored. ``snapshot`` holds the frozen document and is cleared once the share
+    is revoked, expired or burnt."""
+
+    __tablename__ = "portal_shares"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    kind: Mapped[str] = mapped_column(String, nullable=False)  # chat|file|library|session
+    ref: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String, nullable=False, default="")
+    token_hash: Mapped[str] = mapped_column(String, nullable=False, unique=True, index=True)
+    mode: Mapped[str] = mapped_column(String, nullable=False, default="frozen")  # frozen|live
+    options: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    password_hash: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    grant_key: Mapped[str] = mapped_column(String, nullable=False)
+    snapshot: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    max_opens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    opens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    failed_total: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    revoked_reason: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    last_opened_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
+class PortalShareAccess(Base):
+    """One attempt to open a share."""
+
+    __tablename__ = "portal_share_access"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    share_id: Mapped[str] = mapped_column(
+        String, ForeignKey("portal_shares.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    ip: Mapped[str] = mapped_column(String, nullable=False, default="")
+    user_agent: Mapped[str] = mapped_column(String, nullable=False, default="")
+    outcome: Mapped[str] = mapped_column(String, nullable=False)
+
+
 PORTAL_TABLES = [
+    PortalShare.__table__,
+    PortalShareAccess.__table__,
     PortalChatFolder.__table__,
     PortalChat.__table__,
     PortalMessage.__table__,
@@ -471,6 +546,8 @@ PORTAL_TABLES = [
     PortalDrop.__table__,
     PortalFileTags.__table__,
     PortalFileIndex.__table__,
+    PortalDocEdit.__table__,
+    PortalNoteCrypto.__table__,
     PortalEntryStyle.__table__,
     PortalTagStyle.__table__,
     WebPage.__table__,

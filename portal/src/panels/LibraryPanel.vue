@@ -23,9 +23,15 @@ import DuplicateResolver from "@/components/library/DuplicateResolver.vue";
 import TagHygiene from "@/components/library/TagHygiene.vue";
 import ListenButton from "@/components/library/ListenButton.vue";
 import AddFromLink from "@/components/library/AddFromLink.vue";
+import ListenView from "@/components/library/listen/ListenView.vue";
+import { addToPlaylist } from "@/lib/playlistPicker";
+import { useDeckStore } from "@/stores/deck";
 
 const props = defineProps<{ tabId: string }>();
 const lib = useLibraryStore();
+const deck = useDeckStore();
+/** The listening view hides the inspector until asked (the "info" button). */
+const showInfo = ref(false);
 const tabs = useTabsStore();
 const query = ref(lib.view.q);
 const queryInput = ref<{ focus: () => void } | null>(null);
@@ -33,8 +39,9 @@ const widths = ref(loadJson("library.widths", { rail: 220, insp: 380 }));
 watch(widths, (w) => saveJson("library.widths", w), { deep: true });
 
 const tokens = computed(() => parseQuery(lib.view.q).filter((t) => t.key));
+const playlistName = computed(() => lib.playlists.find((p) => p.id === lib.view.playlist)?.name ?? "");
 const shelfTitle = computed(() =>
-  lib.view.collection ? `COL // ${lib.view.collection}` : `SHELF // ${lib.view.shelf}`,
+  lib.view.playlist ? `LIST // ${playlistName.value}` : lib.view.collection ? `COL // ${lib.view.collection}` : `SHELF // ${lib.view.shelf}`,
 );
 const GROUPS = [
   { label: "No grouping", value: "" },
@@ -66,7 +73,17 @@ function dropToken(raw: string): void {
   lib.setView({ q: withoutToken(lib.view.q, raw) });
 }
 
+/** Play, queue or file the selected rows' audio. */
+function queueTargets(how: "play" | "next" | "add" | "playlist"): void {
+  const ids = lib.targets().filter((id) => lib.items.find((i) => i.id === id)?.audio_path);
+  if (!ids.length) return;
+  if (how === "play") void deck.play(ids);
+  else if (how === "playlist") void addToPlaylist(ids);
+  else void deck.enqueue(ids, how);
+}
+
 function openItem(item: LibraryItem): void {
+  if (item.kind === "audio") return void deck.play([item.id]);
   lib.click(item.id);
   lib.inspectorTab = "read";
 }
@@ -181,6 +198,8 @@ t / T        add / remove tags
 c            move to collection
 e            archive       r         read / unread
 l            narrate       delete    delete (asks)
+q / Q        add to queue / play next
+p            add to a playlist
 F2           rename (note and file follow)
 /            filter        esc       clear selection
 a            add from link (podcast episode or page)
@@ -194,7 +213,8 @@ function onKey(ev: KeyboardEvent): void {
     if (ev.key === "Escape") (el as HTMLInputElement).blur?.();
     return;
   }
-  if (lib.mode !== "table") return;
+  // The listening view has its own keys.
+  if (lib.mode !== "table" || lib.listening) return;
   const k = ev.key;
   const handled = (fn: () => void): void => {
     ev.preventDefault();
@@ -231,6 +251,12 @@ function onKey(ev: KeyboardEvent): void {
       return handled(toggleRead);
     case "l":
       return handled(() => void lib.bulk("narrate"));
+    case "q":
+      return handled(() => queueTargets("add"));
+    case "Q":
+      return handled(() => queueTargets("next"));
+    case "p":
+      return handled(() => queueTargets("playlist"));
     case "Delete":
       return handled(confirmDelete);
     case "F2":
@@ -271,7 +297,19 @@ function onKey(ev: KeyboardEvent): void {
         {{ t.raw }} <q-icon name="close" size="11px" class="cursor-pointer" @click="dropToken(t.raw)" />
       </span>
       <div class="col" />
+      <q-btn
+        v-if="lib.view.collection && lib.items.some((i) => i.kind === 'audio')"
+        flat
+        dense
+        round
+        size="sm"
+        :icon="lib.view.table ? 'grid_view' : 'table_rows'"
+        :aria-label="lib.view.table ? 'Listening view' : 'Table view'"
+        @click="lib.setView({ table: !lib.view.table })"
+      />
+      <q-btn v-if="lib.listening" flat dense round size="sm" icon="info" aria-label="Details" @click="showInfo = !showInfo" />
       <q-select
+        v-if="!lib.listening"
         :model-value="lib.view.group"
         dense
         borderless
@@ -302,6 +340,9 @@ function onKey(ev: KeyboardEvent): void {
 
     <div v-if="lib.selected.size" class="libp__bulk">
       <span class="libp__bulk-count">{{ lib.selected.size }} SELECTED</span>
+      <q-btn flat dense no-caps size="sm" icon="play_arrow" label="Play" @click="queueTargets('play')" />
+      <q-btn flat dense no-caps size="sm" icon="add_to_queue" label="Queue" @click="queueTargets('add')" />
+      <q-btn flat dense no-caps size="sm" icon="playlist_add" label="Playlist" @click="queueTargets('playlist')" />
       <q-btn flat dense no-caps size="sm" icon="sell" label="Tag" @click="promptTags(false)" />
       <q-btn flat dense no-caps size="sm" icon="label_off" label="Untag" @click="promptTags(true)" />
       <q-btn flat dense no-caps size="sm" icon="folder_special" label="Collection" @click="promptCollection" />
@@ -323,11 +364,12 @@ function onKey(ev: KeyboardEvent): void {
         <ResizeHandle v-model:width="widths.rail" side="left" :min="160" :max="360" :reset="220" />
       </div>
       <div class="libp__center">
-        <LibraryTable v-if="lib.mode === 'table'" @open="openItem" />
+        <ListenView v-if="lib.mode === 'table' && lib.listening" />
+        <LibraryTable v-else-if="lib.mode === 'table'" @open="openItem" />
         <DuplicateResolver v-else-if="lib.mode === 'duplicates'" />
         <TagHygiene v-else />
       </div>
-      <div class="libp__insp" :style="{ width: `${widths.insp}px` }">
+      <div v-if="!lib.listening || showInfo" class="libp__insp" :style="{ width: `${widths.insp}px` }">
         <ResizeHandle v-model:width="widths.insp" side="right" :min="280" :max="760" :reset="380" />
         <LibraryInspector ref="inspector" />
       </div>

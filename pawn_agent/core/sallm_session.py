@@ -21,6 +21,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Command replies kept in chat memory are cut here (``/inbox`` can be long).
+_EXCHANGE_REPLY_MAX = 4000
+
 
 def _agent_fingerprint(cfg: AgentConfig, voice: "Optional[VoiceProfile]" = None) -> tuple:
     """Fields that require a new sallm Agent when they change."""
@@ -219,6 +222,32 @@ class SallmChatSession:
                     break
         return True
 
+    def refresh_identity(self, audience: Optional[str] = None) -> None:
+        """Set who the agent is and what it knows about the user for this turn (sync).
+
+        Without an *audience* the voice profile decides: a locked voice turn gets
+        the core only, anything else counts as a background run. Never raises.
+        """
+        from pawn_agent.core import persona  # noqa: PLC0415
+
+        agent = self._agent
+        if not hasattr(agent, "identity"):  # test doubles and custom agents
+            return
+        who = audience or persona.audience_for(None, self._voice)
+        try:
+            if who != persona.LOCKED:
+                persona.refresh(self._cfg)
+            agent.identity = persona.block(self._cfg, who)
+        except Exception:  # noqa: BLE001
+            logger.exception("identity refresh failed")
+            # Never leave another audience's text in place.
+            agent.identity = None
+
+    def drain_extracts(self) -> int:
+        """Extract facts from the last turn (sync, one LLM call); 0 when none wait."""
+        drain = getattr(self._agent, "drain_extracts", None)
+        return int(drain() or 0) if callable(drain) else 0
+
     def format_stats(self) -> str:
         return format_session_stats(self.collect_stats())
 
@@ -229,6 +258,7 @@ class SallmChatSession:
         images: Optional[list[Any]] = None,
         force_caption: bool = False,
         pin_skill: Optional[str] = None,
+        turn_notes: Optional[str] = None,
     ) -> Any:
         """Run ``Agent.ask`` on the calling thread; optionally bridge Tracer events."""
 
@@ -236,6 +266,8 @@ class SallmChatSession:
             kwargs: dict[str, Any] = {"images": images or None, "force_caption": force_caption}
             if pin_skill:
                 kwargs["pin_skill"] = pin_skill
+            if turn_notes:
+                kwargs["turn_notes"] = turn_notes
             return self._agent.ask(text, **kwargs)
 
         if on_progress is None:
@@ -277,8 +309,14 @@ class SallmChatSession:
         images: Optional[Sequence[Any]] = None,
         force_caption: bool = False,
         pin_skill: Optional[str] = None,
+        audience: Optional[str] = None,
+        turn_notes: Optional[str] = None,
     ) -> str:
         """Run one user turn; return the assistant answer string.
+
+        ``audience`` decides what the prompt says about the user
+        (:mod:`pawn_agent.core.persona`). ``turn_notes`` is text for this turn
+        only: the model sees it, the history and memory do not.
 
         ``pin_skill`` forces this turn onto one skill (a user skill's slash
         command); the controller's own choice is overridden.
@@ -305,10 +343,11 @@ class SallmChatSession:
         selected = select_turn_images(list(images or []), known=known, force=force_caption)
         mentions, staged = stage_images(selected)
         await asyncio.to_thread(self.refresh_skills)
+        await asyncio.to_thread(self.refresh_identity, audience)
         try:
             # Offload: ask() blocks on LLM + CliTool subprocesses.
             result = await asyncio.to_thread(
-                self._ask_sync, text, on_progress, mentions, force_caption, pin_skill
+                self._ask_sync, text, on_progress, mentions, force_caption, pin_skill, turn_notes
             )
         finally:
             cleanup_staged(staged)
@@ -341,11 +380,35 @@ class SallmChatSession:
             return "\n".join(tool_lines) + "\n\n" + answer
         return answer
 
+    def record_exchange(self, user_text: str, reply: str) -> None:
+        """Add an exchange answered without the model to this chat's memory (sync)."""
+        from sallm.messages import assistant, user  # noqa: PLC0415
+
+        reply = trim_reply(reply)
+        agent = self._agent
+        if agent.repo is not None:
+            append_exchange(agent.repo, self.conversation_id, user_text, reply)
+        agent.messages.extend([user(user_text), assistant(reply)])
+
     async def reset(self) -> None:
         """Wipe durable memory for this conversation id (SQLite + vectors)."""
         self.last_metrics = {}
         self.last_vault_paths = []
         await asyncio.to_thread(self._agent.clear)
+
+
+def trim_reply(reply: str) -> str:
+    """Trim a long command reply so it does not crowd the context."""
+    if len(reply) <= _EXCHANGE_REPLY_MAX:
+        return reply
+    return reply[:_EXCHANGE_REPLY_MAX].rstrip() + "\n… (shortened)"
+
+
+def append_exchange(repo: Any, conversation_id: str, user_text: str, reply: str) -> None:
+    """Store one user/assistant pair in sallm's SQLite transcript (sync)."""
+    repo.ensure_session(conversation_id)
+    repo.append_message(conversation_id, role="user", content=user_text)
+    repo.append_message(conversation_id, role="assistant", content=reply)
 
 
 def step_limit_notice(agent: Any) -> str:
@@ -383,6 +446,8 @@ async def run_sallm_chat(
     """Interactive REPL for ``pawn-agent chat`` (sallm-backed)."""
     from prompt_toolkit import PromptSession  # noqa: PLC0415
 
+    from pawn_agent.core.persona import INTERACTIVE, now_note  # noqa: PLC0415
+
     session = SallmChatSession.create(cfg, conversation_id=conversation_id)
     prompt_session: Any = PromptSession()
     while True:
@@ -416,6 +481,7 @@ async def run_sallm_chat(
         if resolved.mode == "reply":
             if text.split()[0].lower() == "/model":
                 _apply_background_to_session(cfg, session)
+            await asyncio.to_thread(session.record_exchange, text, resolved.text)
             emit(resolved.text)
             continue
         if text.startswith("/") and not resolved.rewritten:
@@ -425,10 +491,29 @@ async def run_sallm_chat(
             on_thinking()
         try:
             reply = await session.handle_user_input(
-                resolved.text, pin_skill=resolved.skill or None
+                resolved.text,
+                pin_skill=resolved.skill or None,
+                audience=INTERACTIVE,
+                turn_notes=now_note(cfg),
             )
         except Exception as exc:
             logger.exception("sallm chat turn failed")
             emit(f"Error: {exc}")
             continue
         emit(reply)
+        await _after_cli_turn(cfg, session, text, emit)
+
+
+async def _after_cli_turn(
+    cfg: AgentConfig, session: SallmChatSession, text: str, emit: Callable[[str], None]
+) -> None:
+    """Learn and extract facts once the answer is printed."""
+    from pawn_agent.core import about_me  # noqa: PLC0415
+
+    learned = await about_me.learn(cfg, text, source="cli", conversation=session.conversation_id)
+    if learned:
+        emit("Learned: " + "; ".join(x["text"] for x in learned) + " (/me shows the note)")
+    try:
+        await asyncio.to_thread(session.drain_extracts)
+    except Exception:
+        logger.exception("fact extraction failed")

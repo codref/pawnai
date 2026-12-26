@@ -209,6 +209,11 @@ def build_narration_prompt(
             "",
             "Article:",
             article[:20000],
+            "",
+            "---",
+            # Said again last: after a long article the model drifts to its language.
+            "End of the article. Now write the script, entirely in "
+            f"{LANG_NAMES.get(lang, 'the language of the article')}. Output only the script.",
         ]
     )
 
@@ -439,10 +444,21 @@ def write_script(
         note, article, words=words, lang=lang, article_lang=note.get("lang") or ""
     )
     run = complete or library._library_complete(cfg, complete_text)
-    raw = run(cfg, [{"role": "user", "content": prompt}], session=f"library-narrate:{item_id}")
+    # Reasoning off: with a length target, small models draft and count words in
+    # the trace until the context is full and never write the script.
+    raw = run(
+        cfg,
+        [{"role": "user", "content": prompt}],
+        session=f"library-narrate:{item_id}",
+        think=False,
+        max_tokens=max(4096, words * 5),
+    )
     script = clean_script(raw or "")
-    if len(script.split()) < 60:
-        raise NarrationError("the model gave no usable script")
+    got = len(script.split())
+    if got < 60:
+        raise NarrationError(
+            f"the model wrote only {got} words of script" if got else "the model wrote no script"
+        )
     return script, note, lang
 
 

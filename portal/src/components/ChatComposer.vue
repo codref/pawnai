@@ -4,6 +4,7 @@ import { api } from "@/api";
 import { useChatsStore } from "@/stores/chats";
 import { DND_FILE, hasOsFiles, hasType } from "@/lib/dnd";
 import { notifyError } from "@/lib/errors";
+import { isSallama, providerLabel } from "@/lib/models";
 import { filterSlash, loadSlash, slashQuery, type SlashOption } from "@/lib/slash";
 import type { SlashPayload } from "@/api";
 import {
@@ -52,6 +53,17 @@ const chipLabel = computed(() => {
   const c = chats.choice;
   return c ? c.model : chats.model || "model";
 });
+
+const chipTitle = computed(() => {
+  const c = chats.choice;
+  return c ? `${c.id}, served by ${providerLabel(c.provider, chats.models?.providers)}` : "";
+});
+
+/** Ask again on open: a model pulled on the local server shows up at once. */
+function openMenu(): void {
+  search.value = "";
+  void chats.loadModels();
+}
 
 function baseName(path: string): string {
   return path.split("/").pop() ?? path;
@@ -265,7 +277,7 @@ defineExpose({ focus: () => input.value?.focus() });
           </q-btn>
           <input ref="picker" type="file" multiple hidden @change="onPick" />
 
-          <button type="button" class="chip model-chip">
+          <button type="button" class="chip model-chip" :title="chipTitle">
             <q-icon name="smart_toy" size="14px" />
             <span class="ellipsis-1 chip-text">{{ chipLabel }}</span>
             <q-icon v-if="vision" name="visibility" size="13px" class="chip-flag" />
@@ -274,7 +286,7 @@ defineExpose({ focus: () => input.value?.focus() });
               <span class="chip-effort">{{ effortLabel(chats.reasoning) }}</span>
             </template>
             <q-icon name="expand_less" size="14px" />
-            <q-menu v-model="menu" anchor="top left" self="bottom left" :offset="[0, 6]" class="model-menu" @before-show="search = ''">
+            <q-menu v-model="menu" anchor="top left" self="bottom left" :offset="[0, 6]" class="model-menu" @before-show="openMenu">
               <div class="menu-body">
                 <q-input v-model="search" dense borderless autofocus placeholder="Search models" class="menu-search" @keydown.stop>
                   <template #prepend><q-icon name="search" size="16px" /></template>
@@ -313,7 +325,9 @@ defineExpose({ focus: () => input.value?.focus() });
 
                 <div class="menu-list pawn-scroll">
                   <template v-for="[provider, list] in groups" :key="provider">
-                    <div class="sub-label menu-provider">{{ provider }}</div>
+                    <div class="sub-label menu-provider" :class="{ sallama: isSallama(provider, chats.models?.providers) }">
+                      {{ providerLabel(provider, chats.models?.providers) }}
+                    </div>
                     <button
                       v-for="m in list"
                       :key="m.id"
@@ -539,6 +553,9 @@ defineExpose({ focus: () => input.value?.focus() });
 }
 .menu-provider {
   padding: 6px 4px 2px;
+}
+.menu-provider.sallama {
+  color: var(--pawn-neon, var(--q-primary));
 }
 .menu-item {
   all: unset;

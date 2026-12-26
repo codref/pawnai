@@ -135,8 +135,8 @@ Every message sent to the queue must be a JSON object with a `command` key.  All
 {
   "command": "transcribe-diarize",
   "audio_paths": ["s3://260305173832/260305173832_*.flac"],
-  "threshold": 0.2,
-  "cross_file_threshold": 0.2,
+  "threshold": 0.7,
+  "cross_file_threshold": 0.55,
   "session": "tom-20260305",
   "device": "cpu"
 }
@@ -326,8 +326,8 @@ async def main():
         message_id = await producer.publish("pawn-diarize-jobs", {
             "command": "transcribe-diarize",
             "audio_paths": ["s3://260305173832/260305173832_*.flac"],
-            "threshold": 0.2,
-            "cross_file_threshold": 0.2,
+            "threshold": 0.7,
+            "cross_file_threshold": 0.55,
             "session": "tom-20260305",
             "device": "cpu",
         })

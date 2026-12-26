@@ -10,6 +10,7 @@ import {
   type MessageContext,
   type PulseEventRef,
   type SkillProposalRef,
+  type LearnedFact,
   type WorkflowActionRef,
 } from "@/api";
 import { useAnnotationsStore } from "@/stores/annotations";
@@ -38,6 +39,7 @@ import AnnotationLayer from "@/components/AnnotationLayer.vue";
 import ChatComposer from "@/components/ChatComposer.vue";
 import PulseCard from "@/components/PulseCard.vue";
 import SkillProposalCard from "@/components/SkillProposalCard.vue";
+import LearnedChip from "@/components/LearnedChip.vue";
 import WorkflowActionCard from "@/components/WorkflowActionCard.vue";
 import ChatScrollRail from "@/components/ChatScrollRail.vue";
 import { useChatReading } from "@/lib/chatScroll";
@@ -77,6 +79,8 @@ interface UiMessage {
   note?: string;
   archived?: boolean;
   created_at?: string | null;
+  /** Catalog id that answered (assistant messages). */
+  model?: string | null;
 }
 
 let localSeq = 0;
@@ -132,7 +136,14 @@ function toUi(m: ChatDetail["messages"][number]): UiMessage {
     context: m.context ?? {},
     archived: !!m.archived,
     created_at: m.created_at,
+    model: m.model,
   };
+}
+
+/** "ollama@gemma4:26b" → "gemma4:26b"; the full id is in the tooltip. */
+function modelLabel(id: string): string {
+  const at = id.indexOf("@");
+  return at >= 0 ? id.slice(at + 1) : id;
 }
 
 // ── time stamps ──────────────────────────────────────────────────────────
@@ -219,6 +230,11 @@ function turnWorkflows(m: UiMessage): WorkflowActionRef[] {
 function turnSkills(m: UiMessage): SkillProposalRef[] {
   const list = m.context.skill_proposals;
   return Array.isArray(list) ? (list as SkillProposalRef[]) : [];
+}
+
+function turnLearned(m: UiMessage): LearnedFact[] {
+  const list = m.context.learned;
+  return Array.isArray(list) ? (list as LearnedFact[]) : [];
 }
 
 function turnPulses(m: UiMessage): PulseEventRef[] {
@@ -486,6 +502,7 @@ async function send(attached: File[] = []): Promise<void> {
             r.id = m.id;
             r.seq = m.seq;
             r.created_at = new Date().toISOString();
+            r.model = m.model ?? null;
             release();
           }
         },
@@ -520,6 +537,11 @@ async function send(attached: File[] = []): Promise<void> {
         },
         onSkills: (proposals) => {
           r.context = { ...r.context, skill_proposals: proposals };
+        },
+        onLearned: (facts) => {
+          const stick = nearBottom();
+          r.context = { ...r.context, learned: facts };
+          if (stick) void scrollToBottom();
         },
         onWorkflows: (actions) => {
           r.context = { ...r.context, workflow_actions: actions };
@@ -902,6 +924,9 @@ onBeforeUnmount(() => {
             <div v-if="m.created_at" class="msg-time" :class="{ 'text-right': m.role === 'user' }">
               {{ stampOf(m) }}
               <q-tooltip :delay="500">{{ fullTime(m.created_at) }}</q-tooltip>
+              <template v-if="m.role === 'assistant' && m.model">
+                · <span class="msg-model">{{ modelLabel(m.model) }}<q-tooltip :delay="500">Answered by {{ m.model }}</q-tooltip></span>
+              </template>
             </div>
             <div v-if="m.role === 'user'" class="bubble-user">
               <div class="user-text" data-pawn-anchor-root>{{ m.content }}</div>
@@ -979,6 +1004,7 @@ onBeforeUnmount(() => {
               <PulseCard v-for="e in turnPulses(m)" :key="e.id" :event="e" :chat-id="id" />
               <SkillProposalCard v-for="p in turnSkills(m)" :key="p.slug + p.sha256" :proposal="p" />
               <WorkflowActionCard v-for="a in turnWorkflows(m)" :key="a.id" :action="a" @approved="awaitFollowUp" />
+              <LearnedChip v-for="f in turnLearned(m)" :key="f.id" :fact="f" />
               <div v-if="m.context.written_files?.length" class="q-mt-sm row items-center q-gutter-xs">
                 <span class="text-caption text-muted">Wrote</span>
                 <q-chip
@@ -1057,6 +1083,9 @@ onBeforeUnmount(() => {
 .user-text {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.msg-model {
+  font-family: var(--pawn-mono, monospace);
 }
 .bubble-assistant {
   position: relative;

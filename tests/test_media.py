@@ -391,7 +391,7 @@ def test_device_library_routes(env: SimpleNamespace) -> None:
     with TestClient(api_server.create_app(env.cfg)) as client:
         root = client.get(f"{base}/library", headers=dev)
         assert root.status_code == 200, root.text
-        assert set(root.json()) == {"collections", "shelves", "resume"}
+        assert set(root.json()) == {"playlists", "collections", "shelves", "resume"}
         assert client.get(f"{base}/library", headers=AUTH).status_code == 200
         wrong = client.get(f"{base}/library", headers={"Authorization": "Bearer no"})
         assert wrong.status_code == 401

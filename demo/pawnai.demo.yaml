@@ -1,0 +1,98 @@
+# Config of the Pawn demo. demo/run.py renders it to {runtime}/pawnai.yaml
+# (@REPO@ and @RUNTIME@ filled in). Every key that could fall back to a live
+# default is set here on purpose; demo/guard.py checks the result.
+db_dsn: postgresql+psycopg://demo:demo@127.0.0.1:5434/pawndemo
+
+models:
+  hf_cache_dir: "@REPO@/.hf_cache"
+  speech_server: http://127.0.0.1:11434
+  speech_device: cpu
+  tts_language: en
+  tts_voice: af_heart
+  diarization_backend: nemotron
+  diarization_model: nvidia/Nemotron-3-Diarization
+  embedding_model: nvidia/speakerverification_en_titanet_large
+
+device:
+  type: cpu
+
+paths:
+  audio_dir: "@RUNTIME@/audio"
+
+s3:
+  bucket: demo-audio
+  endpoint_url: http://127.0.0.1:9100
+  access_key: demo
+  secret_key: demo-local-only
+  region: us-east-1
+  path_style: true
+
+vault:
+  s3:
+    bucket: demo-vault
+    endpoint_url: http://127.0.0.1:9100
+    access_key: demo
+    secret_key: demo-local-only
+    region: us-east-1
+    path_style: true
+  agent_root: Pawn
+  auto_push_transcript: true
+
+agent:
+  name: Pawn
+  anima: "@REPO@/demo/persona.md"
+  sallm:
+    state_dir: "@RUNTIME@/state"
+    profile: "@REPO@/demo/profile.yaml"
+  default: ollama@gemma4:26b
+  providers:
+    ollama:
+      base_url: http://127.0.0.1:11434/v1
+      api_key: ollama
+      models:
+        - {model: "bonsai-2:27b", profile: "@REPO@/demo/profile.yaml", vision: true, native_tools: true}
+        - {model: "gemma4:26b", profile: "@REPO@/demo/profile.yaml", vision: true}
+        - {model: "gemma4:e4b-it-qat", profile: "@REPO@/demo/profile.yaml", vision: true}
+
+api:
+  token: pawn-demo
+  host: 127.0.0.1
+  port: 8100
+  portal_dir: "@RUNTIME@/portal"  # make portal; portal/dist belongs to the live server
+  enable_docs: false
+  bruteforce_enabled: false
+
+matrix_bot: {enabled: false}
+
+agent_scheduler: {enabled: true, default_timezone: Europe/Rome}
+
+coworker:
+  enabled: true
+  timezone: Europe/Rome
+  me: [Nora]
+  people: {refresh_after_session: true, refresh_after_chat: false}
+  autonomy: {mode: limited_act, auto_actions: [people_refresh]}
+  inbox: {expire_lanes: []}  # the story is a month old; keep its items
+
+emergence:
+  enabled: true
+
+sharing:
+  enabled: true
+  public_url: http://127.0.0.1:8100
+
+browse:
+  default_device: server
+  server:
+    enabled: true
+    dir: "@RUNTIME@/state/browser"
+    relay_port: 19998
+  pulses: {timezone: Europe/Rome}
+
+backup:
+  enabled: false
+  dir: "@RUNTIME@/state/backups"
+  # "auto" would docker-exec into the live container.
+  pg_dump: docker:pawn-demo-postgres
+
+logging: {level: INFO}
