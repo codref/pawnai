@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Drop } from "@/api";
-import { buildTimeline, headline, proposalText } from "./drops";
+import { buildTimeline, dueLabel, headline, matchesKind, proposalText, remindPresets } from "./drops";
 
 function drop(id: string, at: string, extra: Partial<Drop> = {}): Drop {
   return {
@@ -82,5 +82,39 @@ describe("wording", () => {
     expect(headline(drop("a", "08:00", { title: "Named" }))).toBe("Named");
     expect(headline(drop("a", "08:00", { text: "one\ntwo" }))).toBe("one");
     expect(headline(drop("a", "08:00", { text: "x".repeat(200) }), 10)).toHaveLength(10);
+  });
+});
+
+describe("reminders", () => {
+  const now = new Date(2026, 11, 17, 14, 0); // Thu 17 Dec 2026 14:00 local
+
+  it("labels due times", () => {
+    const at = (h: number, m = 0, day = 17) => new Date(2026, 11, day, h, m).toISOString();
+    expect(dueLabel(drop("a", "10:00"), now)).toBeNull();
+    expect(dueLabel(drop("a", "10:00", { remind_at: at(14, 20), remind_state: "pending" }), now)).toEqual({
+      text: "in 20 min",
+      tone: "soon",
+    });
+    expect(dueLabel(drop("a", "10:00", { remind_at: at(17, 0) }), now)?.text).toMatch(/^in 3 h · 17:00$/);
+    expect(dueLabel(drop("a", "10:00", { remind_at: at(9, 0, 18) }), now)?.text).toBe("tomorrow 09:00");
+    expect(dueLabel(drop("a", "10:00", { remind_at: at(13, 55) }), now)).toEqual({ text: "overdue 5 min", tone: "overdue" });
+    expect(dueLabel(drop("a", "10:00", { remind_at: at(13, 0), remind_state: "done" }), now)?.tone).toBe("done");
+    expect(dueLabel(drop("a", "10:00", { remind_at: at(13, 0), remind_state: "failed" }), now)?.tone).toBe("failed");
+  });
+
+  it("offers presets that are all in the future", () => {
+    const presets = remindPresets(now);
+    expect(presets.map((p) => p.label)).toEqual(["In 1 hour", "This evening 19:00", "Tomorrow 9:00", "Monday 9:00"]);
+    expect(presets[0].at).toBe("2026-12-17T15:00");
+    expect(presets[3].at).toBe("2026-12-21T09:00");
+    const late = remindPresets(new Date(2026, 11, 17, 20, 0)).map((p) => p.label);
+    expect(late).not.toContain("This evening 19:00");
+  });
+
+  it("filters notes and reminders", () => {
+    const note = drop("n", "10:00");
+    const rem = drop("r", "10:00", { remind_at: "2026-12-17T16:00:00Z" });
+    expect([note, rem].filter((d) => matchesKind(d, "reminders"))).toEqual([rem]);
+    expect([note, rem].filter((d) => matchesKind(d, "notes"))).toEqual([note]);
   });
 });

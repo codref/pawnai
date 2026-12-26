@@ -3,15 +3,20 @@
 // without leaving the current tab. Enter saves, Shift+Enter adds a line.
 import { nextTick, ref, watch } from "vue";
 import { Notify } from "quasar";
+import { dueLabel, remindPresets } from "@/lib/drops";
 import { quickDropOpen, submitDrop } from "@/lib/quickDrop";
+import type { Drop } from "@/api";
 
 const text = ref("");
 const extract = ref(false);
+const remindAt = ref("");
+const presets = ref(remindPresets());
 const busy = ref(false);
 const field = ref<{ focus: () => void } | null>(null);
 
 watch(quickDropOpen, async (open) => {
   if (!open) return;
+  presets.value = remindPresets();
   await nextTick();
   field.value?.focus();
 });
@@ -19,13 +24,15 @@ watch(quickDropOpen, async (open) => {
 async function save(): Promise<void> {
   if (busy.value || !text.value.trim()) return;
   busy.value = true;
-  const receipt = await submitDrop(text.value, extract.value);
+  const receipt = await submitDrop(text.value, extract.value, remindAt.value);
   busy.value = false;
   if (!receipt) return;
+  const due = receipt.remind_at ? dueLabel({ remind_at: receipt.remind_at } as Drop)?.text : "";
   text.value = "";
   extract.value = false;
+  remindAt.value = "";
   quickDropOpen.value = false;
-  Notify.create({ message: "Dropped", icon: "bolt", timeout: 1200 });
+  Notify.create({ message: due ? `Reminder set: ${due}` : "Dropped", icon: due ? "alarm" : "bolt", timeout: 1500 });
 }
 
 function onEnter(ev: KeyboardEvent): void {
@@ -55,6 +62,16 @@ function onEnter(ev: KeyboardEvent): void {
       />
       <div class="qd-foot">
         <q-checkbox v-model="extract" dense size="xs" label="also extract tasks" />
+        <q-btn flat dense no-caps size="sm" icon="alarm" :label="remindAt ? presets.find((p) => p.at === remindAt)?.label : 'remind me'">
+          <q-menu>
+            <q-list dense style="min-width: 170px">
+              <q-item v-for="p in presets" :key="p.label" v-close-popup clickable @click="remindAt = p.at">
+                <q-item-section>{{ p.label }}</q-item-section>
+              </q-item>
+              <q-item v-if="remindAt" v-close-popup clickable @click="remindAt = ''"><q-item-section>No reminder</q-item-section></q-item>
+            </q-list>
+          </q-menu>
+        </q-btn>
         <q-space />
         <q-btn flat dense no-caps label="Cancel" @click="quickDropOpen = false" />
         <q-btn dense no-caps unelevated label="Drop" class="qd-go" :loading="busy" :disable="!text.trim()" @click="save" />

@@ -121,3 +121,75 @@ export function headline(d: Drop, max = 80): string {
   const line = (d.text ?? "").split("\n", 1)[0].trim();
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
+
+// ── reminders ───────────────────────────────────────────────────────────────
+
+export type DueTone = "soon" | "later" | "overdue" | "fired" | "done" | "failed";
+
+/** Short due badge for a reminder drop: "in 20 min", "in 3 h", "tomorrow 09:00",
+ * "overdue 5 min", "fired 14:02", "done". Empty for plain notes. */
+export function dueLabel(d: Drop, now: Date = new Date()): { text: string; tone: DueTone } | null {
+  if (!d.remind_at) return null;
+  const state = d.remind_state ?? "pending";
+  const at = new Date(d.remind_at);
+  if (Number.isNaN(at.getTime())) return null;
+  const clock = (x: Date) => x.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
+  if (state === "done") return { text: "done", tone: "done" };
+  if (state === "failed") return { text: "not delivered", tone: "failed" };
+  if (state === "fired") return { text: `fired ${clock(d.fired_at ? new Date(d.fired_at) : at)}`, tone: "fired" };
+  const mins = Math.round((at.getTime() - now.getTime()) / 60_000);
+  if (mins < 0) return { text: `overdue ${spanLabel(-mins)}`, tone: "overdue" };
+  if (mins < 60) return { text: `in ${Math.max(1, mins)} min`, tone: "soon" };
+  const sameDay = at.toDateString() === now.toDateString();
+  if (sameDay && mins < 6 * 60) return { text: `in ${Math.round(mins / 60)} h · ${clock(at)}`, tone: "later" };
+  if (sameDay) return { text: `today ${clock(at)}`, tone: "later" };
+  const tomorrow = new Date(now);
+  tomorrow.setDate(now.getDate() + 1);
+  if (at.toDateString() === tomorrow.toDateString()) return { text: `tomorrow ${clock(at)}`, tone: "later" };
+  const day = at.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+  return { text: `${day} ${clock(at)}`, tone: "later" };
+}
+
+function spanLabel(mins: number): string {
+  if (mins < 60) return `${mins} min`;
+  if (mins < 48 * 60) return `${Math.round(mins / 60)} h`;
+  return `${Math.round(mins / 1440)} d`;
+}
+
+export interface RemindPreset {
+  label: string;
+  /** Local ISO without offset (`YYYY-MM-DDTHH:MM`); the server reads it as local time. */
+  at: string;
+}
+
+/** Local `YYYY-MM-DDTHH:MM` for a Date (what `<input type="datetime-local">` uses). */
+export function localInput(d: Date): string {
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/** Quick picks for "remind me": in 1 h, this evening (if still ahead), tomorrow 9:00, Monday 9:00. */
+export function remindPresets(now: Date = new Date()): RemindPreset[] {
+  const out: RemindPreset[] = [];
+  const hour = new Date(now.getTime() + 3600_000);
+  hour.setSeconds(0, 0);
+  out.push({ label: "In 1 hour", at: localInput(hour) });
+  const evening = new Date(now);
+  evening.setHours(19, 0, 0, 0);
+  if (evening.getTime() - now.getTime() > 30 * 60_000) out.push({ label: "This evening 19:00", at: localInput(evening) });
+  const tomorrow = new Date(now);
+  tomorrow.setDate(now.getDate() + 1);
+  tomorrow.setHours(9, 0, 0, 0);
+  out.push({ label: "Tomorrow 9:00", at: localInput(tomorrow) });
+  const monday = new Date(now);
+  monday.setDate(now.getDate() + (((8 - now.getDay()) % 7) || 7));
+  monday.setHours(9, 0, 0, 0);
+  if (monday.toDateString() !== tomorrow.toDateString()) out.push({ label: "Monday 9:00", at: localInput(monday) });
+  return out;
+}
+
+/** `Drop`s whose text or reminder matches the Notes / Reminders filter. */
+export function matchesKind(d: Drop, kind: "all" | "notes" | "reminders"): boolean {
+  if (kind === "all") return true;
+  return kind === "reminders" ? Boolean(d.remind_at) : !d.remind_at;
+}

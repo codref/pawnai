@@ -35,6 +35,10 @@ class AssistantDropBody(BaseModel):
     device_id: Optional[str] = None
     lang: str = "it"
     extract: bool = False
+    # Reminder drops (docs/QUICK_DROP.md "Reminders"): the spoken time phrase
+    # ("tra qualche ora", may be "" to let the server pick) or an exact time.
+    when: Optional[str] = None
+    remind_at: Optional[str] = None
 
 
 def _http(exc: Exception) -> HTTPException:
@@ -48,6 +52,16 @@ def _parse_dt(raw: Optional[str], field: str) -> Optional[datetime]:
         return devices.parse_ts(int(raw) if raw.isdigit() else raw)
     except (ValueError, OverflowError) as exc:
         raise HTTPException(status_code=422, detail=f"{field} must be epoch or ISO-8601") from exc
+
+
+def _parse_remind_at(raw: Optional[str]) -> Optional[datetime]:
+    """ISO-8601; no offset means the server's local time (``coworker.timezone``)."""
+    if not raw:
+        return None
+    try:
+        return datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="remind_at must be ISO-8601") from exc
 
 
 def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None]) -> APIRouter:
@@ -89,6 +103,22 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
             store = vault_config.vault_store_from_config(cfg)
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=503, detail="vault is not configured") from exc
+        if body.when is not None or body.remind_at:
+            try:
+                receipt, speak = await asyncio.to_thread(
+                    drops_impl.ingest_reminder,
+                    cfg,
+                    body.text,
+                    when=body.when or "",
+                    remind_at=_parse_remind_at(body.remind_at),
+                    source="voice",
+                    device=device,
+                    lang=body.lang,
+                    store=store,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            return {"receipt": receipt, "speak": speak}
         try:
             receipt = await asyncio.to_thread(
                 drops_impl.ingest_drop,

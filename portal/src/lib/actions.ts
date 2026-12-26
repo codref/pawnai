@@ -113,6 +113,27 @@ export async function askAbout(
   return chat;
 }
 
+/**
+ * "Ask about these" on the Drops tab: a side chat grounded on the drops'
+ * text, times and reminder state (server: `_drops_origin`). A thread id
+ * stands for all of its drops.
+ */
+export async function askAboutDrops(
+  ids: string[],
+  label: string,
+  at?: { x: number; y: number },
+): Promise<Chat | null> {
+  if (!ids.length) return null;
+  const chats = useChatsStore();
+  const chat = await chats.createChat({
+    parent_chat_id: null,
+    origin: { kind: "drops", ref: ids.join(","), quote: label },
+  });
+  if (!chat) return null;
+  openChat(chat.id, at ? { where: "float", at: toWorkspace(at.x + 12, at.y + 8) } : { where: "split" });
+  return chat;
+}
+
 /** The first message of a guided Task chat (sent automatically). */
 export const TASK_PROMPT = "Help me turn this into a task.";
 

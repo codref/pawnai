@@ -22,6 +22,10 @@ class DropCreate(BaseModel):
     text: str
     extract: bool = False
     source: str = "portal"
+    # Reminder: an exact time (ISO; no offset = local) or a phrase to resolve.
+    remind_at: Optional[str] = None
+    when: Optional[str] = None
+    lang: str = "it"
 
 
 class DropPatch(BaseModel):
@@ -32,6 +36,15 @@ class DropPatch(BaseModel):
     parent_id: Optional[str] = None
     pinned: Optional[bool] = None
     extract: Optional[bool] = None
+    # ISO time (no offset = local); null turns the reminder off.
+    remind_at: Optional[str] = None
+
+
+class DropSnooze(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    minutes: Optional[int] = None
+    remind_at: Optional[str] = None
 
 
 def _store(cfg: Any) -> Any:
@@ -57,16 +70,46 @@ def build_router(get_cfg: Callable[..., Any], require_token: Callable[..., Any])
 
     @router.get("")
     async def drops_list(
-        date: Optional[str] = None, days: int = 1, cfg: Any = Depends(get_cfg)
+        date: Optional[str] = None,
+        days: int = 1,
+        reminders: bool = False,
+        cfg: Any = Depends(get_cfg),
     ) -> dict:
         from datetime import datetime  # noqa: PLC0415
 
         day = date or datetime.now(drops_impl._tz(cfg)).date().isoformat()
-        return await _call(drops.list_timeline, cfg, _store(cfg), day=day, days=days)
+        return await _call(
+            drops.list_timeline, cfg, _store(cfg), day=day, days=days, reminders=reminders
+        )
 
     @router.post("", status_code=201)
     async def drops_create(body: DropCreate, cfg: Any = Depends(get_cfg)) -> dict:
         store = _store(cfg)
+        if body.remind_at or body.when is not None:
+            remind_at = None
+            if body.remind_at:
+                from datetime import datetime  # noqa: PLC0415
+
+                try:
+                    remind_at = datetime.fromisoformat(body.remind_at.replace("Z", "+00:00"))
+                except ValueError as exc:
+                    raise HTTPException(
+                        status_code=422, detail="remind_at must be ISO-8601"
+                    ) from exc
+            try:
+                receipt, speak = await asyncio.to_thread(
+                    drops_impl.ingest_reminder,
+                    cfg,
+                    body.text,
+                    when=body.when or "",
+                    remind_at=remind_at,
+                    source=body.source,
+                    lang=body.lang,
+                    store=store,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            return {"receipt": receipt, "message": speak}
         try:
             receipt = await asyncio.to_thread(
                 drops_impl.ingest_drop,
@@ -88,6 +131,21 @@ def build_router(get_cfg: Callable[..., Any], require_token: Callable[..., Any])
     @router.delete("/{drop_id}")
     async def drops_delete(drop_id: str, cfg: Any = Depends(get_cfg)) -> dict:
         return await _call(drops.delete_drop, cfg, _store(cfg), drop_id)
+
+    @router.post("/{drop_id}/done")
+    async def drops_done(drop_id: str, cfg: Any = Depends(get_cfg)) -> dict:
+        return await _call(drops.complete_reminder, cfg, _store(cfg), drop_id)
+
+    @router.post("/{drop_id}/snooze")
+    async def drops_snooze(drop_id: str, body: DropSnooze, cfg: Any = Depends(get_cfg)) -> dict:
+        return await _call(
+            drops.snooze_reminder,
+            cfg,
+            _store(cfg),
+            drop_id,
+            minutes=body.minutes,
+            remind_at=body.remind_at,
+        )
 
     @router.post("/{drop_id}/accept")
     async def drops_accept(drop_id: str, cfg: Any = Depends(get_cfg)) -> dict:

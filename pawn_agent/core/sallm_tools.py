@@ -282,7 +282,20 @@ def build_pawn_clitools() -> dict[str, CliTool]:
                 "(Pawn/Drops/, shown in the portal Drops tab). Required: --text. "
                 "Optional: --source chat|voice|portal|matrix, --device, --extract "
                 "(also extract tasks). Use for 'note this' / 'remember that'; the "
-                "text is stored unchanged."
+                "text is stored unchanged. For 'remind me …' add --remind-at "
+                "YYYY-MM-DDTHH:MM (local) or --when 'tra due ore': Pawn then speaks "
+                "or pushes it when due."
+            ),
+        ),
+        "drops_list": CliTool(
+            name="drops_list",
+            argv=_cli_argv("drops_list.py"),
+            summary=(
+                "Read the user's drops (quick notes and reminders said by voice or "
+                "typed). Optional: --since YYYY-MM-DD (default 7 days ago) --days N, "
+                "--query TEXT, --thread ID|TITLE, --reminders (open and just-fired "
+                "reminders, any day), --limit. Use for 'cosa ho annotato…', "
+                "'what are my reminders', or to discuss notes."
             ),
         ),
         "capture_update": CliTool(

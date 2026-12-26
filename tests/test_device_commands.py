@@ -185,3 +185,14 @@ def test_http_phone_side(env: SimpleNamespace) -> None:
         thread.join()
         assert done.json()["status"] == "ok"
         assert env.pushes == ["https://ntfy.example/x"]
+
+
+def test_withdraw_only_pending(env: SimpleNamespace) -> None:
+    device_id, _token = _phone(env.dsn)
+    device = device_commands.resolve_device(env.dsn, device_id, tool="location_now")
+    waiting = device_commands.create_command(env.dsn, device, "location_now", {}, ttl_s=45)
+    assert device_commands.withdraw_command(env.dsn, waiting) is True
+    assert device_commands.take_pending(env.dsn, device_id) == []
+    taken = device_commands.create_command(env.dsn, device, "location_now", {}, ttl_s=45)
+    assert len(device_commands.take_pending(env.dsn, device_id)) == 1
+    assert device_commands.withdraw_command(env.dsn, taken) is False

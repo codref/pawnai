@@ -6,7 +6,6 @@ Matrix uses the existing queue producer. ntfy is optional.
 from __future__ import annotations
 
 import logging
-import urllib.error
 import urllib.request
 from typing import Any, Optional
 
@@ -20,8 +19,11 @@ async def notify(
     text: str,
     link: str = "",
     item_id: str = "",
-) -> None:
-    """Deliver *text*. Failures are recorded and do not raise."""
+) -> bool:
+    """Deliver *text*. Failures are recorded and do not raise.
+
+    Returns whether at least one configured channel (Matrix, ntfy) took it.
+    """
     from pawn_agent.core.coworker import db as itemdb  # noqa: PLC0415
     from pawn_server.core.vault_protocol import build_obsidian_open_url  # noqa: PLC0415
 
@@ -30,8 +32,9 @@ async def notify(
     body = text if not open_url else f"{text}\nOpen: {open_url}"
     outcome = "sent"
     error: Optional[str] = None
+    delivered = False
     try:
-        await _matrix(cfg, kind=kind, text=body, item_id=item_id, link=link)
+        delivered = await _matrix(cfg, kind=kind, text=body, item_id=item_id, link=link)
     except Exception as exc:
         outcome = "matrix_failed"
         error = str(exc)
@@ -41,6 +44,8 @@ async def notify(
         error = (error + "; " if error else "") + ntfy_error
         if outcome == "sent":
             outcome = "ntfy_failed"
+    elif _ntfy_configured(cfg):
+        delivered = True
     try:
         itemdb.record_decision(
             cfg.db_dsn,
@@ -53,12 +58,20 @@ async def notify(
         )
     except Exception as exc:
         logger.debug("notify audit skipped: %s", exc)
+    return delivered
 
 
-async def _matrix(cfg: Any, *, kind: str, text: str, item_id: str, link: str) -> None:
+def _ntfy_configured(cfg: Any) -> bool:
+    notify_cfg = getattr(cfg.coworker, "notify", None)
+    base = (getattr(notify_cfg, "ntfy_url", "") or "").rstrip("/")
+    return bool(base and getattr(notify_cfg, "topic", ""))
+
+
+async def _matrix(cfg: Any, *, kind: str, text: str, item_id: str, link: str) -> bool:
+    """Queue the Matrix message; False when Matrix is not configured."""
     target = getattr(cfg.coworker, "matrix_target", None) or "matrix"
     if not getattr(cfg, "queue_producers", None) or target not in (cfg.queue_producers or {}):
-        return
+        return False
     from pawn_agent.tools.push_queue_message import push_queue_message_impl  # noqa: PLC0415
 
     receipt = await push_queue_message_impl(
@@ -69,13 +82,14 @@ async def _matrix(cfg: Any, *, kind: str, text: str, item_id: str, link: str) ->
     )
     if str(receipt).startswith("Error"):
         raise RuntimeError(receipt)
+    return True
 
 
 def _ntfy(cfg: Any, *, text: str, link: str) -> Optional[str]:
     notify_cfg = getattr(cfg.coworker, "notify", None)
     base = (getattr(notify_cfg, "ntfy_url", "") or "").rstrip("/")
     topic = getattr(notify_cfg, "topic", "") or ""
-    if not base or not topic:
+    if not _ntfy_configured(cfg):
         return None
     url = f"{base}/{topic}"
     headers = {"Title": "Pawn", "Content-Type": "text/plain"}
@@ -89,6 +103,6 @@ def _ntfy(cfg: Any, *, text: str, link: str) -> Optional[str]:
         with urllib.request.urlopen(request, timeout=10) as response:
             if response.status >= 300:
                 return f"ntfy status {response.status}"
-    except urllib.error.URLError as exc:
+    except OSError as exc:  # URLError, and timeouts while reading
         return f"ntfy: {exc}"
     return None

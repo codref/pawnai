@@ -1269,6 +1269,15 @@ FIELDS: list[SettingField] = [
         min=0,
     ),
     SettingField(
+        "portal.reminders_interval_seconds",
+        "Reminders check interval (s)",
+        "portal",
+        "int",
+        "Seconds between checks for due reminder drops. 0 disables reminders.",
+        apply="restart",
+        min=0,
+    ),
+    SettingField(
         "portal.index_images",
         "Caption images for search",
         "portal",

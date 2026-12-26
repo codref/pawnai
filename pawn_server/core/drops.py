@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 from uuid import uuid4
@@ -56,6 +57,11 @@ def drop_out(row: Any, text: Optional[str] = None) -> dict[str, Any]:
         "extract": bool(row.extract),
         "pinned": bool(row.pinned),
         "captured_at": _iso(row.captured_at),
+        "remind_at": _iso(row.remind_at),
+        "remind_state": row.remind_state,
+        "fired_at": _iso(row.fired_at),
+        "when_text": row.when_text,
+        "remind_guess": bool(row.remind_guess),
     }
 
 
@@ -81,11 +87,32 @@ def _day_bounds(cfg: Any, day: str, span: int) -> tuple[datetime, datetime]:
     return naive(start_local), naive(end_local)
 
 
-def list_timeline(cfg: Any, store: Any, *, day: str, days: int = 1) -> dict[str, Any]:
-    """Drops captured in ``[day, day+days)`` plus the threads they belong to."""
+def list_timeline(
+    cfg: Any, store: Any, *, day: str, days: int = 1, reminders: bool = False
+) -> dict[str, Any]:
+    """Drops captured in ``[day, day+days)`` plus the threads they belong to.
+
+    With *reminders*, ``reminders`` also lists every open reminder (pending or
+    failed, any day) and those fired in the last day, soonest first.
+    """
     Drop = _model()
     lo, hi = _day_bounds(cfg, day, days)
     with _db(cfg.db_dsn) as db:
+        open_reminders: list[dict[str, Any]] = []
+        if reminders:
+            since = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=1)
+            rows = (
+                db.query(Drop)
+                .filter(
+                    Drop.kind == "drop",
+                    Drop.remind_at.isnot(None),
+                    (Drop.remind_state.in_(("pending", "failed")))
+                    | ((Drop.remind_state == "fired") & (Drop.fired_at >= since)),
+                )
+                .order_by(Drop.remind_at.asc())
+                .all()
+            )
+            open_reminders = [drop_out(d, _read_text(store, d.note_key)) for d in rows]
         drops = (
             db.query(Drop)
             .filter(Drop.kind == "drop", Drop.captured_at >= lo, Drop.captured_at < hi)
@@ -99,6 +126,7 @@ def list_timeline(cfg: Any, store: Any, *, day: str, days: int = 1) -> dict[str,
             "days": days,
             "drops": [drop_out(d, _read_text(store, d.note_key)) for d in drops],
             "threads": [drop_out(t) for t in threads],
+            **({"reminders": open_reminders} if reminders else {}),
         }
 
 
@@ -171,9 +199,84 @@ def patch_drop(cfg: Any, store: Any, drop_id: str, fields: dict[str, Any]) -> di
         for flag in ("pinned", "extract"):
             if fields.get(flag) is not None:
                 setattr(row, flag, bool(fields[flag]))
+        if "remind_at" in fields:
+            due = _due(fields["remind_at"], cfg)
+            if due is not None and due <= now:
+                raise DropError("remind_at must be in the future", 400)
+            _set_reminder(row, due)
+            fm["remind_at"] = _local_iso(cfg, due)
+            fm["remind_state"] = row.remind_state or ""
         row.updated_at = now
         if fm:
             _write_frontmatter(store, row, **fm)
+        return drop_out(row, _read_text(store, row.note_key))
+
+
+def _due(value: Any, cfg: Any) -> Optional[datetime]:
+    """Naive UTC from an ISO string or datetime; no offset means local time."""
+    if value in (None, ""):
+        return None
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise DropError("remind_at must be ISO-8601", 400) from exc
+    if not isinstance(value, datetime):
+        raise DropError("remind_at must be ISO-8601", 400)
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=_tz(cfg))
+    return value.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def _local_iso(cfg: Any, due: Optional[datetime]) -> str:
+    if due is None:
+        return ""
+    return due.replace(tzinfo=timezone.utc).astimezone(_tz(cfg)).isoformat()
+
+
+def _set_reminder(row: Any, due: Optional[datetime]) -> None:
+    row.remind_at = due
+    row.remind_state = "pending" if due else None
+    row.fired_at = None
+    row.remind_guess = False
+    row.remind_tries = 0
+
+
+def complete_reminder(cfg: Any, store: Any, drop_id: str) -> dict[str, Any]:
+    """Mark a reminder done (it stays on the timeline as a note)."""
+    with _db(cfg.db_dsn) as db:
+        row = _get(db, drop_id)
+        if row.remind_at is None:
+            raise DropError("this drop is not a reminder", 409)
+        row.remind_state = "done"
+        row.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        _write_frontmatter(store, row, remind_state="done")
+        return drop_out(row, _read_text(store, row.note_key))
+
+
+def snooze_reminder(
+    cfg: Any,
+    store: Any,
+    drop_id: str,
+    *,
+    minutes: Optional[int] = None,
+    remind_at: Any = None,
+) -> dict[str, Any]:
+    """Push a reminder forward (default +60 min) and make it pending again."""
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    if remind_at not in (None, ""):
+        due = _due(remind_at, cfg)
+    else:
+        due = now + timedelta(minutes=max(1, min(int(minutes or 60), 60 * 24 * 30)))
+    if due is None or due <= now:
+        raise DropError("snooze time must be in the future", 400)
+    with _db(cfg.db_dsn) as db:
+        row = _get(db, drop_id)
+        if row.kind != "drop":
+            raise DropError("threads cannot be reminders", 400)
+        _set_reminder(row, due)
+        row.updated_at = now
+        _write_frontmatter(store, row, remind_at=_local_iso(cfg, due), remind_state="pending")
         return drop_out(row, _read_text(store, row.note_key))
 
 
@@ -484,3 +587,301 @@ async def run_drops_loop(cfg: Any) -> None:
             await asyncio.sleep(interval)
     finally:
         worker_status.stopped("drops")
+
+
+# ── reminders ────────────────────────────────────────────────────────────────
+#
+# A reminder is a drop with ``remind_at``. The ``reminders`` loop fires it
+# once: first on an assistant (the one that captured it if it is fresh, else
+# the most recently active desktop) as a ``notify`` device command, which it
+# shows and speaks; else, or if no assistant takes the command in time, on
+# the phone channels of ``notify.py`` (ntfy / Matrix). See docs/QUICK_DROP.md.
+
+REMIND_MAX_TRIES = 3
+REMIND_ACK_WAIT_S = 15.0
+REMIND_FRESH_S = 600.0
+REMIND_LATE = timedelta(minutes=10)
+REMIND_TITLE = {"it": "Promemoria", "en": "Reminder"}
+
+
+def claim_due(cfg: Any, *, now: Optional[datetime] = None, limit: int = 10) -> list[str]:
+    """Atomically move due pending reminders to ``firing``; return their ids.
+
+    The conditional UPDATE means two processes (API and ``--scheduler-only``)
+    never fire the same reminder twice.
+    """
+    import sqlalchemy as sa  # noqa: PLC0415
+
+    Drop = _model()
+    stamp = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(tzinfo=None)
+    with _db(cfg.db_dsn) as db:
+        ids = [
+            r.id
+            for r in db.query(Drop.id)
+            .filter(Drop.remind_state == "pending", Drop.remind_at <= stamp)
+            .order_by(Drop.remind_at.asc())
+            .limit(limit)
+        ]
+    claimed: list[str] = []
+    for drop_id in ids:
+        with _db(cfg.db_dsn) as db:
+            result = db.execute(
+                sa.update(Drop)
+                .where(Drop.id == drop_id, Drop.remind_state == "pending")
+                .values(remind_state="firing", updated_at=stamp)
+            )
+            if result.rowcount == 1:
+                claimed.append(drop_id)
+    return claimed
+
+
+def _reminder_text(cfg: Any, store: Any, row: Any, now: datetime) -> tuple[str, str]:
+    """(title, text) for the alert, in the drop's language guess (Italian default)."""
+    text = _read_text(store, row.note_key) or row.title or ""
+    lang = "en" if re.search(r"\b(?:the|to|and|call|send|buy)\b", text, re.I) else "it"
+    late = row.remind_at is not None and now - row.remind_at > REMIND_LATE
+    if late:
+        text += " (in ritardo)" if lang == "it" else " (late)"
+    return REMIND_TITLE[lang], text
+
+
+def _pick_assistant(cfg: Any, row: Any) -> Optional[Any]:
+    """A fresh assistant that can show ``notify``: the capturing one first."""
+    from sqlalchemy import select  # noqa: PLC0415
+
+    from pawn_agent.utils.db import Device  # noqa: PLC0415
+    from pawn_server.core import device_commands as dc  # noqa: PLC0415
+
+    with _db(cfg.db_dsn) as db:
+        rows = list(db.scalars(select(Device)).all())
+        for r in rows:
+            db.expunge(r)
+    able = [r for r in rows if "notify" in (r.capabilities or [])]
+    now = dc._now()
+    fresh = [r for r in able if dc._is_fresh(r, REMIND_FRESH_S, now)]
+    for r in fresh:
+        if row.remind_device and r.id == row.remind_device:
+            return r
+    desktops = [r for r in fresh if (r.kind or "phone") == "desktop"]
+    return dc.pick_auto(desktops, tool="notify", fresh_s=REMIND_FRESH_S) if desktops else None
+
+
+def _to_assistant(
+    cfg: Any, row: Any, title: str, text: str, sleep: Callable[[float], None]
+) -> bool:
+    """Queue ``notify`` on an assistant and wait until it takes it."""
+    from pawn_server.core import device_commands as dc  # noqa: PLC0415
+
+    target = _pick_assistant(cfg, row)
+    if target is None:
+        return False
+    try:
+        _dev, command_id, push_error = dc.queue_command(
+            cfg.db_dsn,
+            "notify",
+            {"title": title, "text": text[:500]},
+            device=target.id,
+            ttl_s=REMIND_ACK_WAIT_S + 30,
+        )
+    except dc.CommandError as exc:
+        logger.info("reminder %s: assistant %s refused: %s", row.id, target.id, exc)
+        return False
+    if push_error:
+        logger.info("reminder %s: push to %s failed: %s", row.id, target.id, push_error)
+    waited = 0.0
+    while waited < REMIND_ACK_WAIT_S:
+        view = dc.get_command(cfg.db_dsn, command_id) or {}
+        status = view.get("status")
+        if status in ("delivered", "ok"):
+            return True
+        if status in ("error", "denied", "expired"):
+            return False
+        sleep(1.0)
+        waited += 1.0
+    # Withdraw it before falling back to the phone, or an assistant that
+    # reconnects would alert a second time. If one took it just now, it is done.
+    if dc.withdraw_command(cfg.db_dsn, command_id):
+        return False
+    return (dc.get_command(cfg.db_dsn, command_id) or {}).get("status") in ("delivered", "ok")
+
+
+def _phone_channels(cfg: Any) -> bool:
+    notify_cfg = getattr(getattr(cfg, "coworker", None), "notify", None)
+    ntfy = bool(getattr(notify_cfg, "ntfy_url", "") and getattr(notify_cfg, "topic", ""))
+    target = getattr(getattr(cfg, "coworker", None), "matrix_target", None) or "matrix"
+    matrix = bool(getattr(cfg, "queue_producers", None)) and target in (cfg.queue_producers or {})
+    return ntfy or matrix
+
+
+def deliver_reminder(
+    cfg: Any,
+    store: Any,
+    drop_id: str,
+    *,
+    now: Optional[datetime] = None,
+    sleep: Callable[[float], None] = __import__("time").sleep,
+    phone: Optional[Callable[..., Any]] = None,
+) -> str:
+    """Fire one claimed reminder. Returns the channel used, or ``""`` on failure.
+
+    On failure the reminder goes back to ``pending`` (retried next pass) until
+    ``REMIND_MAX_TRIES``, then ``failed``. With no assistant online and no
+    phone channel configured it waits for an assistant without using a try.
+    """
+    stamp = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(tzinfo=None)
+    with _db(cfg.db_dsn) as db:
+        row = _get(db, drop_id)
+        db.expunge(row)
+    title, text = _reminder_text(cfg, store, row, stamp)
+    channel = ""
+    if _to_assistant(cfg, row, title, text, sleep):
+        channel = "assistant"
+    elif _phone_channels(cfg) or phone is not None:
+        try:
+            if phone is not None:
+                phone(cfg, kind="reminder", text=f"{title}: {text}", link=row.note_key or "")
+            else:
+                from pawn_server.core.notify import notify  # noqa: PLC0415
+
+                sent = asyncio.run(
+                    notify(cfg, kind="reminder", text=f"{title}: {text}", link=row.note_key or "")
+                )
+                if not sent:  # notify() records channel errors instead of raising
+                    raise RuntimeError("no phone channel took it")
+            channel = "phone"
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("reminder %s: phone notify failed: %s", drop_id, exc)
+    with _db(cfg.db_dsn) as db:
+        live = _get(db, drop_id)
+        if channel:
+            live.remind_state = "fired"
+            live.fired_at = stamp
+        elif not _phone_channels(cfg) and phone is None:
+            live.remind_state = "pending"  # nobody to tell yet: wait for an assistant
+        else:
+            live.remind_tries = int(live.remind_tries or 0) + 1
+            live.remind_state = "failed" if live.remind_tries >= REMIND_MAX_TRIES else "pending"
+        live.updated_at = stamp
+        state = live.remind_state
+    if state in ("fired", "failed"):
+        _write_frontmatter(store, row, remind_state=state)
+    return channel
+
+
+def reminders_pass(
+    cfg: Any, store: Any = None, *, now: Optional[datetime] = None, **kwargs: Any
+) -> dict[str, int]:
+    """Claim and fire due reminders. Never raises for a single bad reminder."""
+    stats = {"due": 0, "assistant": 0, "phone": 0, "failed": 0}
+    ids = claim_due(cfg, now=now)
+    if not ids:
+        return stats
+    if store is None:
+        from pawn_core import vault_config  # noqa: PLC0415
+
+        store = vault_config.vault_store_from_config(cfg)
+    for drop_id in ids:
+        stats["due"] += 1
+        try:
+            channel = deliver_reminder(cfg, store, drop_id, now=now, **kwargs)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("reminder %s failed: %s", drop_id, exc)
+            with _db(cfg.db_dsn) as db:
+                row = db.get(_model(), drop_id)
+                if row is not None and row.remind_state == "firing":
+                    row.remind_state = "pending"
+                    row.remind_tries = int(row.remind_tries or 0) + 1
+                    if row.remind_tries >= REMIND_MAX_TRIES:
+                        row.remind_state = "failed"
+            channel = ""
+        stats[channel or "failed"] += 1
+    return stats
+
+
+def recover_firing(cfg: Any) -> int:
+    """Put reminders left ``firing`` by a crash back to ``pending``."""
+    Drop = _model()
+    with _db(cfg.db_dsn) as db:
+        rows = db.query(Drop).filter(Drop.remind_state == "firing").all()
+        for row in rows:
+            row.remind_state = "pending"
+        return len(rows)
+
+
+async def run_reminders_loop(cfg: Any) -> None:
+    """Fire due reminders forever (``portal.reminders_interval_seconds``, default 30)."""
+    portal = getattr(cfg, "portal", None)
+    interval = int(getattr(portal, "reminders_interval_seconds", 30) or 0)
+    if interval <= 0:
+        return
+    from pawn_agent.core import worker_status  # noqa: PLC0415
+
+    worker_status.started("reminders", interval_seconds=interval)
+    try:
+        await asyncio.to_thread(recover_firing, cfg)
+        while True:
+            try:
+                stats = await asyncio.to_thread(reminders_pass, cfg)
+                if stats["due"]:
+                    logger.info("reminders: %s", stats)
+                worker_status.tick("reminders", last_pass=stats)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("reminders pass failed: %s", exc)
+                worker_status.tick("reminders", error=str(exc) or type(exc).__name__)
+            await asyncio.sleep(interval)
+    finally:
+        worker_status.stopped("reminders")
+
+
+# ── side-chat grounding ("Ask about these") ──────────────────────────────────
+
+ORIGIN_MAX_DROPS = 40
+
+
+def origin_digest(cfg: Any, store: Any, ref: str) -> tuple[str, list[str]]:
+    """Text and note paths for a side chat on drops.
+
+    *ref* is a comma-separated list of drop ids; a thread id stands for all of
+    its drops. Returns ``("", [])`` when nothing matches.
+    """
+    Drop = _model()
+    ids = [i.strip() for i in (ref or "").split(",") if i.strip()][:ORIGIN_MAX_DROPS]
+    if not ids:
+        return "", []
+    tz = _tz(cfg)
+    with _db(cfg.db_dsn) as db:
+        rows = db.query(Drop).filter(Drop.id.in_(ids)).all()
+        thread_ids = [r.id for r in rows if r.kind == "thread"]
+        titles = {r.id: r.title for r in rows if r.kind == "thread"}
+        picked = [r for r in rows if r.kind == "drop"]
+        if thread_ids:
+            picked += db.query(Drop).filter(Drop.thread_id.in_(thread_ids)).all()
+        seen: set[str] = set()
+        unique = []
+        for r in sorted(picked, key=lambda r: r.captured_at or datetime.min):
+            if r.id not in seen:
+                seen.add(r.id)
+                unique.append(r)
+        unique = unique[:ORIGIN_MAX_DROPS]
+        lines = []
+        if titles:
+            lines.append("Threads: " + ", ".join(t or "Untitled" for t in titles.values()))
+        for r in unique:
+            when = (
+                r.captured_at.replace(tzinfo=timezone.utc).astimezone(tz).strftime("%Y-%m-%d %H:%M")
+                if r.captured_at
+                else "?"
+            )
+            text = _snippet(_read_text(store, r.note_key), 600)
+            line = f"- {when}" + (f" [{r.title}]" if r.title else "") + f": {text}"
+            if r.remind_at is not None:
+                due = r.remind_at.replace(tzinfo=timezone.utc).astimezone(tz)
+                line += f" (reminder {due:%Y-%m-%d %H:%M}, {r.remind_state or 'off'})"
+            lines.append(line)
+        paths = [r.note_key for r in unique if r.note_key]
+    if not unique:
+        return "", []
+    header = f"The user's drops (quick notes and reminders), {len(unique)}:"
+    return "\n".join([header, *lines]), paths

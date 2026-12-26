@@ -37,6 +37,7 @@ const ORIGIN_LABEL: Record<string, string> = {
   board: "board chat",
   item_task: "task chat",
   voice: "voice chat",
+  drops: "side chat · drops",
 };
 
 function basename(ref: string): string {

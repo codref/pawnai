@@ -38,6 +38,16 @@ export class MockDrops {
       captured_at: t(9, 5),
     });
     this.row({ text: "Idea: weekly review could start from yesterday's drops", captured_at: t(10, 15), pinned: true });
+    const inHours = (h: number) => new Date(Date.now() + h * 3600_000).toISOString();
+    this.row({
+      text: "chiamare Anna per il preventivo",
+      source: "voice",
+      device: "desk",
+      captured_at: t(11, 0),
+      remind_at: inHours(2),
+      remind_state: "pending",
+      when_text: "tra qualche ora",
+    });
   }
 
   private row(p: Partial<Drop>): Drop {
@@ -69,22 +79,61 @@ export class MockDrops {
     return row;
   }
 
-  list(day: string, days: number): DropsTimeline {
+  list(day: string, days: number, reminders = false): DropsTimeline {
     const last = addDay(day, Math.max(1, days) - 1);
     const drops = [...this.rows.values()]
       .filter((r) => r.kind === "drop" && localDay(r.captured_at) >= day && localDay(r.captured_at) <= last)
       .sort((a, b) => (a.captured_at ?? "").localeCompare(b.captured_at ?? ""));
     const ids = new Set(drops.map((d) => d.thread_id).filter(Boolean));
     const threads = [...this.rows.values()].filter((r) => r.kind === "thread" && ids.has(r.id));
-    return { date: day, days, drops: drops.map((d) => ({ ...d })), threads: threads.map((t) => ({ ...t })) };
+    const out: DropsTimeline = {
+      date: day,
+      days,
+      drops: drops.map((d) => ({ ...d })),
+      threads: threads.map((t) => ({ ...t })),
+    };
+    if (reminders) {
+      const since = new Date(Date.now() - 86400_000).toISOString();
+      out.reminders = [...this.rows.values()]
+        .filter(
+          (r) =>
+            r.remind_at &&
+            (r.remind_state === "pending" ||
+              r.remind_state === "failed" ||
+              (r.remind_state === "fired" && (r.fired_at ?? "") >= since)),
+        )
+        .sort((a, b) => (a.remind_at ?? "").localeCompare(b.remind_at ?? ""))
+        .map((r) => ({ ...r }));
+    }
+    return out;
+  }
+
+  done(id: string): Drop {
+    const row = this.need(id);
+    if (!row.remind_at) throw new HttpError(409, "this drop is not a reminder");
+    row.remind_state = "done";
+    return { ...row };
+  }
+
+  snooze(id: string, body: { minutes?: number; remind_at?: string }): Drop {
+    const row = this.need(id);
+    const at = body.remind_at ? new Date(body.remind_at) : new Date(Date.now() + (body.minutes ?? 60) * 60_000);
+    if (Number.isNaN(at.getTime()) || at.getTime() <= Date.now()) throw new HttpError(400, "snooze time must be in the future");
+    Object.assign(row, { remind_at: at.toISOString(), remind_state: "pending", fired_at: null, remind_guess: false });
+    return { ...row };
   }
 
   create(body: DropCreate): DropReceipt {
     const text = body.text.replace(/^\s*!task\b[:\s]*/i, "").trim();
     if (!text) throw new HttpError(422, "A drop needs some text.");
-    const row = this.row({ text, extract: Boolean(body.extract) || /^\s*!task\b/i.test(body.text) });
+    const at = body.remind_at ? new Date(body.remind_at) : body.when !== undefined ? new Date(Date.now() + 3 * 3600_000) : null;
+    const row = this.row({
+      text,
+      extract: Boolean(body.extract) || /^\s*!task\b/i.test(body.text),
+      ...(at ? { remind_at: at.toISOString(), remind_state: "pending" as const, when_text: body.when ?? null } : {}),
+    });
     setTimeout(() => this.propose(row.id), 1200);
-    return { id: row.id, note_key: row.note_key ?? "", status: "raw", duplicate: false };
+    return { id: row.id, note_key: row.note_key ?? "", status: "raw", duplicate: false, remind_at: row.remind_at ?? null };
   }
 
   /** Fake background model: attach to the first thread, or start a new one. */
@@ -115,6 +164,11 @@ export class MockDrops {
     }
     if (body.pinned !== undefined) row.pinned = body.pinned;
     if (body.extract !== undefined) row.extract = body.extract;
+    if ("remind_at" in body) {
+      row.remind_at = body.remind_at ? new Date(body.remind_at).toISOString() : null;
+      row.remind_state = body.remind_at ? "pending" : null;
+      row.fired_at = null;
+    }
     return { ...row };
   }
 

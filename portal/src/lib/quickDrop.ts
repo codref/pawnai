@@ -9,11 +9,12 @@ export const quickDropOpen = ref(false);
 /** Bumped after every successful drop; the Drops tab watches it. */
 export const dropsVersion = ref(0);
 
-export async function submitDrop(text: string, extract = false): Promise<DropReceipt | null> {
+/** Save a drop; with *remindAt* (local `YYYY-MM-DDTHH:MM`) it is also a reminder. */
+export async function submitDrop(text: string, extract = false, remindAt = ""): Promise<DropReceipt | null> {
   const body = text.trim();
   if (!body) return null;
   try {
-    const receipt = await api().createDrop({ text: body, extract });
+    const receipt = await api().createDrop({ text: body, extract, ...(remindAt ? { remind_at: remindAt } : {}) });
     dropsVersion.value += 1;
     if (receipt.duplicate) Notify.create({ message: "Already dropped", type: "info", timeout: 1500 });
     return receipt;

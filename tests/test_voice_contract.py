@@ -118,6 +118,40 @@ def test_drop_matches_golden(cfg: SimpleNamespace, monkeypatch: Any, tmp_path: P
     assert "chiama Anna per il preventivo" in store.read(key)
 
 
+def test_remind_matches_golden(cfg: SimpleNamespace, monkeypatch: Any, tmp_path: Path) -> None:
+    import sqlalchemy as sa
+
+    from pawn_core.config import VaultConfig
+    from pawn_core.database import Base, _get_session
+    from pawn_core.vault import VaultStore
+    from pawn_agent.utils.config import CoworkerConfig
+    from pawn_server.core.portal_models import PORTAL_TABLES, PortalDrop
+    from tests.test_vault_store import FakeS3Client
+
+    engine = sa.create_engine(cfg.db_dsn)
+    Base.metadata.create_all(engine, tables=PORTAL_TABLES)
+    engine.dispose()
+    cfg.vault = VaultConfig(agent_root="Pawn")
+    cfg.coworker = CoworkerConfig()
+    store = VaultStore(bucket="b", agent_root="Pawn", client=FakeS3Client())
+    monkeypatch.setattr("pawn_core.vault_config.vault_store_from_config", lambda _c: store)
+
+    async def no_turn(**_kwargs: Any) -> AgentRunResult:
+        raise AssertionError("a reminder must not start a model turn")
+
+    monkeypatch.setattr(api_server, "run_agent_turn", no_turn)
+    case = next(
+        c for c in json.loads((CONTRACTS / "voice" / "cases.json").read_text())["cases"]
+        if c["file"] == "remind.sse"
+    )
+    assert _post(cfg, case["message"]) == golden("remind.sse")
+    (key,) = store.list("Pawn/Drops/")
+    assert "chiamare Anna" in store.read(key)
+    with _get_session(cfg.db_dsn) as db:
+        (row,) = db.query(PortalDrop).all()
+        assert row.remind_state == "pending" and row.remind_at is not None
+
+
 def test_error_matches_golden(cfg: SimpleNamespace, monkeypatch: Any) -> None:
     async def bad_turn(**_kwargs: Any) -> AgentRunResult:
         raise RuntimeError("model down")

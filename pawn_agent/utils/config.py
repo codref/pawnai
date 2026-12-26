@@ -616,6 +616,9 @@ class PortalConfig(BaseModel):
     drops_nest: bool = True
     # Seconds between nesting passes (0 disables the loop).
     drops_interval_seconds: int = 20
+    # Seconds between reminder checks: due "ricordami …" drops fire on an
+    # assistant or the phone (0 disables reminders).
+    reminders_interval_seconds: int = 30
     # Clicking a web link shows it in a popup (docs/PORTAL.md#link-preview).
     link_preview: LinkPreviewConfig = Field(default_factory=LinkPreviewConfig)
 

@@ -1613,6 +1613,10 @@ def serve(
         from pawn_server.core.drops import run_drops_loop  # noqa: PLC0415
 
         drops_task = asyncio.create_task(run_drops_loop(cfg))
+        # Reminder drops: fire due "ricordami …" on an assistant or the phone.
+        from pawn_server.core.drops import run_reminders_loop  # noqa: PLC0415
+
+        reminders_task = asyncio.create_task(run_reminders_loop(cfg))
         # Library playback: narrate articles a device asked to play, then send them.
         from pawn_server.core.media import run_media_loop  # noqa: PLC0415
 
@@ -1626,7 +1630,15 @@ def serve(
         from pawn_agent.core.session_lifecycle import run_session_trash_loop  # noqa: PLC0415
 
         trash_task = asyncio.create_task(run_session_trash_loop(cfg))
-        background = [warm_task, index_task, drops_task, media_task, effects_task, trash_task]
+        background = [
+            warm_task,
+            index_task,
+            drops_task,
+            reminders_task,
+            media_task,
+            effects_task,
+            trash_task,
+        ]
         # Outlook mirror on connectors.outlook.sync_cron (docs/CONNECTORS.md).
         if (cfg.connectors.outlook.sync_cron or "").strip():
             from pawn_server.core.connectors.loop import run_calendar_sync_loop  # noqa: PLC0415

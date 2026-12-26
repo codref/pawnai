@@ -101,6 +101,7 @@ def render_drop_note(
     captured_at: datetime,
     thread: str = "",
     title: str = "",
+    remind_at: Optional[str] = None,
 ) -> str:
     meta: dict[str, Any] = {
         "pawn": "drop",
@@ -114,6 +115,10 @@ def render_drop_note(
         meta["thread"] = thread
     if title:
         meta["title"] = title
+    if remind_at:
+        meta["remind_at"] = remind_at
+        meta["remind_state"] = "pending"
+        meta["tags"] = ["pawn/drop", "pawn/reminder"]
     return dump_frontmatter(meta, text.strip() + "\n")
 
 
@@ -130,11 +135,17 @@ def ingest_drop(
     extract: bool = False,
     store: Any = None,
     now: Optional[datetime] = None,
+    remind_at: Optional[datetime] = None,
+    when_text: Optional[str] = None,
+    remind_guess: bool = False,
 ) -> dict[str, Any]:
-    """Save one drop. Returns ``{id, note_key, status, duplicate}``.
+    """Save one drop. Returns ``{id, note_key, status, duplicate, remind_at}``.
 
-    A repeat of the same text inside ``DEDUPE_WINDOW`` returns the earlier drop
-    with ``duplicate: true`` and writes nothing.
+    With *remind_at* (aware) the drop is also a reminder: the ``reminders``
+    loop delivers it when due (``pawn_server/core/drops.py``).
+
+    A repeat of the same text (and due time) inside ``DEDUPE_WINDOW`` returns
+    the earlier drop with ``duplicate: true`` and writes nothing.
     """
     body, prefixed = split_prefix(text)
     if not body:
@@ -142,6 +153,7 @@ def ingest_drop(
     source = source if source in SOURCES else "portal"
     extract = bool(extract or prefixed)
     when = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    due = _naive_utc(remind_at) if remind_at is not None else None
 
     from pawn_core.database import _get_session  # noqa: PLC0415
     from pawn_server.core.portal_models import PortalDrop  # noqa: PLC0415
@@ -155,19 +167,40 @@ def ingest_drop(
             .first()
         )
         if prior is not None and prior.captured_at is not None:
-            if _naive_utc(when) - prior.captured_at <= DEDUPE_WINDOW:
+            same_due = (prior.remind_at is None) == (due is None) and (
+                due is None or abs((prior.remind_at - due).total_seconds()) < 120
+            )
+            if _naive_utc(when) - prior.captured_at <= DEDUPE_WINDOW and same_due:
                 return {
                     "id": prior.id,
                     "note_key": prior.note_key,
                     "status": prior.status,
                     "duplicate": True,
+                    "remind_at": _iso_utc(prior.remind_at),
                 }
 
     vault = store if store is not None else vault_config.vault_store_from_config(cfg)
     key = drop_note_key(cfg, body, when)
+    with _get_session(cfg.db_dsn) as db:
+        taken = {
+            k
+            for (k,) in db.query(PortalDrop.note_key).filter(
+                PortalDrop.note_key.like(key[: -len(".md")] + "%")
+            )
+        }
+    n = 2
+    while key in taken:  # same second, same slug: "093015 text 2.md"
+        key = drop_note_key(cfg, body, when)[: -len(".md")] + f" {n}.md"
+        n += 1
     vault.write(
         key,
-        render_drop_note(text=body, source=source, device=device, captured_at=when),
+        render_drop_note(
+            text=body,
+            source=source,
+            device=device,
+            captured_at=when,
+            remind_at=remind_at.astimezone(_tz(cfg)).isoformat() if remind_at else None,
+        ),
         skip_guards=True,
     )
 
@@ -188,7 +221,79 @@ def ingest_drop(
                 captured_at=stamp,
                 created_at=stamp,
                 updated_at=stamp,
+                remind_at=due,
+                remind_state="pending" if due else None,
+                remind_device=device if due else None,
+                when_text=(when_text or None) if due else None,
+                remind_guess=bool(remind_guess) if due else False,
             )
         )
         db.commit()
-    return {"id": drop_id, "note_key": key, "status": "raw", "duplicate": False}
+    return {
+        "id": drop_id,
+        "note_key": key,
+        "status": "raw",
+        "duplicate": False,
+        "remind_at": _iso_utc(due),
+    }
+
+
+def _iso_utc(dt: Optional[datetime]) -> Optional[str]:
+    return dt.replace(tzinfo=timezone.utc).isoformat() if dt else None
+
+
+# ── reminders ────────────────────────────────────────────────────────────────
+
+
+def ingest_reminder(
+    cfg: AgentConfig,
+    text: str,
+    *,
+    when: str = "",
+    remind_at: Optional[datetime] = None,
+    source: str = "voice",
+    device: Optional[str] = None,
+    lang: str = "it",
+    store: Any = None,
+    now: Optional[datetime] = None,
+    complete: Any = None,
+) -> tuple[dict[str, Any], str]:
+    """Save a reminder drop; returns ``(receipt, speak)``.
+
+    *remind_at* wins when given. Otherwise *when* (the spoken time phrase, may
+    be empty) is resolved by ``reminder_time.resolve_when``: rule, then the
+    background model, then a flagged guess.
+    """
+    from pawn_agent.tools import reminder_time  # noqa: PLC0415
+
+    tz = _tz(cfg)
+    current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    guess = False
+    if remind_at is not None:
+        due = remind_at if remind_at.tzinfo else remind_at.replace(tzinfo=tz)
+        due = due.astimezone(timezone.utc)
+        if due <= current:
+            raise ValueError("remind_at must be in the future.")
+    else:
+        spoken = reminder_time.SpokenReminder(
+            when_text=(when or "").strip(), body=text.strip(), utterance=f"{when} {text}".strip()
+        )
+        resolved = reminder_time.resolve_when(
+            cfg, spoken, tz=tz, now=current, lang=lang, complete=complete
+        )
+        due, guess = resolved.at, resolved.guess
+    receipt = ingest_drop(
+        cfg,
+        text,
+        source=source,
+        device=device,
+        store=store,
+        now=current,
+        remind_at=due,
+        when_text=when,
+        remind_guess=guess,
+    )
+    speak = reminder_time.reminder_ack(
+        due, tz=tz, now=current, lang=lang, duplicate=receipt["duplicate"]
+    )
+    return receipt, speak

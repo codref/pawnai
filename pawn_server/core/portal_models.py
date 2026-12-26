@@ -341,6 +341,17 @@ class PortalDrop(Base):
     captured_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True, index=True)
     created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # Reminder drops (docs/QUICK_DROP.md "Reminders"): due time in naive UTC.
+    remind_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True, index=True)
+    # pending | fired | done | failed (None for plain notes)
+    remind_state: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
+    fired_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    remind_device: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    # The spoken time phrase ("tra qualche ora"), kept for display.
+    when_text: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    # True when the time was a fallback guess, not resolved.
+    remind_guess: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    remind_tries: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
 
 class PortalFileTags(Base):

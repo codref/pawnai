@@ -1141,6 +1141,21 @@ def _pulse_origin(cfg: Any, origin: dict[str, Any]) -> tuple[Optional[str], list
     return "\n".join(lines), ([{"path": path, "inline": True}] if path else [])
 
 
+def _drops_origin(cfg: Any, origin: dict[str, Any]) -> tuple[Optional[str], list[dict]]:
+    """Drops as side-chat grounding ("Ask about these" on the Drops tab):
+    their text, times and reminder state, plus their notes (not inline)."""
+    try:
+        from pawn_core import vault_config  # noqa: PLC0415
+        from pawn_server.core.drops import origin_digest  # noqa: PLC0415
+
+        store = vault_config.vault_store_from_config(cfg)
+        text, paths = origin_digest(cfg, store, str(origin.get("ref") or ""))
+    except Exception as exc:  # noqa: BLE001 - grounding is best effort
+        logger.debug("drops origin lookup failed: %s", exc)
+        return None, []
+    return (text or None), [{"path": p, "inline": False} for p in paths]
+
+
 #: Article text a page side chat's first turn carries when it is not saved.
 WEB_ORIGIN_CHARS = 24_000
 
@@ -1264,6 +1279,8 @@ def _origin_context(
             extra, extra_notes = _pulse_origin(cfg, origin)
         elif kind == "web":
             extra, extra_notes = _web_origin(cfg, origin)
+        elif kind == "drops":
+            extra, extra_notes = _drops_origin(cfg, origin)
         if extra:
             quote = _merge_quote(quote, extra)
         notes.extend(extra_notes)

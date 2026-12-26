@@ -3986,9 +3986,17 @@ export class MockApi implements PortalApi {
     return this.buildDay(date || dayStamp(0));
   }
 
-  async listDrops(date = "", days = 1): Promise<DropsTimeline> {
+  async listDrops(date = "", days = 1, reminders = false): Promise<DropsTimeline> {
     await sleep(20);
-    return this.drops.list(date || dayStamp(0), days);
+    return this.drops.list(date || dayStamp(0), days, reminders);
+  }
+
+  async doneDrop(id: string): Promise<Drop> {
+    return this.drops.done(id);
+  }
+
+  async snoozeDrop(id: string, body: { minutes?: number; remind_at?: string }): Promise<Drop> {
+    return this.drops.snooze(id, body);
   }
 
   async createDrop(body: DropCreate): Promise<DropReceipt> {

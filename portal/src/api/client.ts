@@ -1118,8 +1118,19 @@ export class HttpApi implements PortalApi {
     return this.json<Job>("POST", `/v1/planner/events/${encodeURIComponent(id)}/prep`);
   }
 
-  listDrops(date = "", days = 1): Promise<DropsTimeline> {
-    return this.json<DropsTimeline>("GET", `/v1/portal/drops${qs({ date, days })}`);
+  listDrops(date = "", days = 1, reminders = false): Promise<DropsTimeline> {
+    return this.json<DropsTimeline>(
+      "GET",
+      `/v1/portal/drops${qs({ date, days, reminders: reminders ? "true" : "" })}`,
+    );
+  }
+
+  doneDrop(id: string): Promise<Drop> {
+    return this.json<Drop>("POST", `/v1/portal/drops/${encodeURIComponent(id)}/done`);
+  }
+
+  snoozeDrop(id: string, body: { minutes?: number; remind_at?: string }): Promise<Drop> {
+    return this.json<Drop>("POST", `/v1/portal/drops/${encodeURIComponent(id)}/snooze`, body);
   }
 
   async createDrop(body: DropCreate): Promise<DropReceipt> {

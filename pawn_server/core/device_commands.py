@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from pawn_agent.utils.db import Device, DeviceCommand, _get_session
 
@@ -866,6 +866,20 @@ def get_command(dsn: str, command_id: str) -> Optional[dict[str, Any]]:
             row.status = "expired"
             row.completed_at = _now()
         return command_view(row)
+
+
+def withdraw_command(dsn: str, command_id: str) -> bool:
+    """Expire a command nobody took yet, so it cannot run later.
+
+    Returns False when it was no longer pending (a device already has it).
+    """
+    with _get_session(dsn) as db:
+        result = db.execute(
+            update(DeviceCommand)
+            .where(DeviceCommand.id == command_id, DeviceCommand.status == "pending")
+            .values(status="expired", completed_at=_now())
+        )
+        return bool(result.rowcount)
 
 
 def list_commands(dsn: str, device_id: str, *, limit: int = 20) -> list[dict[str, Any]]:

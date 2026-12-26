@@ -3585,6 +3585,38 @@ async def pawn_voice(body: PawnVoiceRequest, cfg: Any = Depends(_get_cfg)) -> St
             )
             return
 
+        from pawn_agent.tools import reminder_time  # noqa: PLC0415
+
+        spoken = reminder_time.parse_voice_reminder(message) if dropped is None else None
+        if spoken is not None:
+            # "ricordami tra due ore di …" saves a reminder drop, no agent turn
+            # (the time may still need the background model). docs/QUICK_DROP.md.
+            try:
+                from pawn_core import vault_config  # noqa: PLC0415
+
+                _receipt, speak = await asyncio.to_thread(
+                    drops_impl.ingest_reminder,
+                    cfg,
+                    spoken.body,
+                    when=spoken.when_text,
+                    source="voice",
+                    device=device_id,
+                    lang=lang,
+                    store=vault_config.vault_store_from_config(cfg),
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.error("pawn voice reminder failed for %r: %s", conversation, exc)
+                yield _sse_event("error", {"message": f"reminder failed: {exc}"})
+                yield _sse_event(
+                    "done", {"conversation": conversation, "run_id": None, "access": voice.access}
+                )
+                return
+            yield _sse_event("answer", {"content": speak, "access": voice.access, "controls": []})
+            yield _sse_event(
+                "done", {"conversation": conversation, "run_id": None, "access": voice.access}
+            )
+            return
+
         async def _turn(prompt: str, model: str, on_progress: Any) -> Any:
             return await run_agent_turn(
                 cfg=cfg,

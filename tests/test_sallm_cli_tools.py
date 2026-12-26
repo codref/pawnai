@@ -54,6 +54,7 @@ def test_build_pawn_clitools_names() -> None:
         "note_write",
         "note_append",
         "note_drop",
+        "drops_list",
         "capture_update",
         "event_prep_update",
         "event_upsert",

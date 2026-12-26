@@ -2951,13 +2951,26 @@ export interface Drop {
   extract: boolean;
   pinned: boolean;
   captured_at: string | null;
+  /** Reminder drops ("ricordami …"): when it fires (UTC ISO). */
+  remind_at?: string | null;
+  remind_state?: DropRemindState | null;
+  fired_at?: string | null;
+  /** The spoken time phrase ("tra qualche ora"). */
+  when_text?: string | null;
+  /** The time is a fallback guess: the model could not read the phrase. */
+  remind_guess?: boolean;
 }
+
+/** `firing` is transient while the server delivers it. */
+export type DropRemindState = "pending" | "firing" | "fired" | "done" | "failed";
 
 export interface DropsTimeline {
   date: string;
   days: number;
   drops: Drop[];
   threads: Drop[];
+  /** With `reminders=true`: open reminders (any day) and those fired in the last day. */
+  reminders?: Drop[];
 }
 
 export interface DropReceipt {
@@ -2965,11 +2978,17 @@ export interface DropReceipt {
   note_key: string;
   status: DropStatus;
   duplicate: boolean;
+  remind_at?: string | null;
 }
 
 export interface DropCreate {
   text: string;
   extract?: boolean;
+  /** Make it a reminder: ISO time (no offset = server local) … */
+  remind_at?: string;
+  /** … or a phrase for the server to resolve ("tra due ore"). */
+  when?: string;
+  lang?: string;
 }
 
 /** `thread_id: "new"` starts a thread; `null` takes the drop out of its thread. */
@@ -2979,6 +2998,8 @@ export interface DropPatch {
   parent_id?: string | null;
   pinned?: boolean;
   extract?: boolean;
+  /** ISO time (no offset = server local); `null` turns the reminder off. */
+  remind_at?: string | null;
 }
 
 // ── Library (docs/LIBRARY.md) ──────────────────────────────────────────────
@@ -3433,7 +3454,9 @@ export interface PortalApi {
   deletePlannerEvent(id: string): Promise<{ deleted: boolean }>;
   prepPlannerEvent(id: string): Promise<Job>;
 
-  listDrops(date?: string, days?: number): Promise<DropsTimeline>;
+  listDrops(date?: string, days?: number, reminders?: boolean): Promise<DropsTimeline>;
+  doneDrop(id: string): Promise<Drop>;
+  snoozeDrop(id: string, body: { minutes?: number; remind_at?: string }): Promise<Drop>;
   createDrop(body: DropCreate): Promise<DropReceipt>;
   patchDrop(id: string, body: DropPatch): Promise<Drop>;
   deleteDrop(id: string): Promise<{ deleted: string }>;

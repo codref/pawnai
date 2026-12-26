@@ -1,7 +1,10 @@
 <script setup lang="ts">
 // Drops: drop a thought, comment or reminder and watch it nest into an ordered
 // neon timeline. The raw drop is saved at once; the background model proposes
-// where it belongs (accept / reject). Server side: docs/PORTAL.md "Drops".
+// where it belongs (accept / reject). A drop with a time is also a reminder:
+// the server speaks it on an assistant (or pushes it to the phone) when due.
+// "Ask about" opens a side chat grounded on the chosen drops.
+// Server side: docs/PORTAL.md "Drops", docs/QUICK_DROP.md "Reminders".
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { api, type Drop, type DropPatch, type DropsTimeline } from "@/api";
 import { confirmAction, promptText } from "@/lib/dialogs";
@@ -9,12 +12,17 @@ import { notifyError } from "@/lib/errors";
 import {
   buildTimeline,
   clockLabel,
+  dueLabel,
   headline,
+  localInput,
+  matchesKind,
   proposalText,
+  remindPresets,
   sourceIcon,
   sourceLabel,
   type TimelineBlock,
 } from "@/lib/drops";
+import { askAboutDrops } from "@/lib/actions";
 import { addDays, dayHeading, todayISO } from "@/lib/planner";
 import { dropsVersion, submitDrop } from "@/lib/quickDrop";
 import { dropsRoute, router } from "@/router";
@@ -33,9 +41,24 @@ const extract = ref(false);
 const sending = ref(false);
 const dragId = ref("");
 const overKey = ref("");
+const kind = ref<"all" | "notes" | "reminders">("all");
+const kinds = [
+  { label: "All", value: "all" },
+  { label: "Notes", value: "notes" },
+  { label: "Reminders", value: "reminders" },
+] as const;
+const remindAt = ref("");
+const selected = ref<Set<string>>(new Set());
+const now = ref(new Date());
 
-const blocks = computed<TimelineBlock[]>(() => buildTimeline(data.value?.drops ?? [], data.value?.threads ?? []));
+const shown = computed(() => (data.value?.drops ?? []).filter((d) => matchesKind(d, kind.value)));
+const blocks = computed<TimelineBlock[]>(() => buildTimeline(shown.value, data.value?.threads ?? []));
 const count = computed(() => data.value?.drops.length ?? 0);
+const upcoming = computed(() => data.value?.reminders ?? []);
+const presets = computed(() => remindPresets(now.value));
+const remindChip = computed(() =>
+  remindAt.value ? dueLabel({ remind_at: new Date(remindAt.value).toISOString() } as Drop, now.value)?.text ?? "" : "",
+);
 const isToday = computed(() => date.value === todayISO());
 const threadTitle = computed(() => new Map((data.value?.threads ?? []).map((t) => [t.id, t.title])));
 
@@ -47,7 +70,10 @@ function setDate(next: string): void {
 async function load(quiet = false): Promise<void> {
   if (!quiet) loading.value = true;
   try {
-    data.value = await api().listDrops(date.value);
+    data.value = await api().listDrops(date.value, 1, true);
+    now.value = new Date();
+    const known = new Set((data.value?.drops ?? []).map((d) => d.id));
+    selected.value = new Set([...selected.value].filter((id) => known.has(id)));
   } catch (e) {
     if (!quiet) notifyError(e, "Drops");
   } finally {
@@ -58,11 +84,12 @@ async function load(quiet = false): Promise<void> {
 async function send(): Promise<void> {
   if (sending.value || !text.value.trim()) return;
   sending.value = true;
-  const receipt = await submitDrop(text.value, extract.value);
+  const receipt = await submitDrop(text.value, extract.value, remindAt.value);
   sending.value = false;
   if (!receipt) return;
   text.value = "";
   extract.value = false;
+  remindAt.value = "";
   if (!isToday.value) setDate(todayISO());
 }
 
@@ -85,6 +112,65 @@ const patch = (d: Drop, body: DropPatch) => run(() => api().patchDrop(d.id, body
 const accept = (d: Drop) => run(() => api().acceptDrop(d.id), "Accept");
 const reject = (d: Drop) => run(() => api().rejectDrop(d.id), "Reject");
 const promote = (d: Drop) => run(() => api().promoteDrop(d.id), "Extract");
+
+// ── reminders ───────────────────────────────────────────────────────────────
+
+const done = (d: Drop) => run(() => api().doneDrop(d.id), "Done");
+const snooze = (d: Drop, minutes: number) => run(() => api().snoozeDrop(d.id, { minutes }), "Snooze");
+const remindOn = (d: Drop, at: string) => run(() => api().snoozeDrop(d.id, { remind_at: at }), "Reminder");
+const remindOff = (d: Drop) => patch(d, { remind_at: null });
+
+/** Ask for a local time; returns `YYYY-MM-DDTHH:MM` or "" (cancelled / invalid). */
+async function askTime(current?: string | null): Promise<string> {
+  const start = current ? localInput(new Date(current)) : presets.value[0].at;
+  const raw = await promptText("Remind at", start.replace("T", " "), { label: "YYYY-MM-DD HH:MM (local)" });
+  if (!raw) return "";
+  const at = raw.trim().replace(" ", "T");
+  if (!/^\d{4}-\d{2}-\d{2}T\d{1,2}:\d{2}$/.test(at) || Number.isNaN(new Date(at).getTime())) {
+    notifyError(new Error("Use YYYY-MM-DD HH:MM"), "Reminder");
+    return "";
+  }
+  if (new Date(at).getTime() <= Date.now()) {
+    notifyError(new Error("That time has passed"), "Reminder");
+    return "";
+  }
+  return at;
+}
+
+async function pickTime(d: Drop): Promise<void> {
+  const at = await askTime(d.remind_at);
+  if (at) await remindOn(d, at);
+}
+
+async function pickComposeTime(): Promise<void> {
+  const at = await askTime(remindAt.value || null);
+  if (at) remindAt.value = at;
+}
+
+// ── ask about (side chat on drops) ──────────────────────────────────────────
+
+function toggle(d: Drop): void {
+  const next = new Set(selected.value);
+  if (next.has(d.id)) next.delete(d.id);
+  else next.add(d.id);
+  selected.value = next;
+}
+
+function ask(ids: string[], label: string, ev?: Event): void {
+  const at = ev instanceof MouseEvent ? { x: ev.clientX, y: ev.clientY } : undefined;
+  void askAboutDrops(ids, label, at);
+}
+
+function askSelected(ev: Event): void {
+  const ids = [...selected.value];
+  ask(ids, `${ids.length} drops`, ev);
+  selected.value = new Set();
+}
+
+function askDay(ev: Event): void {
+  const ids = shown.value.map((d) => d.id);
+  ask(ids, `Drops of ${dayHeading(date.value)}`, ev);
+}
 
 async function remove(d: Drop): Promise<void> {
   const label = d.kind === "thread" ? "thread (its drops stay)" : "drop and its note";
@@ -143,6 +229,7 @@ async function dropOnNode(target: Drop): Promise<void> {
 
 let stopVault: (() => void) | null = null;
 let timer: ReturnType<typeof setInterval> | null = null;
+let clock: ReturnType<typeof setInterval> | null = null;
 
 function bindVault(): void {
   stopVault?.();
@@ -163,10 +250,12 @@ onMounted(() => {
   bindVault();
   // Proposals land a little after the drop; keep the view fresh without the vault feed.
   timer = setInterval(() => void load(true), 15000);
+  clock = setInterval(() => (now.value = new Date()), 30000);
 });
 onBeforeUnmount(() => {
   stopVault?.();
   if (timer) clearInterval(timer);
+  if (clock) clearInterval(clock);
 });
 </script>
 
@@ -190,6 +279,66 @@ onBeforeUnmount(() => {
       <q-btn flat dense round icon="refresh" aria-label="Refresh" :loading="loading" @click="load()" />
     </header>
 
+    <nav class="dr-bar">
+      <div class="dr-kinds" role="radiogroup" aria-label="Show">
+        <button
+          v-for="k in kinds"
+          :key="k.value"
+          type="button"
+          role="radio"
+          class="dr-kind"
+          :class="{ on: kind === k.value }"
+          :aria-checked="kind === k.value"
+          @click="kind = k.value"
+        >
+          {{ k.label }}
+        </button>
+      </div>
+      <q-space />
+      <q-btn
+        v-if="selected.size"
+        dense
+        flat
+        no-caps
+        icon="forum"
+        :label="`Ask about ${selected.size} selected`"
+        class="dr-ask"
+        @click="askSelected"
+      />
+      <q-btn v-if="selected.size" dense flat round size="sm" icon="close" aria-label="Clear selection" @click="selected = new Set()" />
+      <q-btn v-else-if="shown.length" dense flat no-caps icon="forum" label="Ask about this day" class="dr-ask" @click="askDay" />
+    </nav>
+
+    <section v-if="upcoming.length" class="dr-upcoming">
+      <div class="dr-up-head">
+        <q-icon name="alarm" size="16px" />
+        <span>REMINDERS</span>
+        <span class="dr-thread-n">{{ upcoming.length }}</span>
+      </div>
+      <div v-for="r in upcoming" :key="r.id" class="dr-up-row">
+        <span class="dr-due" :class="dueLabel(r, now)?.tone">{{ dueLabel(r, now)?.text }}</span>
+        <span class="dr-up-text">{{ headline(r, 90) }}</span>
+        <q-icon v-if="r.remind_guess" name="help_outline" size="14px" class="dr-guess">
+          <q-tooltip>Time guessed from "{{ r.when_text || "no time said" }}": check it</q-tooltip>
+        </q-icon>
+        <q-btn flat dense round size="xs" icon="check" aria-label="Done" @click="done(r)"><q-tooltip>Done</q-tooltip></q-btn>
+        <q-btn flat dense round size="xs" icon="snooze" aria-label="Snooze">
+          <q-tooltip>Snooze</q-tooltip>
+          <q-menu>
+            <q-list dense style="min-width: 170px">
+              <q-item v-close-popup clickable @click="snooze(r, 15)"><q-item-section>15 minutes</q-item-section></q-item>
+              <q-item v-close-popup clickable @click="snooze(r, 60)"><q-item-section>1 hour</q-item-section></q-item>
+              <q-item v-for="p in presets.slice(1)" :key="p.label" v-close-popup clickable @click="remindOn(r, p.at)">
+                <q-item-section>{{ p.label }}</q-item-section>
+              </q-item>
+              <q-item v-close-popup clickable @click="pickTime(r)"><q-item-section>Pick a time…</q-item-section></q-item>
+            </q-list>
+          </q-menu>
+        </q-btn>
+        <q-btn flat dense round size="xs" icon="forum" aria-label="Ask about" @click="ask([r.id], headline(r, 60), $event)" />
+      </div>
+    </section>
+
     <section class="dr-compose">
       <q-input
         v-model="text"
@@ -203,6 +352,17 @@ onBeforeUnmount(() => {
       />
       <div class="dr-compose-foot">
         <q-checkbox v-model="extract" dense size="xs" label="also extract tasks (!task)" />
+        <q-btn flat dense no-caps size="sm" icon="alarm" :label="remindAt ? `remind ${remindChip}` : 'remind me'" class="dr-remind-btn">
+          <q-menu>
+            <q-list dense style="min-width: 170px">
+              <q-item v-for="p in presets" :key="p.label" v-close-popup clickable @click="remindAt = p.at">
+                <q-item-section>{{ p.label }}</q-item-section>
+              </q-item>
+              <q-item v-close-popup clickable @click="pickComposeTime"><q-item-section>Pick a time…</q-item-section></q-item>
+              <q-item v-if="remindAt" v-close-popup clickable @click="remindAt = ''"><q-item-section>No reminder</q-item-section></q-item>
+            </q-list>
+          </q-menu>
+        </q-btn>
         <q-space />
         <q-btn dense no-caps unelevated class="dr-go" label="Drop" icon="bolt" :loading="sending" :disable="!text.trim()" @click="send" />
       </div>
@@ -210,7 +370,11 @@ onBeforeUnmount(() => {
 
     <div class="dr-scroll">
       <div v-if="!blocks.length && !loading" class="dr-empty">
-        Nothing dropped {{ isToday ? "yet today" : "this day" }}. Press <kbd>q</kbd> anywhere to drop a thought.
+        <template v-if="kind !== 'all' && count">No {{ kind }} this day.</template>
+        <template v-else>
+          Nothing dropped {{ isToday ? "yet today" : "this day" }}. Press <kbd>q</kbd> anywhere to drop a thought, or
+          say "hey pawn, annota …" / "ricordami tra due ore di …".
+        </template>
       </div>
 
       <div class="dr-rail">
@@ -226,6 +390,15 @@ onBeforeUnmount(() => {
             <q-icon name="account_tree" size="16px" />
             <span class="dr-thread-name" @dblclick="rename(b.thread)">{{ b.thread.title || "Untitled thread" }}</span>
             <span class="dr-thread-n">{{ b.nodes.length }}</span>
+            <q-btn
+              flat
+              dense
+              round
+              size="xs"
+              icon="forum"
+              aria-label="Ask about thread"
+              @click="ask([b.thread.id], b.thread.title || 'Thread', $event)"
+            />
             <q-btn flat dense round size="xs" icon="edit" aria-label="Rename thread" @click="rename(b.thread)" />
             <q-btn flat dense round size="xs" icon="delete_outline" aria-label="Delete thread" @click="remove(b.thread)" />
           </div>
@@ -237,6 +410,8 @@ onBeforeUnmount(() => {
             :class="{
               proposed: n.drop.status === 'proposed',
               pinned: n.drop.pinned,
+              selected: selected.has(n.drop.id),
+              reminder: !!n.drop.remind_at,
               over: overKey === n.drop.id,
               dragging: dragId === n.drop.id,
             }"
@@ -248,7 +423,7 @@ onBeforeUnmount(() => {
             @dragleave="overKey = ''"
             @drop.prevent.stop="dropOnNode(n.drop)"
           >
-            <span class="dr-dot" aria-hidden="true" />
+            <span class="dr-dot" role="checkbox" :aria-checked="selected.has(n.drop.id)" title="Select" @click="toggle(n.drop)" />
             <div class="dr-meta">
               <span class="dr-time">{{ clockLabel(n.drop.captured_at) }}</span>
               <q-icon :name="sourceIcon(n.drop.source)" size="14px">
@@ -256,9 +431,38 @@ onBeforeUnmount(() => {
               </q-icon>
               <span v-if="n.drop.title" class="dr-name">{{ n.drop.title }}</span>
               <span v-if="n.drop.extract" class="dr-tag">task</span>
+              <span v-if="dueLabel(n.drop, now)" class="dr-due" :class="dueLabel(n.drop, now)?.tone">
+                <q-icon name="alarm" size="12px" /> {{ dueLabel(n.drop, now)?.text }}
+                <q-tooltip v-if="n.drop.when_text">Said: "{{ n.drop.when_text }}"{{ n.drop.remind_guess ? " (time guessed)" : "" }}</q-tooltip>
+              </span>
               <q-icon v-if="n.drop.pinned" name="push_pin" size="14px" class="dr-pin" />
               <q-space />
               <span class="dr-actions">
+                <q-btn flat dense round size="xs" icon="forum" aria-label="Ask about" @click="ask([n.drop.id], headline(n.drop, 60), $event)">
+                  <q-tooltip>Ask about this drop</q-tooltip>
+                </q-btn>
+                <q-btn flat dense round size="xs" :icon="n.drop.remind_at ? 'alarm_on' : 'alarm_add'" aria-label="Reminder">
+                  <q-tooltip>{{ n.drop.remind_at ? "Reminder" : "Remind me" }}</q-tooltip>
+                  <q-menu>
+                    <q-list dense style="min-width: 170px">
+                      <q-item
+                        v-if="n.drop.remind_at && n.drop.remind_state !== 'done'"
+                        v-close-popup
+                        clickable
+                        @click="done(n.drop)"
+                      >
+                        <q-item-section>Mark done</q-item-section>
+                      </q-item>
+                      <q-item v-for="p in presets" :key="p.label" v-close-popup clickable @click="remindOn(n.drop, p.at)">
+                        <q-item-section>{{ p.label }}</q-item-section>
+                      </q-item>
+                      <q-item v-close-popup clickable @click="pickTime(n.drop)"><q-item-section>Pick a time…</q-item-section></q-item>
+                      <q-item v-if="n.drop.remind_at" v-close-popup clickable @click="remindOff(n.drop)">
+                        <q-item-section>Remove reminder</q-item-section>
+                      </q-item>
+                    </q-list>
+                  </q-menu>
+                </q-btn>
                 <q-btn flat dense round size="xs" icon="push_pin" aria-label="Pin" @click="patch(n.drop, { pinned: !n.drop.pinned })" />
                 <q-btn
                   v-if="!n.drop.extract"
@@ -500,6 +704,109 @@ onBeforeUnmount(() => {
 }
 .dr-yes {
   color: var(--dr-neon);
+}
+.dr-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px 0;
+}
+.dr-kinds {
+  display: flex;
+  gap: 4px;
+}
+.dr-kind {
+  background: transparent;
+  color: var(--dr-dim);
+  border: 1px solid rgba(92, 225, 255, 0.3);
+  font-family: var(--pawn-mono, ui-monospace, monospace);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 2px 9px;
+  cursor: pointer;
+}
+.dr-kind:hover {
+  color: var(--dr-ink);
+}
+.dr-kind.on {
+  color: #04121a;
+  background: var(--dr-neon);
+  border-color: var(--dr-neon);
+  box-shadow: 0 0 8px rgba(92, 225, 255, 0.5);
+}
+.dr-ask {
+  color: var(--dr-neon);
+}
+.dr-upcoming {
+  margin: 10px 14px 0;
+  padding: 6px 10px;
+  border: 1px solid rgba(255, 196, 77, 0.45);
+  background: rgba(255, 196, 77, 0.05);
+}
+.dr-up-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--pawn-mono, ui-monospace, monospace);
+  font-size: 12px;
+  letter-spacing: 0.12em;
+  color: #ffc44d;
+}
+.dr-up-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  min-height: 26px;
+}
+.dr-up-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dr-due {
+  font-family: var(--pawn-mono, ui-monospace, monospace);
+  font-size: 11px;
+  padding: 0 5px;
+  border-radius: 3px;
+  border: 1px solid currentColor;
+  white-space: nowrap;
+  color: #ffc44d;
+}
+.dr-due.soon {
+  color: #ffe08a;
+  box-shadow: 0 0 6px rgba(255, 196, 77, 0.5);
+}
+.dr-due.overdue,
+.dr-due.failed {
+  color: var(--dr-hot);
+}
+.dr-due.fired,
+.dr-due.done {
+  color: var(--dr-dim);
+}
+.dr-guess {
+  color: var(--dr-dim);
+}
+.dr-remind-btn {
+  color: #ffc44d;
+  margin-left: 6px;
+}
+.dr-node.reminder {
+  border-left-color: #ffc44d;
+}
+.dr-node.selected {
+  outline: 1px solid var(--dr-neon);
+  box-shadow: 0 0 10px rgba(92, 225, 255, 0.25);
+}
+.dr-dot {
+  cursor: pointer;
+}
+.dr-node.selected .dr-dot {
+  background: var(--dr-neon);
 }
 @media (hover: none) {
   .dr-actions {
