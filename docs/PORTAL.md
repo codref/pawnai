@@ -63,6 +63,10 @@ Each answer's time line also names the model that wrote it (`gemma4:26b`, full c
 
 Long chats (a pulse that posts into a chat every hour, say) can archive their old part. In the composer, `/archive 2026-12-01` hides every message created before that day (your local midnight); `/archive 30d` or `/archive 2w` hides those older than that; `/unarchive` brings them all back. The commands run in the portal and never start a model turn. Archived messages get `portal_messages.archived_at` (migration 0058) and are left out of `GET /v1/portal/chats/{id}` unless `?include_archived=true`; the response carries `archived_messages` and `archived_until`, and the chat shows a bar ("N archived messages") with **Show** / **Hide** / **Unarchive**. Search still finds them (hits are marked `archived`); opening such a hit reveals the archived part and scrolls to the message. API: `POST /v1/portal/chats/{id}/archive {before}` (`YYYY-MM-DD`, ISO timestamp, or `Nd`/`Nw`) and `POST …/unarchive`. Archiving only changes what the portal shows: the agent's own memory of the conversation (sallm) is untouched.
 
+### Flagging bad answers
+
+The flag under an answer (or `/flag [note]` for the last one) records a bad answer. Flags and failures that Pawn's own checks find are listed under **System** at the bottom of the chat sidebar, one chat per kind of failure, with the recorded steps on a card. See [QUALITY.md](QUALITY.md).
+
 ## Notes
 
 **New document.** The document button in the header creates a note in the scratchpad and opens it for writing, with no name prompt (`g e`, or `Ctrl+Alt+N` also while typing). The file is only created once you type something. Its menu (`g r`) has New note, New encrypted note, the latest documents you edited and Open scratchpad; Today shows the same list as a card. "Latest edited" is `portal_doc_edits` (migration 0062), written by portal saves only, so Pawn's own writes are not in it. API: `GET /v1/portal/files/recent-edits`. Click the name in the note's header to rename it.

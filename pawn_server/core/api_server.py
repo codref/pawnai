@@ -1052,6 +1052,10 @@ from pawn_server.core.persona_api import build_router as _build_persona_router  
 
 app.include_router(_build_persona_router(_get_cfg, _require_token))
 
+from pawn_server.core.quality_api import build_router as _build_quality_router  # noqa: E402
+
+app.include_router(_build_quality_router(_get_cfg, _require_token))
+
 from pawn_server.core.workflows_api import build_router as _build_workflows_router  # noqa: E402
 
 app.include_router(_build_workflows_router(_get_cfg, _require_token))
@@ -3511,8 +3515,11 @@ def _learn_from_turn(
     included; they are stored on the answer so the chip survives a reload.
     """
     from pawn_agent.core import about_me  # noqa: PLC0415
+    from pawn_agent.core.quality import is_system_conversation  # noqa: PLC0415
 
     async def _run() -> list[dict]:
+        if is_system_conversation(conversation):
+            return []  # "you always get this wrong" says nothing about the user
         await about_me.learn(
             cfg, message, source=source, conversation=conversation, run_id=run_id, model=model
         )

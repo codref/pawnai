@@ -1400,6 +1400,30 @@ FIELDS: list[SettingField] = [
         apply="restart",
     ),
     SettingField(
+        "quality.enabled",
+        "Watch answer quality",
+        "portal",
+        "bool",
+        "Keep the steps of each agent turn, check it for broken answers and list what goes wrong "
+        "under System in the chat sidebar. Off: nothing new is kept.",
+    ),
+    SettingField(
+        "quality.evidence_days",
+        "Keep turn evidence for (days)",
+        "portal",
+        "int",
+        "Steps of turns that belong to no issue are deleted after this. 0: keep forever.",
+        min=0,
+    ),
+    SettingField(
+        "quality.local_only",
+        "System chats: local models only",
+        "portal",
+        "bool",
+        "System chats carry text from your chats and notes. On: models outside this machine and "
+        "its private network are refused there.",
+    ),
+    SettingField(
         "sessions.trash_days",
         "Session trash retention (days)",
         "portal",

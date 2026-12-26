@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import {
   api,
   HttpError,
+  type AnswerFlag,
   type Chat,
   type ChatDetail,
   type ChatImage,
@@ -32,6 +33,10 @@ import { openBrainmap } from "@/router";
 import { TASK_PROMPT } from "@/lib/actions";
 import { webQuoteDraft } from "@/lib/quoteDraft";
 import { parseArchiveCommand } from "@/lib/archive";
+import { parseFlagCommand, systemIssueId } from "@/lib/flag";
+import FaultCard from "@/components/FaultCard.vue";
+import FlagButton from "@/components/FlagButton.vue";
+import { useQualityStore } from "@/stores/quality";
 import { agoLabel, clockTime, dayKey, dayLabel, fullTime, relativeTime } from "@/lib/time";
 import { Notify } from "quasar";
 import MarkdownView from "@/components/MarkdownView.vue";
@@ -57,6 +62,9 @@ const composer = useComposerStore();
 const boards = useBoardsStore();
 const boardStore = props.board ? useBrainmapStore(props.board) : null;
 const pulses = usePulsesStore();
+const quality = useQualityStore();
+/** Set in a System chat: the quality issue it is about. */
+const issueId = computed(() => systemIssueId(props.id));
 
 /** Tab status and pinning only apply when the chat has a tab of its own. */
 function setTab(status: Parameters<typeof tabs.setStatus>[1]): void {
@@ -81,6 +89,7 @@ interface UiMessage {
   created_at?: string | null;
   /** Catalog id that answered (assistant messages). */
   model?: string | null;
+  flag?: AnswerFlag | null;
 }
 
 let localSeq = 0;
@@ -137,6 +146,7 @@ function toUi(m: ChatDetail["messages"][number]): UiMessage {
     archived: !!m.archived,
     created_at: m.created_at,
     model: m.model,
+    flag: m.flag ?? null,
   };
 }
 
@@ -377,6 +387,33 @@ async function setShowArchived(on: boolean): Promise<void> {
   if (!on) void scrollToBottom();
 }
 
+/** Runs "/flag [note]" here (no model turn): flags the last answer. */
+async function runFlagCommand(text: string): Promise<boolean> {
+  const note = parseFlagCommand(text);
+  if (note === null) return false;
+  const toast = (message: string, type?: string) =>
+    Notify.create({ message, type, timeout: 3000, position: "bottom-right" });
+  const last = [...messages.value].reverse().find((m) => m.role === "assistant" && m.id && !postedPulse(m));
+  if (!last?.id) {
+    toast("There is no answer to flag yet.", "warning");
+    return true;
+  }
+  draft.value = "";
+  try {
+    last.flag = await api().flagAnswer(last.id, {
+      note: note || last.flag?.note,
+      reason: last.flag?.reason,
+      surface: "slash",
+    });
+    toast("Flagged the last answer. It is listed under System.");
+    void quality.refresh();
+  } catch (e) {
+    draft.value = text;
+    notifyError(e, "Could not flag the answer");
+  }
+  return true;
+}
+
 /** Runs "/archive …" / "/unarchive" here (no model turn); false when *text* is neither. */
 async function runArchiveCommand(text: string): Promise<boolean> {
   const cmd = parseArchiveCommand(text);
@@ -413,7 +450,7 @@ async function runArchiveCommand(text: string): Promise<boolean> {
 async function send(attached: File[] = []): Promise<void> {
   const text = draft.value.trim();
   if ((!text && !attached.length) || streaming.value) return;
-  if (!attached.length && (await runArchiveCommand(text))) return;
+  if (!attached.length && ((await runArchiveCommand(text)) || (await runFlagCommand(text)))) return;
   let images: ChatImage[] = [];
   try {
     images = await Promise.all(attached.map(toChatImage));
@@ -567,7 +604,20 @@ async function send(attached: File[] = []): Promise<void> {
   } finally {
     release();
     await refreshMeta();
+    await refreshMarks(r);
     startPulsePoll();
+  }
+}
+
+/** A check may have caught the new answer: show its mark without a reload. */
+async function refreshMarks(m: UiMessage): Promise<void> {
+  void quality.refresh();
+  if (!m.id || m.seq === undefined) return;
+  try {
+    const [fresh] = await api().chatMessagesSince(props.id, m.seq - 1);
+    if (fresh?.id === m.id && !m.flag) m.flag = fresh.flag ?? null;
+  } catch {
+    /* the mark shows on the next load */
   }
 }
 
@@ -814,13 +864,19 @@ onBeforeUnmount(() => {
 
     <template v-else>
       <EntryBanner
-        v-if="!board"
+        v-if="!board && !issueId"
         kind="chat"
         :ref-id="chat.id"
         :title="chat.title || 'Untitled chat'"
         :default-icon="ICONS.chat"
       />
-      <div class="row items-center no-wrap q-px-md q-py-sm border-b">
+      <div v-if="issueId" class="row items-center no-wrap q-px-md q-py-sm border-b">
+        <div class="section-label q-px-none">System</div>
+        <span class="text-caption text-muted q-ml-md ellipsis-1">
+          Ask Pawn about this fault. It has the evidence below.
+        </span>
+      </div>
+      <div v-else class="row items-center no-wrap q-px-md q-py-sm border-b">
         <div class="col" style="min-width: 0">
           <div class="text-subtitle1 ellipsis-1 cursor-pointer" @click="rename">
             {{ chat.title || "New chat" }}
@@ -862,7 +918,7 @@ onBeforeUnmount(() => {
       <PulseDock v-if="chat?.pulse_count && chat.conversation_key" :chat-id="id" :conversation-key="chat.conversation_key" />
       <ResourceDock :resources="resources" @jump="jumpToMessage" />
 
-      <div v-if="origin && origin.kind && origin.kind !== 'board'" class="origin-bar row items-center no-wrap q-px-md q-py-xs border-b">
+      <div v-if="origin && origin.kind && origin.kind !== 'board' && !issueId" class="origin-bar row items-center no-wrap q-px-md q-py-xs border-b">
         <q-icon
           :name="origin.kind === 'file' ? 'find_in_page' : origin.kind === 'item_task' ? 'task_alt' : 'question_answer'"
           size="16px"
@@ -901,7 +957,8 @@ onBeforeUnmount(() => {
             <q-btn flat dense no-caps size="sm" :label="showArchived ? 'Hide' : 'Show'" @click="setShowArchived(!showArchived)" />
             <q-btn flat dense no-caps size="sm" label="Unarchive" @click="runArchiveCommand('/unarchive')" />
           </div>
-          <div v-if="!messages.length && !archivedCount" class="text-center text-muted q-mt-xl">
+          <FaultCard v-if="issueId" :issue-id="issueId" />
+          <div v-else-if="!messages.length && !archivedCount" class="text-center text-muted q-mt-xl">
             <q-icon name="forum" size="40px" />
             <div class="q-mt-sm">Ask Pawn anything. Drag files from the right sidebar to add them as context.</div>
           </div>
@@ -1023,8 +1080,13 @@ onBeforeUnmount(() => {
                 </q-chip>
               </div>
 
-              <div v-if="m.content && !m.pending && !postedPulse(m)" class="msg-actions">
-                <q-btn flat dense round size="xs" icon="content_copy" aria-label="Copy" @click="copy(m.content)">
+              <div
+                v-if="(m.content || m.id) && !m.pending && !postedPulse(m)"
+                class="msg-actions"
+                :class="{ 'msg-actions--flagged': m.flag }"
+              >
+                <FlagButton v-if="m.id" :message-id="m.id" :flag="m.flag ?? null" @change="(f) => (m.flag = f)" />
+                <q-btn v-if="m.content" flat dense round size="xs" icon="content_copy" aria-label="Copy" @click="copy(m.content)">
                   <q-tooltip>Copy Markdown</q-tooltip>
                 </q-btn>
                 <span class="text-caption text-muted q-ml-xs">Right-click or select text for more</span>
@@ -1095,7 +1157,9 @@ onBeforeUnmount(() => {
   opacity: 0;
   transition: opacity 0.15s;
 }
-.msg:hover .msg-actions {
+.msg:hover .msg-actions,
+.msg-actions:focus-within,
+.msg-actions--flagged {
   opacity: 1;
 }
 details summary {

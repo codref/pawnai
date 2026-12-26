@@ -359,6 +359,17 @@ class SallmChatSession:
         from pawn_agent.core.usage import record_tool_calls  # noqa: PLC0415
 
         record_tool_calls(result, skill=pin_skill)
+        from pawn_agent.core.quality.record import record_turn  # noqa: PLC0415
+
+        await asyncio.to_thread(
+            record_turn,
+            self._cfg,
+            result,
+            prompt=text,
+            tools=list(getattr(self._agent, "tools", None) or ()),
+            skill=pin_skill,
+            info={"max_steps": getattr(self._agent, "max_steps", None)},
+        )
         metrics = result.get("metrics")
         if isinstance(metrics, dict):
             self.last_metrics = dict(metrics)

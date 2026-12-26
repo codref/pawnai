@@ -42,6 +42,7 @@ BUILTIN_COMMANDS: list[dict[str, str]] = [
     {"command": "/model", "usage": "/model [id|reset]", "help": "Show or change the background model."},
     {"command": "/skills", "usage": "/skills", "help": "List your skills."},
     {"command": "/reset", "usage": "/reset", "help": "Clear this conversation."},
+    {"command": "/flag", "usage": "/flag [what went wrong]", "help": "Portal: flag the last answer as bad."},
     {"command": "/archive", "usage": "/archive <YYYY-MM-DD|30d>", "help": "Portal: hide this chat's messages before a date (still searchable)."},
     {"command": "/unarchive", "usage": "/unarchive", "help": "Portal: show this chat's archived messages again."},
 ]  # fmt: skip

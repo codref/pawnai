@@ -68,6 +68,7 @@ import Workspace from "@/components/Workspace.vue";
 import RowPeek from "@/components/RowPeek.vue";
 import PlayerDeck from "@/components/deck/PlayerDeck.vue";
 import { useDeckStore } from "@/stores/deck";
+import { useQualityStore } from "@/stores/quality";
 
 const auth = useAuthStore();
 const chats = useChatsStore();
@@ -137,6 +138,7 @@ async function start(): Promise<void> {
   void inbox.refreshCounts();
   void library.refreshCounts();
   libraryTimer = setInterval(() => void library.refreshCounts(), 60_000);
+  useQualityStore().watch();
   sessions.watch();
   void sessions.refreshCount();
 }

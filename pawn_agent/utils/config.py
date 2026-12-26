@@ -525,6 +525,29 @@ class AnalyticsConfig(BaseModel):
     store_conversation: bool = True
 
 
+class QualityConfig(BaseModel):
+    """``quality:`` — evidence of agent turns, automatic checks, flags and
+    System chats (docs/QUALITY.md)."""
+
+    enabled: bool = True
+    # Keep the steps of turns no issue uses for this long. 0 = forever.
+    evidence_days: int = 14
+    # See pawn_agent/core/quality/checks.py. Empty: only the user's flags.
+    checks: list[str] = Field(
+        default_factory=lambda: [
+            "tool_syntax",
+            "malformed",
+            "empty",
+            "step_limit",
+            "tool_failing",
+            "run_failed",
+        ]
+    )
+    # System chats carry evidence from your chats and notes: refuse models that
+    # do not run on this machine or its private network.
+    local_only: bool = True
+
+
 class SharingConfig(BaseModel):
     """``sharing:`` — expiring public links ("dead drops", docs/SHARING.md)."""
 
@@ -1261,6 +1284,7 @@ class AgentConfig(PawnConfig):
     sharing: SharingConfig = Field(default_factory=SharingConfig)
     web_trail: WebTrailConfig = Field(default_factory=WebTrailConfig)
     analytics: AnalyticsConfig = Field(default_factory=AnalyticsConfig)
+    quality: QualityConfig = Field(default_factory=QualityConfig)
     sources: SourcesConfig = Field(default_factory=SourcesConfig)
     tts: TtsConfig = Field(default_factory=TtsConfig)
     planner: PlannerConfig = Field(default_factory=PlannerConfig)

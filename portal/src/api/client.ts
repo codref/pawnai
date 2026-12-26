@@ -3,6 +3,11 @@
 
 import { SseParser, parseSseText, type SseEvent } from "./sse";
 import {
+  type AnswerFlag,
+  type FlagReason,
+  type QualityIssue,
+  type QualityIssueDetail,
+  type QualityStatus,
   HttpError,
   type Share,
   type ShareAccess,
@@ -1652,6 +1657,49 @@ export class HttpApi implements PortalApi {
 
   emergenceCouncil(id: string): Promise<{ started: string }> {
     return this.json("POST", `/v1/emergence/subjects/${encodeURIComponent(id)}/council`);
+  }
+
+  qualityIssues(): Promise<{ data: QualityIssue[]; unseen: number }> {
+    return this.json("GET", "/v1/portal/quality/issues");
+  }
+
+  qualityIssue(id: string): Promise<QualityIssueDetail> {
+    return this.json("GET", `/v1/portal/quality/issues/${encodeURIComponent(id)}`);
+  }
+
+  openQualityIssue(id: string): Promise<{ chat_id: string }> {
+    return this.json("POST", `/v1/portal/quality/issues/${encodeURIComponent(id)}/open`);
+  }
+
+  setQualityStatus(id: string, status: QualityStatus): Promise<QualityIssue> {
+    return this.json("POST", `/v1/portal/quality/issues/${encodeURIComponent(id)}/status`, { status });
+  }
+
+  mergeQualityIssue(id: string, into: string): Promise<QualityIssue> {
+    return this.json("POST", `/v1/portal/quality/issues/${encodeURIComponent(id)}/merge`, { into });
+  }
+
+  async qualityBrief(id: string): Promise<string> {
+    const body = await this.json<{ markdown: string }>(
+      "GET",
+      `/v1/portal/quality/issues/${encodeURIComponent(id)}/brief`,
+    );
+    return body.markdown;
+  }
+
+  flagAnswer(
+    messageId: string,
+    body: { reason?: FlagReason | null; note?: string | null; surface?: "portal" | "slash" } = {},
+  ): Promise<AnswerFlag> {
+    return this.json("POST", "/v1/portal/quality/flags", { message_id: messageId, ...body });
+  }
+
+  async unflagAnswer(messageId: string): Promise<AnswerFlag | null> {
+    const body = await this.json<{ mark: AnswerFlag | null }>(
+      "DELETE",
+      `/v1/portal/quality/flags/${encodeURIComponent(messageId)}`,
+    );
+    return body.mark;
   }
 
   async chatResources(id: string): Promise<ChatResource[]> {

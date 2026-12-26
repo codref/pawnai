@@ -28,6 +28,7 @@ import PinnedChip from "./PinnedChip.vue";
 import PinnedList from "./PinnedList.vue";
 import SegmentedControl from "./SegmentedControl.vue";
 import SelectionBar from "./SelectionBar.vue";
+import SystemSection from "./SystemSection.vue";
 import TreeList from "./TreeList.vue";
 
 const chats = useChatsStore();
@@ -781,6 +782,7 @@ function openClipRow(clip: Clip, pin = false): void {
             <div v-if="!chats.clips.length" class="text-caption text-muted q-pa-sm">No clips yet.</div>
           </div>
         </q-expansion-item>
+        <SystemSection />
         <div class="root-drop-pad" />
       <div v-if="rootOver" class="drop-overlay root-drop-hint">
         <q-icon :name="ICONS.inbox" size="18px" />Drop to move to the top level
