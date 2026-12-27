@@ -357,6 +357,7 @@ def test_library_overview_counts_playable_items(env: SimpleNamespace) -> None:
     assert out["shelves"] == {
         "listen": {"count": 1, "seconds": 300.0},
         "music": {"count": 2, "seconds": 240.0},
+        "podcasts": {"count": 0, "seconds": 0},
     }
     assert [r["item_id"] for r in out["resume"]] == [narrated["id"]]
     assert out["resume"][0]["start_s"] == 60.0 and out["resume"][0]["ready"] is True

@@ -532,14 +532,26 @@ def _validate_browse_demonstrate(raw: dict[str, Any]) -> dict[str, Any]:
 
 MEDIA_OPS = ("pause", "resume", "stop", "next", "prev", "seek")
 _MEDIA_MAX_QUEUE = 200
-_TRACK_KEYS = ("item_id", "title", "kind", "collection", "artist", "seconds", "start_s", "url")
+_TRACK_KEYS = (
+    "item_id",
+    "title",
+    "kind",
+    "collection",
+    "artist",
+    "album",
+    "podcast",
+    "cover_url",
+    "seconds",
+    "start_s",
+    "url",
+)
 
 
 def _validate_media_play(raw: dict[str, Any]) -> dict[str, Any]:
     """``media_play`` args: ``{mode: replace|append, queue: [track…], say?}``.
 
     Each track is ``{item_id, title, url, kind?, collection?, artist?,
-    seconds?, start_s?}``. ``url`` is a signed ``/v1/media/{id}?exp=&sig=``
+    album?, podcast?, cover_url?, seconds?, start_s?}``. ``url`` is a signed ``/v1/media/{id}?exp=&sig=``
     path (the assistant joins it to its server URL) or an absolute http(s)
     URL; the player fetches it without a token."""
     unknown = sorted(set(raw) - {"mode", "queue", "say"})
@@ -572,9 +584,11 @@ def _validate_media_play(raw: dict[str, Any]) -> dict[str, Any]:
                     clean[key] = max(0.0, float(clean[key]))
                 except (TypeError, ValueError) as exc:
                     raise CommandError(f"queue[{n}].{key} must be a number") from exc
-        for key in ("kind", "collection", "artist"):
+        for key in ("kind", "collection", "artist", "album", "podcast"):
             if key in clean:
                 clean[key] = str(clean[key])[:200]
+        if not re.match(r"^(https?://|/v1/)", str(clean.get("cover_url") or "/v1/")):
+            clean.pop("cover_url")
         tracks.append(clean)
     out: dict[str, Any] = {"mode": mode, "queue": tracks}
     say = str(raw.get("say") or "").strip()

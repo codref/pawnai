@@ -139,6 +139,13 @@ def finish(cfg: Any, alert_id: str, now: datetime, *, channel: str = "", failed:
         row.updated_at = _naive(now)
 
 
+def channel(cfg: Any, event_id: str, start: str, kind: str) -> str:
+    """How an alert went out ("" = not yet)."""
+    with _db(cfg.db_dsn) as db:
+        row = db.query(_model()).filter_by(event_id=event_id, start=start, kind=kind).first()
+        return str(row.channel or "") if row is not None else ""
+
+
 # ── the briefing ─────────────────────────────────────────────────────────────
 
 
@@ -215,6 +222,23 @@ def send_ping(
 # ── the pass ─────────────────────────────────────────────────────────────────
 
 
+def ping_lead(ev: dict[str, Any], opts: Any) -> timedelta:
+    """How long before the start the user is told."""
+    lead = int(ev.get("focus_before") or 0) if ev.get("focus") else 0
+    return timedelta(minutes=lead or opts.ping_minutes)
+
+
+def _phone_goes_first(cfg: Any, ev: dict[str, Any], start: datetime, now: datetime) -> bool:
+    """A phone with its own alarm rings this one, unless it stays silent."""
+    if now - (start - ping_lead(ev, cfg.planner.alerts)) >= delivery.HEAD_START:
+        return False
+    return delivery.rings_itself(
+        cfg,
+        lambda: delivery.pick_assistant(cfg, "call_brief")
+        or delivery.pick_assistant(cfg, "notify"),
+    )
+
+
 def due_alerts(cfg: Any, now: datetime, *, store: Any = None) -> list[tuple[str, dict[str, Any], datetime]]:
     """``(kind, event, start)`` for everything inside its window at *now*."""
     opts = cfg.planner.alerts
@@ -229,8 +253,7 @@ def due_alerts(cfg: Any, now: datetime, *, store: Any = None) -> list[tuple[str,
         start = timed_start(ev, tz)
         if start is None or not ev.get("id") or not _wanted(ev, opts.only):
             continue
-        lead = int(ev.get("focus_before") or 0) if ev.get("focus") else 0
-        ping = timedelta(minutes=lead or opts.ping_minutes)
+        ping = ping_lead(ev, opts)
         prep = max(timedelta(minutes=opts.prep_minutes), ping)
         if opts.prep_minutes > 0 and start - prep <= now < start and not ev.get("has_prep"):
             out.append(("prep", ev, start))
@@ -251,6 +274,8 @@ def alerts_pass(
     moment = now or datetime.now(timezone.utc)
     stats = {"prep": 0, "assistant": 0, "phone": 0, "waiting": 0, "failed": 0}
     for kind, ev, start in due_alerts(cfg, moment, store=store):
+        if kind == "ping" and _phone_goes_first(cfg, ev, start, moment):
+            continue
         alert_id = claim(cfg, str(ev["id"]), str(ev["start"]), kind, moment)
         if alert_id is None:
             continue

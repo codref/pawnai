@@ -62,6 +62,48 @@ async def _call(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
+def state_stream(
+    cfg: Any, client_id: str, name: str, max_seconds: float = 0.0
+) -> StreamingResponse:
+    """SSE ``event: state``: the queue now, then whenever it changes. The
+    client counts as listening while this runs."""
+    keepalive = float(getattr(cfg.api, "stream_keepalive_seconds", 10.0) or 10.0)
+
+    async def _gen() -> AsyncIterator[str]:
+        last = ""
+        started = beat = time.monotonic()
+        seen: Optional[float] = None
+        try:
+            while True:
+                now = time.monotonic()
+                if seen is None or now - seen >= player.CLIENT_TTL_S / 4:
+                    await asyncio.to_thread(player.touch, cfg, client_id, name)
+                    seen = now
+                current = await asyncio.to_thread(player.state, cfg)
+                # Cover links aside, compare what a client would act on.
+                text = json.dumps(current)
+                if text != last:
+                    yield f"event: state\ndata: {text}\n\n"
+                    last, beat = text, now
+                elif now - beat >= keepalive:
+                    yield ": keep-alive\n\n"
+                    beat = now
+                if max_seconds and now - started >= max_seconds:
+                    return
+                await asyncio.sleep(_POLL_S)
+        except asyncio.CancelledError:
+            # The device went away: from now on it needs commands again.
+            if client_id.startswith(player.DEVICE_PREFIX):
+                await asyncio.shield(asyncio.to_thread(player.leave, cfg, client_id))
+            raise
+
+    return StreamingResponse(
+        _gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
 def build_router(get_cfg: Callable[..., Any], require_token: Callable[..., Any]) -> APIRouter:
     router = APIRouter(
         prefix="/v1/portal/player", tags=["player"], dependencies=[Depends(require_token)]
@@ -106,34 +148,6 @@ def build_router(get_cfg: Callable[..., Any], require_token: Callable[..., Any])
         cfg: Any = Depends(get_cfg),
     ) -> StreamingResponse:
         """``event: state`` whenever the queue changes, from any process."""
-        keepalive = float(getattr(cfg.api, "stream_keepalive_seconds", 10.0) or 10.0)
-
-        async def _gen() -> AsyncIterator[str]:
-            last = ""
-            started = beat = time.monotonic()
-            seen = 0.0
-            while True:
-                now = time.monotonic()
-                if now - seen >= player.CLIENT_TTL_S / 4:
-                    await asyncio.to_thread(player.touch, cfg, client_id, name)
-                    seen = now
-                current = await asyncio.to_thread(player.state, cfg)
-                # Cover links aside, compare what a client would act on.
-                text = json.dumps(current)
-                if text != last:
-                    yield f"event: state\ndata: {text}\n\n"
-                    last, beat = text, now
-                elif now - beat >= keepalive:
-                    yield ": keep-alive\n\n"
-                    beat = now
-                if max_seconds and now - started >= max_seconds:
-                    return
-                await asyncio.sleep(_POLL_S)
-
-        return StreamingResponse(
-            _gen(),
-            media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-        )
+        return state_stream(cfg, client_id, name, max_seconds)
 
     return router

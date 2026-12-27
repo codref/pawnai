@@ -8,6 +8,11 @@ track started on one device continues on another.
 ``rev`` changes with queue edits (a stale edit is refused), ``command_seq``
 with transport commands the holder must obey. The holder's position reports
 change neither.
+
+A device is *driven* over its command stream (``media_play`` /
+``media_control``) unless it *follows* the queue itself, that is, has its own
+stream open (``/v1/devices/{id}/player/stream``): then the row is all it needs,
+and sending commands too would run everything twice.
 """
 
 from __future__ import annotations
@@ -173,6 +178,25 @@ def touch(cfg: Any, client_id: str, name: str = "") -> None:
         row.clients = clients
 
 
+def leave(cfg: Any, client_id: str) -> None:
+    """A client closed its stream: it is gone now, not after the TTL."""
+    if not client_id:
+        return
+    _ensure(cfg)
+    with _get_session(cfg.db_dsn) as db:
+        row = _locked(db)
+        clients = dict(row.clients or {})
+        if clients.pop(client_id, None) is not None:
+            row.clients = clients
+
+
+def follows(cfg: Any, device_id: str) -> bool:
+    """Does this device have the queue stream open (so needs no commands)?"""
+    _ensure(cfg)
+    with _get_session(cfg.db_dsn) as db:
+        return DEVICE_PREFIX + device_id in _live(db.get(PlayerQueue, ROW).clients)
+
+
 def _mark_active(row: PlayerQueue, client_id: str) -> None:
     clients = dict(row.clients or {})
     if client_id in clients:
@@ -186,7 +210,7 @@ def active_portal(cfg: Any) -> Optional[dict[str, str]]:
     _ensure(cfg)
     with _get_session(cfg.db_dsn) as db:
         row = db.get(PlayerQueue, ROW)
-        live = _live(row.clients)
+        live = {k: v for k, v in _live(row.clients).items() if not k.startswith(DEVICE_PREFIX)}
         if not live:
             return None
         if row.holder_id in live:
@@ -246,14 +270,20 @@ def edit(
     index: int = 0,
     play: bool = False,
     value: str = "",
+    position_s: float = 0.0,
+    take: Optional[tuple[str, str]] = None,
 ) -> dict[str, Any]:
     """Change the queue. ``rev`` (the one the client saw) guards against
-    overwriting another client's change; the agent passes none."""
+    overwriting another client's change; the agent passes none.
+
+    ``take`` is ``(holder id, name)``: that client takes the queue over in the
+    same step, so the previous holder never starts what was meant for this
+    one. ``position_s`` is where a ``replace`` starts."""
     if op not in EDITS:
         raise PlayerError(f"unknown operation {op!r}")
     _ensure(cfg)
     appended: list[str] = []
-    device = stopped = ""
+    device = stopped = previous = ""
     with _get_session(cfg.db_dsn) as db:
         row = _locked(db)
         _prune(db, row)
@@ -268,7 +298,7 @@ def edit(
             row.entries = fresh
             row.original = None
             row.current_key = fresh[start]["key"] if fresh else None
-            row.position_s = 0.0
+            row.position_s = max(0.0, float(position_s or 0.0)) if fresh else 0.0
             row.state = "playing" if play and fresh else "paused"
             if row.shuffle and fresh:
                 _shuffle(row, True)
@@ -324,6 +354,11 @@ def edit(
             row.repeat = value
         if not row.entries:
             row.state = "paused"
+        elif take:
+            if row.holder_id and row.holder_id != take[0]:
+                previous = row.holder_id
+            row.holder_id, row.holder_name = take[0], take[1][:60]
+            transport = True
         row.rev += 1
         if transport:
             row.command_seq += 1
@@ -337,6 +372,8 @@ def edit(
         out = _payload(cfg, db, row)
     if stopped:
         _pause_device(cfg, stopped)
+    if previous.startswith(DEVICE_PREFIX):
+        _pause_device(cfg, previous[len(DEVICE_PREFIX) :])
     if device and appended and not play:
         _send_device_append(cfg, device, appended)
     return out
@@ -398,6 +435,8 @@ def _forward(
     """A command given while an assistant holds the queue reaches the assistant."""
     from pawn_server.core import media  # noqa: PLC0415
 
+    if follows(cfg, device_id):
+        return
     try:
         if op == "jump":
             tracks = [
@@ -574,6 +613,8 @@ def device_report(
 def _pause_device(cfg: Any, device_id: str) -> None:
     from pawn_server.core import media  # noqa: PLC0415
 
+    if follows(cfg, device_id):
+        return
     try:
         media.control(cfg, "pause", device=device_id)
     except Exception as exc:  # noqa: BLE001 — it went away; nothing to stop
@@ -583,6 +624,8 @@ def _pause_device(cfg: Any, device_id: str) -> None:
 def _send_device_append(cfg: Any, device_id: str, item_ids: list[str]) -> None:
     from pawn_server.core import media  # noqa: PLC0415
 
+    if follows(cfg, device_id):
+        return
     try:
         queue = [
             media.track(cfg, v)

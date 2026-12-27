@@ -106,6 +106,26 @@ with a `message`.
 | `trace` | one 15-minute window of sensor recording: `window_s`, `samples`, `motion` (seconds `still` / `walking` / `vehicle` / `unknown`), `distance_m`, `steps?`, `path` (≤ 24 `[lat, lon]` pairs), `accuracy_m?`, `pressure_hpa?`, `temp_c?`, `battery_temp_c?`. `ts` = window start; `dedup_key` = `trace:<window start>` |
 | `place` | a marked point: `kind` (`parking` / `place`), `label?`, `lat`, `lon`, `accuracy_m?`, `address?`, `auto` (true = detected parking), `mark_id`. `dedup_key` = `place:<mark id>` |
 
+## Alerts
+
+Android skins that kill background apps also kill the push that should ring a
+reminder. A device with the capability `local_alerts` therefore copies what is
+coming and rings from its own alarms (`pawn_server/core/device_alerts.py`):
+
+- `GET /v1/devices/{id}/alerts?hours=24` → `{now, reminders, calls, errors}`.
+  `reminders` are all open ones, `{id, text, at, state, guess}`; `calls` are
+  `{id, start_key, at, brief}`, where `at` is when to ring and `brief` the
+  arguments of `call_brief` (docs/PLANNER.md "Call alerts").
+- `POST …/alerts/claim {kind: reminder|call, id, start_key?}` when the alarm
+  goes off → `{ring}`. `false`: it was done or moved, or a desktop assistant
+  that is there takes it. With no connection the device just rings.
+- `POST …/reminders/{id}/done` and `…/snooze {minutes | remind_at}`.
+- The server waits 45 seconds for the claim before it uses its own channels,
+  and only when no desktop assistant is present. A phone that never claims
+  costs that delay, nothing more.
+
+Golden: `contracts/voice/alerts.json`.
+
 ## Agent tools
 
 - `phone_events --kind … --since 24h|7d|ISO --contact NAME_OR_NUMBER --query TEXT --limit N --device NAME`

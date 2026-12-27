@@ -8,12 +8,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import timedelta
 from typing import Any, Callable, Optional
 
 logger = logging.getLogger(__name__)
 
 ACK_WAIT_S = 15.0
 FRESH_S = 600.0
+#: How long a device that rings its own alarms (``local_alerts``) goes first.
+HEAD_START = timedelta(seconds=45)
+#: …if it was seen this recently.
+_LOCAL_SEEN = timedelta(hours=24)
 
 
 def pick_assistant(cfg: Any, tool: str, *, prefer: Optional[str] = None) -> Optional[Any]:
@@ -37,6 +42,30 @@ def pick_assistant(cfg: Any, tool: str, *, prefer: Optional[str] = None) -> Opti
             return r
     desktops = [r for r in fresh if (r.kind or "phone") == "desktop"]
     return dc.pick_auto(desktops, tool=tool, fresh_s=FRESH_S) if desktops else None
+
+
+def rings_itself(cfg: Any, pick: Callable[[], Optional[Any]]) -> bool:
+    """Would this alert go to a phone that also has it on its own alarms?
+    ``pick`` is the :func:`pick_assistant` choice (None = the phone channels),
+    asked only when there is such a phone."""
+    from sqlalchemy import select  # noqa: PLC0415
+    from sqlalchemy.exc import SQLAlchemyError  # noqa: PLC0415
+
+    from pawn_agent.utils.db import Device  # noqa: PLC0415
+    from pawn_core.database import _get_session  # noqa: PLC0415
+    from pawn_server.core import device_commands as dc  # noqa: PLC0415
+
+    since = dc._now() - _LOCAL_SEEN
+    try:
+        with _get_session(cfg.db_dsn) as db:
+            rows = db.execute(select(Device.capabilities, Device.last_seen)).all()
+    except SQLAlchemyError as exc:
+        logger.info("alerts: no device list: %s", exc)
+        return False
+    if not any("local_alerts" in (caps or []) and seen and seen >= since for caps, seen in rows):
+        return False
+    target = pick()
+    return target is None or "local_alerts" in (target.capabilities or [])
 
 
 def send_to_assistant(

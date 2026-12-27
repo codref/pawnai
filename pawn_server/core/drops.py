@@ -603,6 +603,13 @@ REMIND_LATE = timedelta(minutes=10)
 REMIND_TITLE = {"it": "Promemoria", "en": "Reminder"}
 
 
+def _phone_goes_first(cfg: Any, row: Any, stamp: datetime) -> bool:
+    """A phone with its own alarm rings this one, unless it stays silent."""
+    if stamp - row.remind_at >= delivery.HEAD_START:
+        return False
+    return delivery.rings_itself(cfg, lambda: _pick_assistant(cfg, row))
+
+
 def claim_due(cfg: Any, *, now: Optional[datetime] = None, limit: int = 10) -> list[str]:
     """Atomically move due pending reminders to ``firing``; return their ids.
 
@@ -614,13 +621,14 @@ def claim_due(cfg: Any, *, now: Optional[datetime] = None, limit: int = 10) -> l
     Drop = _model()
     stamp = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(tzinfo=None)
     with _db(cfg.db_dsn) as db:
-        ids = [
-            r.id
-            for r in db.query(Drop.id)
+        due = (
+            db.query(Drop.id, Drop.remind_at, Drop.remind_device)
             .filter(Drop.remind_state == "pending", Drop.remind_at <= stamp)
             .order_by(Drop.remind_at.asc())
             .limit(limit)
-        ]
+            .all()
+        )
+    ids = [r.id for r in due if not _phone_goes_first(cfg, r, stamp)]
     claimed: list[str] = []
     for drop_id in ids:
         with _db(cfg.db_dsn) as db:

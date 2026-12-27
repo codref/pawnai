@@ -203,6 +203,14 @@ def _minutes(seconds: float, t: dict[str, str]) -> str:
     return t["min1"] if m == 1 else t["min"].format(m=m)
 
 
+def _show(view: dict[str, Any]) -> str:
+    """The podcast an episode belongs to ("" for anything else)."""
+    podcast = view.get("podcast")
+    if not isinstance(podcast, dict):
+        return ""
+    return str(podcast.get("show") or view.get("artist") or view.get("site") or "Podcast")
+
+
 def track(cfg: Any, view: dict[str, Any], *, resume: bool = True) -> dict[str, Any]:
     """One queue entry for an item view (signed URL, resume position)."""
     start = float(view.get("play_position_s") or 0.0) if resume else 0.0
@@ -218,6 +226,9 @@ def track(cfg: Any, view: dict[str, Any], *, resume: bool = True) -> dict[str, A
     for key, value in (
         ("collection", view.get("collection")),
         ("artist", view.get("artist")),
+        ("album", view.get("album")),
+        ("podcast", _show(view)),
+        ("cover_url", cover_path(cfg, view["id"]) if view.get("cover") else None),
         ("seconds", seconds or None),
         ("start_s", round(start, 1) if start > 1 else None),
     ):
@@ -363,6 +374,7 @@ def resolve(
     lang: str = "en",
     narrate: bool = True,
     append: bool = False,
+    share: bool = True,
 ) -> dict[str, Any]:
     """What to play for ``target``.
 
@@ -370,6 +382,8 @@ def resolve(
     play, ``pending`` are articles being narrated for this device (they join
     the queue when ready), ``items`` the matched views (for a follow-up
     "which one?"). Nothing found → empty queue and a ``say`` saying so.
+    ``share=False`` leaves the shared queue alone: a device that follows it
+    puts the answer there itself, taking it over in one step.
     """
     t = _t(lang)
     tg = normalize_target(target)
@@ -455,7 +469,7 @@ def resolve(
         queue[0].pop("start_s", None)
         if shared_at > 1:
             queue[0]["start_s"] = round(shared_at, 1)
-    elif device_id and queue and narrate:
+    elif device_id and queue and narrate and share:
         _share(cfg, device_id, queue, append=append)
     if pending and narrate:
         for p in pending:
@@ -509,7 +523,11 @@ def resolve(
 # Curation (uploads, collections, tags, archive) stays in the portal.
 
 #: Shelves a device can browse (a subset of ``library.SHELVES``).
-BROWSE_SHELVES = ("listen", "music")
+BROWSE_SHELVES = ("listen", "music", "podcasts")
+#: How :func:`library_groups` cuts the library (as the portal's listening view).
+GROUPS = ("album", "artist", "show")
+#: Sorts a device can ask for; ``""`` keeps the order that fits the request.
+BROWSE_SORTS = ("", "saved", "title", "artist", "played")
 _RESUME_MAX = 5
 _ALL = 1_000_000
 
@@ -537,6 +555,9 @@ def entry(cfg: Any, view: dict[str, Any]) -> dict[str, Any]:
     out["position_s"] = round(float(view.get("play_position_s") or 0.0), 1)
     out["played_at"] = view.get("played_at") or ""
     out["saved_at"] = view.get("saved_at") or ""
+    chapters = (view.get("podcast") or {}).get("chapters")
+    if chapters:
+        out["chapters"] = chapters
     return out
 
 
@@ -551,12 +572,18 @@ def _tally(views: list[dict[str, Any]]) -> dict[str, Any]:
     return {"count": len(views), "seconds": round(seconds, 1)}
 
 
+def _cover(cfg: Any, views: list[dict[str, Any]]) -> dict[str, str]:
+    """``{cover_url}`` of the first item that has one, else nothing."""
+    found = next((v["id"] for v in views if v.get("cover")), "")
+    return {"cover_url": cover_path(cfg, found)} if found else {}
+
+
 def library_overview(cfg: Any) -> dict[str, Any]:
     """What a device can play: ``{collections, shelves, resume}``.
 
     ``collections`` keep the portal's order and count playable items only
-    (empty ones are left out); ``shelves`` are Listen (narrations) and Music
-    (uploads); ``resume`` the items started and not finished, latest first."""
+    (empty ones are left out); ``shelves`` are Listen (narrations), Music
+    (uploads) and Podcasts; ``resume`` the items started and not finished, latest first."""
     views = [v for v in library.list_items(cfg, shelf="all", limit=_ALL)["items"] if _playable(v)]
     by_col: dict[str, list[dict[str, Any]]] = {}
     for v in views:
@@ -567,7 +594,12 @@ def library_overview(cfg: Any) -> dict[str, Any]:
         members = by_col.get(c["name"]) or []
         if members:
             collections.append(
-                {"name": c["name"], "color": c.get("color") or "", **_tally(members)}
+                {
+                    "name": c["name"],
+                    "color": c.get("color") or "",
+                    **_tally(members),
+                    **_cover(cfg, members),
+                }
             )
     ready = [v for v in views if v.get("audio_path")]
     started = sorted(
@@ -582,7 +614,15 @@ def library_overview(cfg: Any) -> dict[str, Any]:
     for p in playlists.list_playlists(cfg):
         members = [by_id[i] for i in p["item_ids"] if i in by_id]
         if members:
-            lists.append({"id": p["id"], "name": p["name"], "color": p["color"], **_tally(members)})
+            lists.append(
+                {
+                    "id": p["id"],
+                    "name": p["name"],
+                    "color": p["color"],
+                    **_tally(members),
+                    **_cover(cfg, members),
+                }
+            )
     return {
         "playlists": lists,
         "collections": collections,
@@ -591,6 +631,7 @@ def library_overview(cfg: Any) -> dict[str, Any]:
             "music": _tally(
                 [v for v in ready if v.get("kind") == "audio" and not v.get("podcast")]
             ),
+            "podcasts": _tally([v for v in ready if v.get("podcast")]),
         },
         "resume": [entry(cfg, v) for v in started[:_RESUME_MAX]],
     }
@@ -603,20 +644,28 @@ def library_items(
     playlist: str = "",
     shelf: str = "",
     q: str = "",
+    by: str = "",
+    group: str = "",
+    sort: str = "",
     limit: int = 50,
     offset: int = 0,
 ) -> dict[str, Any]:
     """One page of playable items: ``{items, total}``.
 
     A collection keeps its track order and includes articles not narrated yet;
-    a query matches keywords, then meaning (as voice does); a shelf is Listen
-    or Music; nothing → everything with audio, newest first."""
+    a query matches keywords, then meaning (as voice does); a shelf is Listen,
+    Music or Podcasts; ``by`` + ``group`` is one group of
+    :func:`library_groups`; nothing → everything with audio, newest first."""
     if shelf and shelf not in BROWSE_SHELVES:
         raise MediaError(f"shelf must be one of {', '.join(BROWSE_SHELVES)}")
     if limit < 1 or offset < 0:
         raise MediaError("limit must be at least 1 and offset not negative")
+    if sort not in BROWSE_SORTS:
+        raise MediaError(f"sort must be one of {', '.join(s for s in BROWSE_SORTS if s)}")
     limit = min(limit, MAX_QUEUE)
-    if playlist:
+    if by:
+        views = _group(cfg, by, group)
+    elif playlist:
         from pawn_server.core import playlists  # noqa: PLC0415
 
         found = playlists.match(cfg, playlist, fuzzy=False)
@@ -633,10 +682,130 @@ def library_items(
         views = library.list_items(cfg, shelf="all", sort="saved", desc=True, limit=_ALL)
         views = [v for v in views["items"] if v.get("audio_path")]
     views = [v for v in views if _playable(v)]
+    if sort == "title":
+        views.sort(key=lambda v: str(v.get("title") or "").lower())
+    elif sort == "artist":
+        views.sort(key=lambda v: (_artist(v).lower(), str(v.get("album") or ""), _track_no(v)))
+    elif sort in ("saved", "played"):
+        views.sort(key=lambda v: v.get(f"{sort}_at") or "", reverse=True)
     return {
         "items": [entry(cfg, v) for v in views[offset : offset + limit]],
         "total": len(views),
     }
+
+
+def _artist(view: dict[str, Any]) -> str:
+    return str(view.get("artist") or view.get("author") or "")
+
+
+def _track_no(view: dict[str, Any]) -> tuple[float, str]:
+    try:
+        number = float(view.get("track") or 1e9)
+    except (TypeError, ValueError):
+        number = 1e9
+    return number, str(view.get("title") or "").lower()
+
+
+def _group_of(view: dict[str, Any], by: str) -> tuple[str, str, str]:
+    """``(id, name, sub)`` of the group an item is in; id "" = in none."""
+    if by == "show":
+        name = _show(view)
+        return name.lower(), name, ""
+    artist = _artist(view)
+    if by == "artist":
+        return artist.lower(), artist, ""
+    name = str(view.get("album") or "")
+    # Two artists can each have an album called the same.
+    return (f"{name.lower()}|{artist.lower()}" if name else ""), name, artist if name else ""
+
+
+def _grouped(cfg: Any, by: str) -> list[dict[str, Any]]:
+    if by not in GROUPS:
+        raise MediaError(f"by must be one of {', '.join(GROUPS)}")
+    shelf = "podcasts" if by == "show" else "music"
+    return [
+        v
+        for v in library.list_items(cfg, shelf=shelf, sort="saved", desc=True, limit=_ALL)["items"]
+        if v.get("audio_path")
+    ]
+
+
+def _group(cfg: Any, by: str, group: str) -> list[dict[str, Any]]:
+    """The items of one group: episodes newest first, tracks in album order."""
+    want = group.strip().lower()
+    views = [v for v in _grouped(cfg, by) if _group_of(v, by)[0] == want]
+    if by == "album":
+        views.sort(key=_track_no)
+    elif by == "artist":
+        views.sort(key=lambda v: (str(v.get("album") or "").lower(), _track_no(v)))
+    return views
+
+
+def library_groups(cfg: Any, by: str) -> dict[str, Any]:
+    """Albums, artists or podcast shows, derived from the items (nothing is
+    stored): ``{groups: [{id, name, sub, count, seconds, cover_url?}]}``,
+    alphabetical. Tracks without an album or artist are left out: they are
+    still under Music."""
+    members: dict[str, list[dict[str, Any]]] = {}
+    names: dict[str, tuple[str, str]] = {}
+    for view in _grouped(cfg, by):
+        gid, name, sub = _group_of(view, by)
+        if gid:
+            members.setdefault(gid, []).append(view)
+            names.setdefault(gid, (name, sub))
+    groups = [
+        {"id": gid, "name": names[gid][0], "sub": names[gid][1], **_tally(vs), **_cover(cfg, vs)}
+        for gid, vs in members.items()
+    ]
+    return {"groups": sorted(groups, key=lambda g: (g["name"].lower(), g["sub"].lower()))}
+
+
+def sign(cfg: Any, item_ids: list[str]) -> dict[str, Any]:
+    """Fresh links for items a device already has queued or downloaded, without
+    touching the shared queue: ``{tracks: [entry…]}``. Unknown ids are left out."""
+    tracks = []
+    for item_id in item_ids:
+        try:
+            tracks.append(entry(cfg, library.get_item(cfg.db_dsn, item_id)))
+        except library.LibraryError:
+            continue
+    return {"tracks": tracks}
+
+
+# ── liked tracks ─────────────────────────────────────────────────────────────
+
+#: "Liked" is an ordinary playlist found by this name, so the portal, voice and
+#: the agent see it too and nothing new is stored.
+LIKED = "Liked"
+
+
+def liked(cfg: Any) -> dict[str, Any]:
+    from pawn_server.core import playlists  # noqa: PLC0415
+
+    found = playlists.match(cfg, LIKED, fuzzy=False)
+    return {
+        "playlist_id": found["id"] if found else "",
+        "item_ids": list(dict.fromkeys(found["item_ids"])) if found else [],
+    }
+
+
+def set_liked(cfg: Any, item_id: str, on: bool) -> dict[str, Any]:
+    from pawn_server.core import playlists  # noqa: PLC0415
+
+    found = playlists.match(cfg, LIKED, fuzzy=False)
+    try:
+        if on and found is None:
+            playlists.create(cfg, LIKED, item_ids=[item_id])
+        elif on and item_id not in found["item_ids"]:  # type: ignore[index]
+            playlists.add(cfg, found["id"], [item_id], after="")  # type: ignore[index]
+        elif not on and found is not None:
+            entries = playlists.get(cfg, found["id"])["entries"]
+            gone = [e["entry_id"] for e in entries if e["item"]["id"] == item_id]
+            if gone:
+                playlists.remove(cfg, found["id"], gone)
+    except library.LibraryError as exc:
+        raise MediaError(str(exc), status_code=exc.status_code) from exc
+    return liked(cfg)
 
 
 # ── device commands ──────────────────────────────────────────────────────────
@@ -734,6 +903,44 @@ def record_progress(
     except Exception as exc:  # noqa: BLE001 — the report itself is stored
         logger.warning("media: shared queue not updated: %s", exc)
     return media_state
+
+
+def record_player_report(
+    cfg: Any,
+    device_id: str,
+    *,
+    key: str,
+    position_s: float,
+    playing: bool,
+    finished: bool = False,
+) -> dict[str, Any]:
+    """A report from a device that follows the shared queue: moves the queue
+    (:func:`player.report`) and keeps the device's "now playing" state."""
+    from pawn_server.core import player  # noqa: PLC0415
+
+    out = player.report(
+        cfg,
+        player.DEVICE_PREFIX + device_id,
+        key=key,
+        position_s=position_s,
+        playing=playing,
+        finished=finished,
+    )
+    if not out["accepted"]:
+        return out
+    now = next((e for e in player.state(cfg)["entries"] if e["key"] == key), None)
+    with _get_session(cfg.db_dsn) as db:
+        row = db.get(Device, device_id)
+        if row is not None and now is not None:
+            row.media_state = {
+                "state": "finished" if finished else "playing" if playing else "paused",
+                "item_id": now["item_id"],
+                "title": now["title"],
+                "position_s": round(float(position_s or 0.0), 1),
+                "seconds": now["seconds"],
+                "at": _now().isoformat() + "Z",
+            }
+    return out
 
 
 def device_media_state(cfg: Any, device_id: str) -> Optional[dict[str, Any]]:

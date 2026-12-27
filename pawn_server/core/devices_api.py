@@ -66,6 +66,8 @@ class MediaResolveRequest(BaseModel):
     lang: str = Field(default="en", max_length=16)
     # Narrate articles that have no audio yet and play them here when ready.
     narrate: bool = True
+    # False: the device follows the shared queue and edits it itself.
+    share: bool = True
 
 
 class MediaProgressRequest(BaseModel):
@@ -351,6 +353,7 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
                 device_id=device_id,
                 lang=body.lang,
                 narrate=body.narrate,
+                share=body.share,
             )
         except media.MediaError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
@@ -359,7 +362,7 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
     async def media_library(
         device_id: str = Depends(require_device), cfg: Any = Depends(get_cfg)
     ) -> dict:
-        """Browse root: ``{collections, shelves, resume}`` (read-only)."""
+        """Browse root: ``{playlists, collections, shelves, resume}`` (read-only)."""
         from pawn_server.core import media  # noqa: PLC0415
 
         try:
@@ -373,6 +376,9 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
         playlist: str = Query(default="", max_length=200),
         shelf: str = Query(default="", max_length=16),
         q: str = Query(default="", max_length=200),
+        by: str = Query(default="", max_length=16),
+        group: str = Query(default="", max_length=400),
+        sort: str = Query(default="", max_length=16),
         limit: int = Query(default=50, ge=1, le=100),
         offset: int = Query(default=0, ge=0),
         device_id: str = Depends(require_device),
@@ -390,6 +396,9 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
                 playlist=playlist,
                 shelf=shelf,
                 q=q,
+                by=by,
+                group=group,
+                sort=sort,
                 limit=limit,
                 offset=offset,
             )
@@ -463,4 +472,8 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
         return {"ok": True}
 
+    from pawn_server.core import device_alerts_api, device_player_api  # noqa: PLC0415
+
+    device_player_api.add_routes(router, get_cfg, require_device)
+    device_alerts_api.add_routes(router, get_cfg, require_device)
     return router

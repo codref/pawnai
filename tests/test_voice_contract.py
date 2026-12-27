@@ -200,18 +200,62 @@ def test_media_library_golden_matches_browse_shape() -> None:
     root, page = body["library"], body["items"]
     assert {"playlists", "collections", "shelves", "resume"} == set(root)
     for p in root["playlists"]:
-        assert {"id", "name", "color", "count", "seconds"} == set(p)
+        assert {"id", "name", "color", "count", "seconds"} == set(p) - {"cover_url"}
     assert set(root["shelves"]) == set(media.BROWSE_SHELVES)
     for c in root["collections"]:
-        assert {"name", "color", "count", "seconds"} == set(c)
+        assert {"name", "color", "count", "seconds"} == set(c) - {"cover_url"}
     assert {"items", "total"} == set(page)
-    entries = root["resume"] + page["items"]
+    for g in body["groups"]["groups"]:
+        assert {"id", "name", "sub", "count", "seconds"} == set(g) - {"cover_url"}
+    assert {"playlist_id", "item_ids"} == set(body["liked"])
+    assert [e["item_id"] for e in body["playlist"]["entries"]] == body["playlist"]["item_ids"]
+    entries = root["resume"] + page["items"] + body["episodes"]["items"]
     base = {"item_id", "title", "kind", "ready", "position_s", "played_at", "saved_at"}
     for e in entries:
         assert base <= set(e)
         assert ("url" in e) == e["ready"]
     ready = [e for e in entries if e["ready"]]
     device_commands.validate_args("media_play", {"queue": ready})
+
+
+def test_player_state_golden_matches_the_payload(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    from types import SimpleNamespace as NS
+
+    from pawn_core.database import Base
+    from pawn_server.core import device_player_api, library, player
+    from pawn_agent.utils.db import LibraryItem, PlayerQueue
+
+    import sqlalchemy as sa
+
+    body = json.loads((CONTRACTS / "voice" / "player_state.json").read_text(encoding="utf-8"))
+    engine = sa.create_engine(f"sqlite:///{tmp_path / 'p.db'}")
+    Base.metadata.create_all(engine, tables=[LibraryItem.__table__, PlayerQueue.__table__])
+    engine.dispose()
+    cfg = NS(db_dsn=f"sqlite:///{tmp_path / 'p.db'}", api_token="t", library=NS())
+    with library._get_session(cfg.db_dsn) as db:
+        db.add(LibraryItem(id="a1", url="x:1", title="t", note_path="n.md", kind="audio"))
+    empty = player.state(cfg)
+    full = player.edit(cfg, "replace", item_ids=["a1"], take=("device:d", "Phone"))
+    for golden_state, made in ((body["empty"], empty), (body["playing"], full)):
+        assert set(golden_state) == set(made)
+    assert all(set(e) == set(full["entries"][0]) for e in body["playing"]["entries"])
+    assert set(body["playing"]["holder"]) == set(full["holder"])
+    device_player_api.DeviceQueueEdit.model_validate(body["edit"], strict=True)
+    device_player_api.DeviceReport.model_validate(body["report"], strict=True)
+
+
+def test_alerts_golden_briefs_are_valid_commands() -> None:
+    from pawn_server.core import device_commands
+
+    body = json.loads((CONTRACTS / "voice" / "alerts.json").read_text(encoding="utf-8"))
+    assert {"now", "reminders", "calls", "errors"} == set(body)
+    for r in body["reminders"]:
+        assert {"id", "text", "at", "state", "guess"} == set(r)
+    for c in body["calls"]:
+        assert {"id", "start_key", "at", "brief"} == set(c)
+        assert device_commands.validate_args("call_brief", c["brief"]) == c["brief"]
 
 
 def test_device_stream_golden_uses_known_tools() -> None:

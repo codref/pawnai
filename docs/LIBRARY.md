@@ -275,6 +275,28 @@ API (`pawn_server/core/player_api.py`, `/v1/portal/player`): `GET ""`,
 shuffle|repeat`; a stale `rev` is 409), `POST /control {op}`, `POST /claim`,
 `POST /report`, `GET /stream` (SSE `state`).
 
+### Devices that follow the queue
+
+The Android app is a full player on the same queue, with its own device token
+(`pawn_server/core/device_player_api.py`):
+
+- `GET /v1/devices/{id}/player`, `POST …/player/queue|control|claim|report` and
+  `GET …/player/stream` mirror the portal routes; the client id is
+  `device:{id}`. `queue` also takes `claim: true` (take the queue over in the
+  same step, so the previous holder never starts what is meant for this device)
+  and `position_s` (where a `replace` starts).
+- While its stream is open a device **follows** the queue: pause, jump, append
+  and "Play here" reach it through the state, and the server sends it no
+  `media_*` commands for them. When the stream closes, commands are used again.
+- `POST …/media/resolve` with `share: false` answers without touching the
+  shared queue; `POST …/media/sign {item_ids}` gives fresh links for tracks the
+  device already knows.
+- `GET …/media/groups?by=album|artist|show` lists albums, artists and podcast
+  shows; `GET …/media/items?by=&group=` opens one. `sort` is
+  `saved|title|artist|played`.
+- `…/media/playlists` has the playlist routes below. `GET|POST …/media/liked`
+  reads and toggles likes, kept in an ordinary playlist named **Liked**.
+
 ## Playlists
 
 A playlist is an ordered list of items, kept in the database only
@@ -353,16 +375,17 @@ Anything in the library with audio plays on a voice assistant
 ### Browsing from devices
 
 An assistant can show the library as well as play it. These routes are
-read-only: uploads, collections, tags and archive stay in the portal. Both
-take the device token (or the shared one).
+read-only: uploads, collections, tags and archive stay in the portal
+(playlists and likes can be edited, see above). Both take the device token (or the shared one).
 
 - `GET /v1/devices/{id}/media/library` → `{collections, shelves, resume,
-  playlists}`. `playlists` are `[{id, name, color, count, seconds}]`.
+  playlists}`. `playlists` are `[{id, name, color, count, seconds,
+  cover_url?}]`.
   `collections` are `[{name, color, count, seconds}]` in the portal's order,
   counting playable items only; empty ones are left out. `shelves` is
-  `{listen, music}`, each with `{count, seconds}`. `resume` holds up to five
+  `{listen, music, podcasts}`, each with `{count, seconds}`. `resume` holds up to five
   items started and not finished, latest first.
-- `GET /v1/devices/{id}/media/items?collection=|playlist=|shelf=listen|music|q=&limit=&offset=`
+- `GET /v1/devices/{id}/media/items?collection=|playlist=|shelf=listen|music|podcasts|q=|by=&group=&sort=&limit=&offset=`
   → `{items, total}`.
   - A collection keeps its track order and includes articles not narrated
     yet.
@@ -370,8 +393,9 @@ take the device token (or the shared one).
   - With no filter you get everything with audio, newest first. `limit` is
     at most 100.
 - **Entries** are the queue entries of `resolve` (`item_id, title, kind,
-  url, collection?, artist?, seconds?, start_s?`) plus `ready`,
-  `position_s`, `played_at` and `saved_at`. `url` is there only when
+  url, collection?, artist?, album?, podcast?, cover_url?, seconds?,
+  start_s?`) plus `ready`, `position_s`, `played_at`, `saved_at` and an
+  episode's `chapters`. `url` is there only when
   `ready`. An entry that isn't ready (an article with no narration yet)
   carries `narration_status` and is played through `media/resolve
   {item_id}`, which narrates it and queues it when it's done.

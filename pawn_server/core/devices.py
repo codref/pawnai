@@ -73,13 +73,19 @@ def _clean_categories(raw: Optional[Iterable[Any]]) -> list[str]:
     return out
 
 
+#: What a device can do by itself, next to the tools it runs for the server.
+#: ``local_alerts``: it rings reminders and call briefings from its own alarms
+#: (docs/PHONE_BRIDGE.md#alerts), so the server lets it go first.
+CAPABILITY_FLAGS = ("local_alerts",)
+
+
 def _clean_capabilities(raw: Optional[Iterable[Any]]) -> list[str]:
     from pawn_server.core.device_commands import TOOLS  # noqa: PLC0415
 
     out: list[str] = []
     for item in raw or []:
         name = str(item or "").strip().lower()
-        if name in TOOLS and name not in out:
+        if (name in TOOLS or name in CAPABILITY_FLAGS) and name not in out:
             out.append(name)
     return out
 
