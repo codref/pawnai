@@ -116,6 +116,15 @@ def test_shuffle_keeps_the_current_track_and_restores(env: SimpleNamespace) -> N
     assert _queued(back) == list("abcdef") and back["index"] == 1
 
 
+def test_shuffling_a_new_queue_starts_with_the_chosen_track(env: SimpleNamespace) -> None:
+    ids = [_track(env, n)["id"] for n in "abcdef"]
+    player.edit(env.cfg, "shuffle", value="on")
+    st = player.edit(env.cfg, "replace", item_ids=ids, index=3)
+    assert _queued(st)[0] == "d" and st["index"] == 0 and sorted(_queued(st)) == list("abcdef")
+    back = player.edit(env.cfg, "shuffle", value="off")
+    assert _queued(back) == list("abcdef") and back["index"] == 3
+
+
 def test_takeover_and_reports(env: SimpleNamespace) -> None:
     a, b = _track(env, "a"), _track(env, "b")
     st = player.edit(env.cfg, "replace", item_ids=[a["id"], b["id"]], play=True, by="one")

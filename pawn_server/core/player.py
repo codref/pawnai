@@ -241,13 +241,15 @@ def _new_entries(db: Any, item_ids: Iterable[str]) -> list[dict[str, str]]:
     return [{"key": _key(), "item_id": i} for i in ids]
 
 
-def _shuffle(row: PlayerQueue, on: bool) -> None:
+def _shuffle(row: PlayerQueue, on: bool, *, fresh: bool = False) -> None:
+    """What was already heard stays in front. ``fresh``: nothing was (a new
+    queue), so the current track goes first and all the others follow."""
     entries = list(row.entries or [])
     if on:
         row.original = [e["key"] for e in entries]
         at = _index(entries, row.current_key)
-        head = entries[: at + 1]
-        tail = entries[at + 1 :]
+        head = entries[at : at + 1] if fresh else entries[: at + 1]
+        tail = [e for e in entries if e not in head]
         random.shuffle(tail)
         row.entries = head + tail
     elif row.original:
@@ -301,7 +303,7 @@ def edit(
             row.position_s = max(0.0, float(position_s or 0.0)) if fresh else 0.0
             row.state = "playing" if play and fresh else "paused"
             if row.shuffle and fresh:
-                _shuffle(row, True)
+                _shuffle(row, True, fresh=True)
             transport = True
         elif op in ("add", "next"):
             fresh = _new_entries(db, item_ids)

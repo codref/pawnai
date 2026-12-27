@@ -249,7 +249,8 @@ elsewhere.
   adjustable. Narrow screens get a bottom bar and a full-height sheet.
 - **Queue**: double-click or **Play** replaces it; **Play next** and **Add to
   queue** extend it. Drag rows to reorder, remove them, clear what has played,
-  or save the queue as a playlist. Shuffle, repeat off / all / one.
+  or save the queue as a playlist. Shuffle (a new queue starts with the chosen
+  track, then all the others in random order), repeat off / all / one.
 - **Keys** while the Deck has focus: `space` play/pause, `←/→` seek 10 s,
   `shift ←/→` previous/next track, `↑/↓` move in the queue, `enter` play,
   `delete` remove, `esc` collapse. The system's media keys work too.
