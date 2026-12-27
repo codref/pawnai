@@ -1118,6 +1118,12 @@ app.include_router(
 )
 
 
+# Live insights (/v1/pawn/live) — cards for the desktop assistant during a recording.
+from pawn_server.core.live_api import build_router as _build_live_router  # noqa: E402
+
+app.include_router(_build_live_router(_get_cfg, _require_token))
+
+
 @app.get("/health", include_in_schema=True)
 async def health() -> dict:
     """Liveness probe. No authentication required."""

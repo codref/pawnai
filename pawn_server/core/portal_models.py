@@ -354,6 +354,27 @@ class PortalDrop(Base):
     remind_tries: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
 
+class EventAlert(Base):
+    """What was already done before a planner event (``event_alerts.py``)."""
+
+    __tablename__ = "event_alerts"
+    __table_args__ = (UniqueConstraint("event_id", "start", "kind", name="uq_event_alerts_once"),)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    event_id: Mapped[str] = mapped_column(String, nullable=False)
+    # The event's local start as written in the note: a moved event is a new alert.
+    start: Mapped[str] = mapped_column(String, nullable=False)
+    # prep | ping
+    kind: Mapped[str] = mapped_column(String, nullable=False)
+    # working | pending (try again) | done | failed
+    state: Mapped[str] = mapped_column(String, nullable=False, default="working")
+    # prep | assistant | phone
+    channel: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    tries: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
 class PortalFileTags(Base):
     """Tags for vault files whose body Pawn can't or shouldn't rewrite."""
 
@@ -544,6 +565,7 @@ PORTAL_TABLES = [
     PortalBoardShift.__table__,
     PortalBoardRead.__table__,
     PortalDrop.__table__,
+    EventAlert.__table__,
     PortalFileTags.__table__,
     PortalFileIndex.__table__,
     PortalDocEdit.__table__,

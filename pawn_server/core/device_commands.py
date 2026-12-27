@@ -98,6 +98,13 @@ TOOLS: dict[str, ToolSpec] = {
         max_len=120,
         summary="approve full voice access for another assistant (confirmed on the phone)",
     ),
+    # A call is coming (docs/PLANNER.md "Call alerts"): briefing card and one spoken line.
+    "call_brief": ToolSpec(
+        "call_brief",
+        action=False,
+        json_args=True,
+        summary="show the briefing of a call that starts soon on the assistant",
+    ),
     # Media (docs/LIBRARY.md#voice-playback): play library audio on an assistant.
     "media_play": ToolSpec(
         "media_play",
@@ -594,7 +601,46 @@ def _validate_media_control(raw: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+_BRIEF_LISTS = {"attendees": 40, "topics": 12, "commitments": 12}
+_BRIEF_TEXTS = {"event_id": 200, "start": 40, "end": 40, "prep": 6000}
+
+
+def _validate_call_brief(raw: dict[str, Any]) -> dict[str, Any]:
+    """``call_brief`` args: ``{title, start, event_id?, end?, minutes?,
+    attendees?, topics?, commitments?, prep?, join_url?}``.
+
+    Texts are cut rather than refused: a long prep must not cost the ping."""
+    known = {"title", "minutes", "join_url", *_BRIEF_LISTS, *_BRIEF_TEXTS}
+    unknown = sorted(set(raw) - known)
+    if unknown:
+        raise CommandError(f"Unexpected args for call_brief: {', '.join(unknown)}")
+    title, start = str(raw.get("title") or "").strip(), str(raw.get("start") or "").strip()
+    if not title or not start:
+        raise CommandError("call_brief needs title and start")
+    try:
+        minutes = max(0, int(raw.get("minutes") or 0))
+    except (TypeError, ValueError) as exc:
+        raise CommandError("minutes must be a number") from exc
+    out: dict[str, Any] = {"title": title[:300], "minutes": minutes}
+    for key, limit in _BRIEF_TEXTS.items():
+        text = str(raw.get(key) or "").strip()
+        if text:
+            out[key] = text[:limit]
+    for key, limit in _BRIEF_LISTS.items():
+        value = raw.get(key) or []
+        if not isinstance(value, list):
+            raise CommandError(f"{key} must be a list")
+        items = [str(v).strip()[:300] for v in value if str(v).strip()][:limit]
+        if items:
+            out[key] = items
+    url = str(raw.get("join_url") or "").strip()
+    if re.match(r"^https?://", url) and len(url) <= 2000:
+        out["join_url"] = url
+    return out
+
+
 _JSON_VALIDATORS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    "call_brief": _validate_call_brief,
     "media_play": _validate_media_play,
     "media_control": _validate_media_control,
     "browse_read": _validate_browse_read,

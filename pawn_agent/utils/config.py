@@ -691,10 +691,26 @@ class SessionsConfig(BaseModel):
     purge_interval_seconds: int = 3600
 
 
+class PlannerAlertsConfig(BaseModel):
+    """``planner.alerts`` — prep and a ping before each timed event."""
+
+    enabled: bool = True
+    # Write ``## Prep`` this long before the start when it is missing. This is
+    # one agent run per event; 0 turns it off and keeps the ping.
+    prep_minutes: int = Field(default=30, ge=0, le=240)
+    # Ping this long before the start (starred events use their focus_before).
+    ping_minutes: int = Field(default=10, ge=1, le=120)
+    # all timed events | people (with attendees, or starred) | starred
+    only: Literal["all", "people", "starred"] = "all"
+    # Seconds between checks (0 disables the loop).
+    interval_seconds: int = Field(default=60, ge=0, le=600)
+
+
 class PlannerConfig(BaseModel):
     """``planner:`` — day view event atoms (Outlook clip / manual)."""
 
     events_dir: str = "{agent_root}/Events"
+    alerts: PlannerAlertsConfig = Field(default_factory=PlannerAlertsConfig)
 
 
 class OutlookConnectorConfig(BaseModel):

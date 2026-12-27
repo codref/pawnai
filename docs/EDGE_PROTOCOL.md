@@ -236,6 +236,27 @@ talking. It returns at once. In the background, for each part:
 `parts` lists what was started. Unknown parts, and parts already warming, are
 left out.
 
+## Live insights: `POST /v1/pawn/live/insights`
+
+The desktop assistant calls this about once a minute while it records
+(`pawn_server/core/live_api.py`). Golden file: `contracts/live/insights.json`.
+
+```json
+{"text": "newest transcript", "summary": "running summary from the last answer",
+ "shown": ["cards already on screen"], "event_id": "", "language": "it"}
+→ {"summary": "…", "topics": ["budget"], "model": "…", "ms": 2100,
+   "cards": [{"kind": "question|affirmation|commitment", "text": "…", "why": "…", "quote": "…"}]}
+```
+
+- One call to the background model (`background_model`): no agent, no tools,
+  nothing stored. The client keeps the summary and sends it back.
+- 0 to 2 cards. A card is dropped when its quote is not in `text`, or when it
+  repeats one in `shown`.
+- With `event_id` the model also sees the event's prep and the open commitments
+  of its attendees, read at most every 10 minutes.
+- **422** without text, **503** without a background model, **502** when the
+  model fails, **404** on an older server.
+
 ## Speech
 
 There is no edge endpoint for speech. The assistant uses the existing

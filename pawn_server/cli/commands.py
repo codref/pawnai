@@ -1625,6 +1625,10 @@ def serve(
         from pawn_server.core.drops import run_reminders_loop  # noqa: PLC0415
 
         reminders_task = asyncio.create_task(run_reminders_loop(cfg))
+        # Planner events: write the prep, then ping the user before each call.
+        from pawn_server.core.event_alerts import run_event_alerts_loop  # noqa: PLC0415
+
+        alerts_task = asyncio.create_task(run_event_alerts_loop(cfg, shared_registry))
         # Library playback: narrate articles a device asked to play, then send them.
         from pawn_server.core.media import run_media_loop  # noqa: PLC0415
 
@@ -1643,6 +1647,7 @@ def serve(
             index_task,
             drops_task,
             reminders_task,
+            alerts_task,
             media_task,
             effects_task,
             trash_task,

@@ -15,6 +15,7 @@ from uuid import uuid4
 
 from pawn_agent.tools.drops_impl import _tz, drops_root
 from pawn_core.vault import dump_frontmatter, parse_frontmatter
+from pawn_server.core import assistant_delivery as delivery
 
 REJECTED = "rejected"
 
@@ -598,8 +599,6 @@ async def run_drops_loop(cfg: Any) -> None:
 # the phone channels of ``notify.py`` (ntfy / Matrix). See docs/QUICK_DROP.md.
 
 REMIND_MAX_TRIES = 3
-REMIND_ACK_WAIT_S = 15.0
-REMIND_FRESH_S = 600.0
 REMIND_LATE = timedelta(minutes=10)
 REMIND_TITLE = {"it": "Promemoria", "en": "Reminder"}
 
@@ -647,70 +646,20 @@ def _reminder_text(cfg: Any, store: Any, row: Any, now: datetime) -> tuple[str, 
 
 def _pick_assistant(cfg: Any, row: Any) -> Optional[Any]:
     """A fresh assistant that can show ``notify``: the capturing one first."""
-    from sqlalchemy import select  # noqa: PLC0415
-
-    from pawn_agent.utils.db import Device  # noqa: PLC0415
-    from pawn_server.core import device_commands as dc  # noqa: PLC0415
-
-    with _db(cfg.db_dsn) as db:
-        rows = list(db.scalars(select(Device)).all())
-        for r in rows:
-            db.expunge(r)
-    able = [r for r in rows if "notify" in (r.capabilities or [])]
-    now = dc._now()
-    fresh = [r for r in able if dc._is_fresh(r, REMIND_FRESH_S, now)]
-    for r in fresh:
-        if row.remind_device and r.id == row.remind_device:
-            return r
-    desktops = [r for r in fresh if (r.kind or "phone") == "desktop"]
-    return dc.pick_auto(desktops, tool="notify", fresh_s=REMIND_FRESH_S) if desktops else None
+    return delivery.pick_assistant(cfg, "notify", prefer=row.remind_device)
 
 
 def _to_assistant(
     cfg: Any, row: Any, title: str, text: str, sleep: Callable[[float], None]
 ) -> bool:
     """Queue ``notify`` on an assistant and wait until it takes it."""
-    from pawn_server.core import device_commands as dc  # noqa: PLC0415
-
     target = _pick_assistant(cfg, row)
     if target is None:
         return False
-    try:
-        _dev, command_id, push_error = dc.queue_command(
-            cfg.db_dsn,
-            "notify",
-            {"title": title, "text": text[:500]},
-            device=target.id,
-            ttl_s=REMIND_ACK_WAIT_S + 30,
-        )
-    except dc.CommandError as exc:
-        logger.info("reminder %s: assistant %s refused: %s", row.id, target.id, exc)
-        return False
-    if push_error:
-        logger.info("reminder %s: push to %s failed: %s", row.id, target.id, push_error)
-    waited = 0.0
-    while waited < REMIND_ACK_WAIT_S:
-        view = dc.get_command(cfg.db_dsn, command_id) or {}
-        status = view.get("status")
-        if status in ("delivered", "ok"):
-            return True
-        if status in ("error", "denied", "expired"):
-            return False
-        sleep(1.0)
-        waited += 1.0
-    # Withdraw it before falling back to the phone, or an assistant that
-    # reconnects would alert a second time. If one took it just now, it is done.
-    if dc.withdraw_command(cfg.db_dsn, command_id):
-        return False
-    return (dc.get_command(cfg.db_dsn, command_id) or {}).get("status") in ("delivered", "ok")
-
-
-def _phone_channels(cfg: Any) -> bool:
-    notify_cfg = getattr(getattr(cfg, "coworker", None), "notify", None)
-    ntfy = bool(getattr(notify_cfg, "ntfy_url", "") and getattr(notify_cfg, "topic", ""))
-    target = getattr(getattr(cfg, "coworker", None), "matrix_target", None) or "matrix"
-    matrix = bool(getattr(cfg, "queue_producers", None)) and target in (cfg.queue_producers or {})
-    return ntfy or matrix
+    args = {"title": title, "text": text[:500]}
+    return delivery.send_to_assistant(
+        cfg, target, "notify", args, label=f"reminder {row.id}", sleep=sleep
+    )
 
 
 def deliver_reminder(
@@ -736,18 +685,14 @@ def deliver_reminder(
     channel = ""
     if _to_assistant(cfg, row, title, text, sleep):
         channel = "assistant"
-    elif _phone_channels(cfg) or phone is not None:
+    elif delivery.phone_channels(cfg) or phone is not None:
         try:
             if phone is not None:
                 phone(cfg, kind="reminder", text=f"{title}: {text}", link=row.note_key or "")
             else:
-                from pawn_server.core.notify import notify  # noqa: PLC0415
-
-                sent = asyncio.run(
-                    notify(cfg, kind="reminder", text=f"{title}: {text}", link=row.note_key or "")
+                delivery.send_to_phone(
+                    cfg, kind="reminder", text=f"{title}: {text}", link=row.note_key or ""
                 )
-                if not sent:  # notify() records channel errors instead of raising
-                    raise RuntimeError("no phone channel took it")
             channel = "phone"
         except Exception as exc:  # noqa: BLE001
             logger.warning("reminder %s: phone notify failed: %s", drop_id, exc)
@@ -756,7 +701,7 @@ def deliver_reminder(
         if channel:
             live.remind_state = "fired"
             live.fired_at = stamp
-        elif not _phone_channels(cfg) and phone is None:
+        elif not delivery.phone_channels(cfg) and phone is None:
             live.remind_state = "pending"  # nobody to tell yet: wait for an assistant
         else:
             live.remind_tries = int(live.remind_tries or 0) + 1

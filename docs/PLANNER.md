@@ -50,6 +50,12 @@ Config:
 ```yaml
 planner:
   events_dir: "{agent_root}/Events"
+  alerts:                 # see "Call alerts"
+    enabled: true
+    prep_minutes: 30      # write ## Prep this long before (0: never)
+    ping_minutes: 10      # ping this long before
+    only: all             # all | people | starred
+    interval_seconds: 60  # seconds between checks (0 disables the loop)
 ```
 
 Upsert is idempotent on `fingerprint`. Preference order: specific
@@ -74,6 +80,29 @@ ignored so unrelated clips do not collapse into one note. Updating
 
 Capture target `kind: event` on `POST /v1/captures` also upserts an event
 (title/start/end + snippet body).
+
+## Call alerts
+
+`pawn-server serve` runs the `event_alerts` loop
+(`pawn_server/core/event_alerts.py`). For every timed event it does two things,
+each once:
+
+1. **Prep**, `prep_minutes` before the start: when the note has no `## Prep`,
+   it queues the same `meeting_prep` job as the Prep button. That is one agent
+   run per event; set `prep_minutes: 0` or narrow `only` to spend less.
+2. **Ping**, `ping_minutes` before the start: a briefing goes to a desktop
+   assistant as the `call_brief` command (title, people, topics, open
+   commitments, prep, join link). An assistant without `call_brief` gets a plain
+   `notify`, and when no desktop answers the phone is notified
+   (`coworker.notify`). A prep that is not ready does not hold the ping.
+
+Starred events use their own prep minutes (`focus_before`) for the ping.
+All-day, untimed, cancelled and declined events are skipped. `only: people`
+keeps events with attendees plus starred ones; `only: starred` keeps starred
+ones.
+
+The `event_alerts` table (migration `0065`) has one row per event, start and
+kind, so a restart never pings twice and a moved event is announced again.
 
 ## Portal Day view
 

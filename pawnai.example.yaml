@@ -309,6 +309,13 @@ diarize_queue:
     command: run
     prompt: Analyze this conversation.
 
+# Calendar events and call alerts (docs/PLANNER.md).
+# planner:
+#   alerts:
+#     enabled: true
+#     prep_minutes: 30      # write ## Prep this long before (0: never)
+#     ping_minutes: 10      # ping the assistant (else the phone)
+#     only: all             # all | people | starred
 coworker:
   enabled: false
   goals_path: Goals.md
