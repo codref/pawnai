@@ -16,7 +16,7 @@ import re
 import time
 import unicodedata
 from collections.abc import Callable
-from typing import Any, Optional
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
