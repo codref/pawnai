@@ -1,7 +1,7 @@
 """Call alerts: what was already done before each planner event.
 
-Revision ID: 0065
-Revises: 0064
+Revision ID: 0066
+Revises: 0065
 Create Date: 2026-12-27
 
 ``event_alerts``: one row per event, start time and kind (prep | ping), written
@@ -16,8 +16,8 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0065"
-down_revision: Union[str, None] = "0064"
+revision: str = "0066"
+down_revision: Union[str, None] = "0065"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

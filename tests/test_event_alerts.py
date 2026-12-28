@@ -197,8 +197,8 @@ def test_migration_matches_the_model(tmp_path: Path) -> None:
     from alembic.migration import MigrationContext
     from alembic.operations import Operations
 
-    path = Path(__file__).resolve().parents[1] / "migrations/versions/0065_event_alerts.py"
-    spec = importlib.util.spec_from_file_location("m0065", path)
+    path = Path(__file__).resolve().parents[1] / "migrations/versions/0066_event_alerts.py"
+    spec = importlib.util.spec_from_file_location("m0066", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     engine = sa.create_engine(f"sqlite:///{tmp_path / 'm.db'}")

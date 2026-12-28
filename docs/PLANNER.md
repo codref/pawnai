@@ -101,7 +101,7 @@ All-day, untimed, cancelled and declined events are skipped. `only: people`
 keeps events with attendees plus starred ones; `only: starred` keeps starred
 ones.
 
-The `event_alerts` table (migration `0065`) has one row per event, start and
+The `event_alerts` table (migration `0066`) has one row per event, start and
 kind, so a restart never pings twice and a moved event is announced again.
 
 ## Portal Day view
