@@ -27,6 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Text, cast, delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
+from pawn_agent.core.quality import SYSTEM_PREFIX, is_system_chat
 from pawn_core.database import _get_session
 from pawn_core.vault import (
     VaultConflict,
@@ -41,7 +42,14 @@ from pawn_core.vault import (
     normalize_vault_key,
     parse_frontmatter,
 )
-from pawn_server.core import file_index, note_meta, note_store, portal_styles, shares
+from pawn_server.core import (
+    file_index,
+    note_meta,
+    note_store,
+    portal_styles,
+    quality_api,
+    shares,
+)
 from pawn_server.core.chat_resources import chat_resources, resource_count
 from pawn_server.core.portal_models import (
     PortalAnnotation,
@@ -298,6 +306,20 @@ def _messages_out(db: Session, msgs: list[PortalMessage]) -> list[dict[str, Any]
         if not item["model"] and item["role"] == "assistant" and item["run_id"]:
             item["model"] = run_models.get(item["run_id"]) or None
     return out
+
+
+# System chats (one per quality issue) are listed by the quality API only.
+_NOT_SYSTEM = PortalChat.id.not_like(f"{SYSTEM_PREFIX}%")
+
+
+def _with_marks(cfg: Any, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Add ``flag`` to answers the user flagged or a quality check caught."""
+    answers = [(r["id"], r["run_id"]) for r in rows if r["role"] == "assistant"]
+    found = quality_api.marks(cfg, answers) if answers else {}
+    for row in rows:
+        if row["id"] in found:
+            row["flag"] = found[row["id"]]
+    return rows
 
 
 def _folder_out(folder: PortalChatFolder) -> dict[str, Any]:
@@ -1625,7 +1647,7 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
         if sort not in CHAT_SORTS:
             raise HTTPException(status_code=422, detail=f"sort must be one of {CHAT_SORTS}")
         with _get_session(cfg.db_dsn) as db:
-            stmt = select(PortalChat).where(PortalChat.archived == archived)
+            stmt = select(PortalChat).where(PortalChat.archived == archived, _NOT_SYSTEM)
             if folder_id:
                 stmt = stmt.where(PortalChat.folder_id == folder_id)
             elif unfiled:
@@ -1679,7 +1701,7 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
             msgs = _messages(db, chat_id, archived=include_archived)
             side = list(db.scalars(select(PortalChat).where(PortalChat.parent_chat_id == chat_id)))
             out = _chat_out(chat, message_count=len(msgs))
-            out["messages"] = _messages_out(db, msgs)
+            out["messages"] = _with_marks(cfg, _messages_out(db, msgs))
             out.update(_archive_state(db, chat_id))
             out["side_chats"] = [_chat_out(c) for c in side]
             out["pulse_count"] = _pulse_count(db, chat)
@@ -1721,7 +1743,7 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
             chat = _get_chat(db, chat_id)
             msgs = [m for m in _messages(db, chat_id) if m.seq > after_seq]
             return {
-                "data": _messages_out(db, msgs),
+                "data": _with_marks(cfg, _messages_out(db, msgs)),
                 "last_message_at": _iso(chat.last_message_at),
             }
 
@@ -1763,6 +1785,9 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
             with _get_session(cfg.db_dsn) as db:
                 chat = _get_chat(db, chat_id)
                 key = chat.conversation_key
+                message_ids.extend(
+                    db.scalars(select(PortalMessage.id).where(PortalMessage.chat_id == chat_id))
+                )
                 db.execute(delete(PortalMessage).where(PortalMessage.chat_id == chat_id))
                 db.execute(
                     update(PortalChat)
@@ -1779,8 +1804,13 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
                 portal_styles.drop_entry_style(db, "chat", chat_id)
                 return key
 
+        message_ids: list[str] = []
         key = await asyncio.to_thread(_drop)
         await asyncio.to_thread(shares.revoke_source, cfg, "chat", chat_id)
+        try:
+            await asyncio.to_thread(quality_api.forget_chat, cfg, key, message_ids)
+        except Exception as exc:  # noqa: BLE001 - the chat itself is gone
+            logger.warning("quality evidence of %s not deleted: %s", chat_id, exc)
         try:
             await get_sallm_registry().reset(key, cfg.db_dsn)
         except Exception:  # noqa: BLE001 - mirror is gone; sallm cleanup is best effort
@@ -1831,7 +1861,12 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
             if origin and origin.get("kind") == "item_task"
             else None
         )
-        if count == 0 and origin and not board and not item_task:
+        if is_system_chat(chat_id):
+            await asyncio.to_thread(quality_api.refuse_remote_model, cfg, body.model)
+            if count == 0:
+                evidence = await asyncio.to_thread(quality_api.context_text, cfg, chat_id)
+                selection = selection or evidence
+        elif count == 0 and origin and not board and not item_task:
             # First turn of a side chat: ground it in what it was spawned from.
             quote, origin_notes = await asyncio.to_thread(
                 _origin_context, _quote_unless_in(origin, body.message), cfg
@@ -1955,7 +1990,7 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
             counts = dict(
                 db.execute(
                     select(PortalChat.folder_id, func.count())
-                    .where(PortalChat.archived.is_(False))
+                    .where(PortalChat.archived.is_(False), _NOT_SYSTEM)
                     .group_by(PortalChat.folder_id)
                 ).all()
             )

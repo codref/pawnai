@@ -1,6 +1,7 @@
 // In-browser mock of the portal API, enabled with VITE_PAWN_MOCK=1.
 // State lives in memory only; a reload starts from the seed data again.
 
+import { MockQuality } from "./mockQuality";
 import { applyByteRange, silentWav, wavBlob } from "@/lib/wav";
 import { frontFromYaml, frontYaml, noteName, splitHead } from "@/lib/noteText";
 import { MockBrainmap, mockObservationId } from "./mockBrainmap";
@@ -14,6 +15,11 @@ import { MockShares } from "./mockShares";
 import { MockTrail } from "./mockTrail";
 import { GRADIENT_KEYS as MOCK_GRADIENTS, SWATCH_KEYS as MOCK_SWATCHES } from "@/lib/palette";
 import {
+  type AnswerFlag,
+  type FlagReason,
+  type QualityIssue,
+  type QualityIssueDetail,
+  type QualityStatus,
   HttpError,
   type LearnedFact,
   type OwnSpace,
@@ -621,6 +627,7 @@ function mockLibraryItem(
 
 export class MockApi implements PortalApi {
   readonly mock = true;
+  private quality = new MockQuality();
   private chats = new Map<string, Chat>();
   private messages = new Map<string, Message[]>();
   private folders = new Map<string, Folder>();
@@ -1059,7 +1066,7 @@ export class MockApi implements PortalApi {
 
   async listChats(p: ChatListParams = {}): Promise<Chat[]> {
     await sleep(60);
-    let list = [...this.chats.values()].filter((c) => c.archived === Boolean(p.archived));
+    let list = [...this.chats.values()].filter((c) => c.archived === Boolean(p.archived) && c.origin?.kind !== "quality");
     if (p.folder_id) list = list.filter((c) => c.folder_id === p.folder_id);
     else if (p.unfiled) list = list.filter((c) => !c.folder_id);
     if (p.pinned !== undefined) list = list.filter((c) => c.pinned === p.pinned);
@@ -1097,7 +1104,7 @@ export class MockApi implements PortalApi {
       ...c,
       ...this.archiveState(id),
       message_count: msgs.length,
-      messages: msgs.map((m) => ({ ...m, archived: !!m.archived, context: { ...m.context } })),
+      messages: msgs.map((m) => ({ ...m, archived: !!m.archived, context: { ...m.context }, flag: this.quality.mark(m.id) })),
       side_chats: [...this.chats.values()].filter((x) => x.parent_chat_id === id),
       pulse_count: this.pulses.count(c.conversation_key),
       resource_count: this.resourcesOf(id).filter((r) => !r.deleted).length,
@@ -1167,6 +1174,67 @@ export class MockApi implements PortalApi {
       }
     }
     return [...byKey.values()].sort((a, b) => (b.last_at ?? "").localeCompare(a.last_at ?? ""));
+  }
+
+  async qualityIssues(): Promise<{ data: QualityIssue[]; unseen: number }> {
+    await sleep(40);
+    return this.quality.list();
+  }
+
+  async qualityIssue(id: string): Promise<QualityIssueDetail> {
+    await sleep(40);
+    return this.quality.detail(id);
+  }
+
+  async openQualityIssue(id: string): Promise<{ chat_id: string }> {
+    const it = this.quality.open(id);
+    if (!this.chats.has(it.chat_id)) {
+      const now = new Date().toISOString();
+      this.chats.set(it.chat_id, {
+        id: it.chat_id,
+        conversation_key: `chat:${it.chat_id}`,
+        title: it.title,
+        folder_id: null,
+        position: 0,
+        tags: [],
+        pinned: false,
+        archived: false,
+        parent_chat_id: null,
+        fork_from_message_id: null,
+        origin: { kind: "quality", ref: it.id },
+        last_message_at: null,
+        created_at: now,
+        updated_at: now,
+      } as Chat);
+      this.messages.set(it.chat_id, []);
+    }
+    return { chat_id: it.chat_id };
+  }
+
+  async setQualityStatus(id: string, status: QualityStatus): Promise<QualityIssue> {
+    return this.quality.status(id, status);
+  }
+
+  async mergeQualityIssue(id: string, into: string): Promise<QualityIssue> {
+    return this.quality.merge(id, into);
+  }
+
+  async qualityBrief(id: string): Promise<string> {
+    return `# ${this.quality.detail(id).title}\n`;
+  }
+
+  async flagAnswer(
+    messageId: string,
+    body: { reason?: FlagReason | null; note?: string | null } = {},
+  ): Promise<AnswerFlag> {
+    await sleep(40);
+    const chatId = [...this.messages].find(([, ms]) => ms.some((m) => m.id === messageId))?.[0] ?? "";
+    const title = this.chats.get(chatId)?.title ?? "";
+    return this.quality.flag(messageId, { id: chatId, title }, body.reason ?? null, body.note?.trim() || null);
+  }
+
+  async unflagAnswer(messageId: string): Promise<AnswerFlag | null> {
+    return this.quality.unflag(messageId);
   }
 
   async chatResources(id: string): Promise<ChatResource[]> {
@@ -1446,7 +1514,7 @@ export class MockApi implements PortalApi {
     await sleep(40);
     const counts = new Map<string | null, number>();
     for (const c of this.chats.values()) {
-      if (c.archived) continue;
+      if (c.archived || c.origin?.kind === "quality") continue;
       counts.set(c.folder_id, (counts.get(c.folder_id) ?? 0) + 1);
     }
     const tree = (parent: string | null): FolderNode[] =>

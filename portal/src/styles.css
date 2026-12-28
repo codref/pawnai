@@ -426,6 +426,14 @@ body.pawn-skin-cyberpunk.body--dark .tag-dots > .tag-dot {
     linear-gradient(135deg, transparent 45%, var(--pawn-muted) 45% 55%, transparent 55%);
 }
 
+/* Flags and faults (docs/QUALITY.md): readable as text on both page colours. */
+body {
+  --pawn-fault: #c10015;
+}
+body.body--dark {
+  --pawn-fault: #ff6b72;
+}
+
 /* Cyberpunk skin. Layout and type scale stay put; tokens, rules, and the
    busy-tab mark change. Bright cyan is a rule, not a button fill. */
 body.pawn-skin-cyberpunk {

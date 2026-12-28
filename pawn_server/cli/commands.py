@@ -90,6 +90,10 @@ from pawn_server.cli.library_commands import library_app  # noqa: E402
 
 app.add_typer(library_app, name="library")
 
+from pawn_server.cli.quality_commands import quality_app  # noqa: E402
+
+app.add_typer(quality_app, name="quality")
+
 
 def _pulse_cfg(config: Optional[str]) -> Any:
     from pawn_agent.utils.config import load_config  # noqa: PLC0415

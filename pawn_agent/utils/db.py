@@ -115,6 +115,71 @@ class AgentRunWrite(_Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
 
+class QualityTurn(_Base):
+    """Evidence of one agent turn (``pawn_agent/core/quality``, migration 0065)."""
+
+    __tablename__ = "quality_turns"
+
+    run_id: Mapped[str] = mapped_column(String, primary_key=True)
+    conversation: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
+    source: Mapped[str] = mapped_column(String, nullable=False, default="other")
+    model: Mapped[str] = mapped_column(String, nullable=False, default="")
+    skill: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    prompt: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    answer: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    stopped: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Raw replies, nudges and tool calls with their output (trimmed).
+    steps: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    # Fingerprints of the checks that fired.
+    checks: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    # Code versions and harness settings of the turn.
+    info: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+
+
+class QualityIssue(_Base):
+    """One kind of failure, however often it happens; shown as a System chat."""
+
+    __tablename__ = "quality_issues"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    # "{check}:{key}", or "user:{flag id}" for one only the user saw.
+    fingerprint: Mapped[str] = mapped_column(String, nullable=False, unique=True)
+    # Fingerprints of issues merged into this one.
+    aliases: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    title: Mapped[str] = mapped_column(String, nullable=False)
+    # open | fixed | dismissed
+    status: Mapped[str] = mapped_column(String, nullable=False, default="open", index=True)
+    count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    models: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    # Came back after it was marked fixed.
+    regressed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    first_seen: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    last_seen: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    seen_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    closed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    closed_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+class QualityFlag(_Base):
+    """A turn that belongs to an issue, found by a check or flagged by the user."""
+
+    __tablename__ = "quality_flags"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    issue_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    run_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
+    # The flagged portal message (user flags only).
+    message_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
+    # broken | wrong | undone | tool | other
+    reason: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # check | portal | slash
+    surface: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
 class AgentMemoryLog(_Base):
     """One change to ``About me.md`` made by the agent (``core/about_me.py``).
 

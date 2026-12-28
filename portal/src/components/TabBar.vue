@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { systemIssueId } from "@/lib/flag";
 import { isEncryptedKey } from "@/lib/noteText";
 import { useSharesStore } from "@/stores/shares";
 import { openShare } from "@/lib/share";
@@ -66,6 +67,7 @@ function icon(tab: Tab): string {
   const custom = tabStyle(tab)?.icon;
   if (custom) return custom;
   if (tab.kind === "chat") {
+    if (systemIssueId(tab.ref)) return "bug_report";
     const c = chats.byId.get(tab.ref);
     return c?.origin && !c.origin.promoted ? "question_answer" : "forum";
   }

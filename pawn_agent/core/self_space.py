@@ -276,6 +276,7 @@ def day_material(cfg: Any, *, since: datetime, max_chars: int = 14000) -> str:
     """
     from sqlalchemy import select  # noqa: PLC0415
 
+    from pawn_agent.core.quality import SYSTEM_PREFIX  # noqa: PLC0415
     from pawn_agent.core.turn_guard import own_words  # noqa: PLC0415
     from pawn_agent.utils.db import SessionAnalysis  # noqa: PLC0415
     from pawn_server.core.portal_models import PortalChat, PortalMessage  # noqa: PLC0415
@@ -287,6 +288,7 @@ def day_material(cfg: Any, *, since: datetime, max_chars: int = 14000) -> str:
             select(PortalMessage, PortalChat.title)
             .join(PortalChat, PortalChat.id == PortalMessage.chat_id)
             .where(PortalMessage.created_at >= naive, PortalMessage.role.in_(("user", "assistant")))
+            .where(PortalChat.id.not_like(f"{SYSTEM_PREFIX}%"))
             .order_by(PortalMessage.chat_id, PortalMessage.seq)
         ).all()
         last = None

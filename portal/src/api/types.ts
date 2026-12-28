@@ -71,6 +71,76 @@ export interface Message {
   created_at: string | null;
   /** Hidden by "/archive <date>"; only sent with include_archived. */
   archived?: boolean;
+  /** Flagged by the user, or caught by a quality check. */
+  flag?: AnswerFlag | null;
+}
+
+export type FlagReason = "broken" | "wrong" | "undone" | "tool" | "other";
+
+/** The mark on a bad answer (docs/QUALITY.md). */
+export interface AnswerFlag {
+  issue_id: string;
+  chat_id: string;
+  /** False: only an automatic check found it. */
+  by_user: boolean;
+  reason: FlagReason | null;
+  note: string | null;
+}
+
+export type QualityStatus = "open" | "fixed" | "dismissed";
+
+/** One kind of failure, however often it happened; its chat is a System chat. */
+export interface QualityIssue {
+  id: string;
+  /** Short name, for example F-3A9C. */
+  code: string;
+  chat_id: string;
+  /** The check that found it, or "user". */
+  check: string;
+  title: string;
+  status: QualityStatus;
+  count: number;
+  models: string[];
+  regressed: boolean;
+  unseen: boolean;
+  first_seen: string | null;
+  last_seen: string | null;
+}
+
+export interface QualityStep {
+  kind: string;
+  raw?: string;
+  nudge?: string;
+  calls?: { tool: string; input: string; output: string; returncode: number | null }[];
+}
+
+export interface QualityTurn {
+  run_id: string;
+  source: string;
+  model: string;
+  skill: string | null;
+  prompt: string | null;
+  answer: string | null;
+  stopped: string | null;
+  error: string | null;
+  steps: QualityStep[];
+  info: Record<string, unknown>;
+  created_at: string | null;
+}
+
+export interface QualityHit {
+  run_id: string | null;
+  message_id: string | null;
+  reason: FlagReason | null;
+  note: string | null;
+  flagged: boolean;
+  at: string | null;
+  turn: QualityTurn | null;
+  source_chat: { id: string; title: string } | null;
+}
+
+export interface QualityIssueDetail extends QualityIssue {
+  hits: QualityHit[];
 }
 
 export interface ChatArchiveState {
@@ -3828,6 +3898,21 @@ export interface PortalApi {
   /** Messages after *afterSeq* (cards pulses posted since the last look). */
   chatMessagesSince(id: string, afterSeq: number): Promise<Message[]>;
   chatResources(id: string): Promise<ChatResource[]>;
+
+  // Quality loop (docs/QUALITY.md)
+  qualityIssues(): Promise<{ data: QualityIssue[]; unseen: number }>;
+  qualityIssue(id: string): Promise<QualityIssueDetail>;
+  /** Makes the issue's System chat if needed and marks the issue as seen. */
+  openQualityIssue(id: string): Promise<{ chat_id: string }>;
+  setQualityStatus(id: string, status: QualityStatus): Promise<QualityIssue>;
+  mergeQualityIssue(id: string, into: string): Promise<QualityIssue>;
+  qualityBrief(id: string): Promise<string>;
+  flagAnswer(
+    messageId: string,
+    body?: { reason?: FlagReason | null; note?: string | null; surface?: "portal" | "slash" },
+  ): Promise<AnswerFlag>;
+  /** Takes the user's flag back; returns the check's mark when there is one. */
+  unflagAnswer(messageId: string): Promise<AnswerFlag | null>;
 
   listPulses(status?: string): Promise<PulseRow[]>;
   getPulse(id: string): Promise<PulseDetail>;

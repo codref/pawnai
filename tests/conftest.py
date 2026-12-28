@@ -39,6 +39,7 @@ def _no_usage_ledger(monkeypatch):
     """The usage ledger (pawn_agent/core/usage.py) stays off unless a test
     turns it on: no hook on sallm, no flusher writing to a test DB."""
     monkeypatch.setenv("PAWN_USAGE_DISABLED", "1")
+    monkeypatch.setenv("PAWN_QUALITY_DISABLED", "1")
     monkeypatch.setenv("PAWN_MODEL_DISCOVERY_DISABLED", "1")
 
 

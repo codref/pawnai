@@ -179,6 +179,18 @@ async def run_agent_turn(
         return AgentRunResult(run_id=run_id, response=reply, model=recorded or chosen or None)
     except Exception as exc:
         update_agent_run(cfg.db_dsn, run_id, "failed", error=str(exc))
+        from pawn_agent.core.quality.record import record_failure  # noqa: PLC0415
+
+        await asyncio.to_thread(
+            record_failure,
+            cfg,
+            exc,
+            run_id=run_id,
+            conversation=session_id,
+            source=source,
+            model=recorded or chosen,
+            prompt=prompt,
+        )
         raise
 
 
