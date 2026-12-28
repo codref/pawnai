@@ -34,6 +34,7 @@ export function coverArt(seed: string): CoverArtSpec {
     sunY: 34 + take(16),
     sunR: 14 + take(12),
     bars: Array.from({ length: 9 }, () => 4 + take(22)),
-    glyph: (seed.match(/[\p{L}\p{N}]/u)?.[0] ?? "♪").toUpperCase(),
+    // A letter if there is one: "04 - Red" is an R, not a 0.
+    glyph: (/\p{L}/u.exec(seed.split("|")[0])?.[0] ?? /\p{N}/u.exec(seed.split("|")[0])?.[0] ?? "♪").toUpperCase(),
   };
 }
