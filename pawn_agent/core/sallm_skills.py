@@ -77,7 +77,8 @@ CONVERSE = Skill(
         "Pawn/Boards/Edo's Board.md. Headings in the source are projects.\n"
         "For a web page the user read or visited ('that article about X last "
         "week', 'the pricing page I had open'), search their browsing history "
-        "with web_history_search, then web_page_show --id ID for its text."
+        "with web_history_search, then web_page_show --id ID for its text. For what "
+        "they marked or noted while reading, use annotations_search."
     ),
     tools=None,
 )
@@ -872,6 +873,9 @@ LIBRARY = Skill(
         "Find: library_search --query 'topic words tag:x' (add status:unread for the "
         "reading queue). Read one with library_read --id ID before quoting it; cite "
         "the title and site.\n"
+        "What the user marked or wrote while reading (pen, portal, browser): "
+        "annotations_search --query '…'. Those notes are their own thinking: keep them "
+        "apart from what the article says.\n"
         "Save: library_save --url URL only when the user asks to save or keep a page; "
         "pass --tags or --collection when they name them.\n"
         "Podcasts ('download the episode', 'scaricalo'): library_save --podcast 'SHOW' "
@@ -895,6 +899,7 @@ LIBRARY = Skill(
     tools=(
         "library_search",
         "library_read",
+        "annotations_search",
         "library_save",
         "web_history_search",
         "web_page_show",

@@ -137,3 +137,6 @@ Open it from **More → Assistants**, or press `g a`.
     revoke.
 - **Register:** creates a laptop or phone and shows the token once, with a
   ready-to-paste Linux snippet.
+- **Pair e-reader:** shows a one-time code for Pawn Reader
+  ([READER.md](READER.md)). Readers are listed here and can be renamed and
+  revoked; they take no commands and never count for `--device auto`.

@@ -1,0 +1,246 @@
+{
+  "texts": {
+    "paragraphs": {
+      "markdown": "The agency urges a *rapid* move to **post-quantum** key\nexchange.\n\nSecond paragraph.",
+      "text": "The agency urges a rapid move to post-quantum key exchange. Second paragraph."
+    },
+    "headings": {
+      "markdown": "# One\n\nText\n\n## Two `code`\n\nSetext\n======\n\nMore",
+      "text": "One Text Two code Setext More"
+    },
+    "lists": {
+      "markdown": "- one\n- two\n  - nested *a*\n  - nested b\n\n1. first\n2. second\n\n   with a paragraph\n",
+      "text": "one two nested a nested b first second with a paragraph"
+    },
+    "links": {
+      "markdown": "See [the paper](https://e.example/p \"title\") or https://auto.example/x?a=1&b=2 and <https://angle.example>.",
+      "text": "See the paper or https://auto.example/x?a=1&b=2 and https://angle.example."
+    },
+    "images": {
+      "markdown": "Before ![alt text](https://e.example/i.png) after\n\n![only](https://e.example/j.png \"cap\")\n\nEnd",
+      "text": "Before after End"
+    },
+    "code": {
+      "markdown": "Run `a < b` now\n\n```js\nif (a && b) {\n  go();\n}\n```\n\n    indented code\n\nDone",
+      "text": "Run a < b now if (a && b) { go(); } indented code Done"
+    },
+    "quote": {
+      "markdown": "> quoted *text*\n> goes on\n>\n> second\n\nafter",
+      "text": "quoted text goes on second after"
+    },
+    "table": {
+      "markdown": "| Name | Size |\n|------|-----:|\n| Kyber | 1 KB |\n| RSA | **big** |\n\nafter",
+      "text": "Name Size Kyber 1 KB RSA big after"
+    },
+    "entities": {
+      "markdown": "Tom &amp; Jerry &copy; 2026 &mdash; 5 &lt; 6 \\*literal\\* &#8217;",
+      "text": "Tom & Jerry © 2026 — 5 < 6 *literal* ’"
+    },
+    "breaks": {
+      "markdown": "line one  \nline two\\\nline three\n\n---\n\nafter the rule",
+      "text": "line one line two line three after the rule"
+    },
+    "strike": {
+      "markdown": "This is ~~gone~~ here.",
+      "text": "This is gone here."
+    },
+    "wikilinks": {
+      "markdown": "Read [[Notes/PQC|my note]] and [[Goals]] too.",
+      "text": "Read my note and Goals too."
+    },
+    "html": {
+      "markdown": "Water is H<sub>2</sub>O<br>and <em>so on</em>.\n\n<div>A block</div>\n\nend <!-- hidden --> here",
+      "text": "Water is H2Oand so on. A block end here"
+    },
+    "scripts": {
+      "markdown": "Safe<script>alert(1)</script> text<style>p{}</style>.",
+      "text": "Safe textp{}."
+    },
+    "unicode": {
+      "markdown": "Perché l’università è così “bella” — 日本語 🙂 fine.",
+      "text": "Perché l’università è così “bella” — 日本語 🙂 fine."
+    },
+    "footnote": {
+      "markdown": "A claim[1] and [undefined ref] stay.\n\n[1]: https://e.example/one\n\nNext",
+      "text": "A claim1 and [undefined ref] stay. Next"
+    }
+  },
+  "anchors": [
+    {
+      "case": "paragraphs",
+      "anchor": {
+        "exact": "rapid move to post-quantum key exchange",
+        "prefix": "The agency urges a ",
+        "suffix": ". Second paragraph.",
+        "start": 19,
+        "end": 58
+      }
+    },
+    {
+      "case": "paragraphs",
+      "anchor": {
+        "exact": "exchange. Second",
+        "prefix": " rapid move to post-quantum key ",
+        "suffix": " paragraph.",
+        "start": 50,
+        "end": 66
+      }
+    },
+    {
+      "case": "lists",
+      "anchor": {
+        "exact": "nested a nested b",
+        "prefix": "one two ",
+        "suffix": " first second with a paragraph",
+        "start": 8,
+        "end": 25
+      }
+    },
+    {
+      "case": "table",
+      "anchor": {
+        "exact": "Kyber 1 KB",
+        "prefix": "Name Size ",
+        "suffix": " RSA big after",
+        "start": 10,
+        "end": 20
+      }
+    },
+    {
+      "case": "code",
+      "anchor": {
+        "exact": "a < b",
+        "prefix": "Run ",
+        "suffix": " now if (a && b) { go(); } inden",
+        "start": 4,
+        "end": 9
+      }
+    },
+    {
+      "case": "entities",
+      "anchor": {
+        "exact": "Tom & Jerry",
+        "prefix": "",
+        "suffix": " © 2026 — 5 < 6 *literal* ’",
+        "start": 0,
+        "end": 11
+      }
+    },
+    {
+      "case": "unicode",
+      "anchor": {
+        "exact": "“bella” — 日本語 🙂",
+        "prefix": "Perché l’università è così ",
+        "suffix": " fine.",
+        "start": 27,
+        "end": 43
+      }
+    }
+  ],
+  "locate": [
+    {
+      "name": "exact",
+      "text": "The team agreed on a Q4 launch. Ana owns the budget, Davide drafts the plan. Ana owns the budget again.",
+      "anchor": {
+        "exact": "agreed on a Q4 launch",
+        "prefix": "The team ",
+        "suffix": ". Ana owns the budget, Davide dr",
+        "start": 9,
+        "end": 30
+      },
+      "found": {
+        "start": 9,
+        "end": 30,
+        "how": "exact"
+      }
+    },
+    {
+      "name": "moved",
+      "text": "Intro.\nThe team agreed on a Q4 launch. Ana owns the budget, Davide drafts the plan. Ana owns the budget again.",
+      "anchor": {
+        "exact": "agreed on a Q4 launch",
+        "prefix": "The team ",
+        "suffix": ". Ana owns the budget, Davide dr",
+        "start": 9,
+        "end": 30
+      },
+      "found": {
+        "start": 16,
+        "end": 37,
+        "how": "exact"
+      }
+    },
+    {
+      "name": "repeated",
+      "text": "The team agreed on a Q4 launch. Ana owns the budget, Davide drafts the plan. Ana owns the budget again.",
+      "anchor": {
+        "exact": "Ana owns the budget",
+        "prefix": "budget, Davide drafts the plan. ",
+        "suffix": " again.",
+        "start": 77,
+        "end": 96
+      },
+      "found": {
+        "start": 77,
+        "end": 96,
+        "how": "exact"
+      }
+    },
+    {
+      "name": "whitespace",
+      "text": "The\n  team\n  agreed\n  on\n  a\n  Q4\n  launch.\n  Ana\n  owns\n  the\n  budget,\n  Davide\n  drafts\n  the\n  plan.\n  Ana\n  owns\n  the\n  budget\n  again.",
+      "anchor": {
+        "exact": "agreed on a Q4 launch",
+        "prefix": "The team ",
+        "suffix": ". Ana owns the budget, Davide dr",
+        "start": 9,
+        "end": 30
+      },
+      "found": {
+        "start": 13,
+        "end": 42,
+        "how": "normalized"
+      }
+    },
+    {
+      "name": "edited",
+      "text": "The team agreed on a Q1 start. Ana owns the budget, Davide drafts the plan. Ana owns the budget again.",
+      "anchor": {
+        "exact": "agreed on a Q4 launch",
+        "prefix": "The team ",
+        "suffix": ". Ana owns the budget, Davide dr",
+        "start": 9,
+        "end": 30
+      },
+      "found": {
+        "start": 9,
+        "end": 29,
+        "how": "context"
+      }
+    },
+    {
+      "name": "gone",
+      "text": "Nothing of it is left here at all.",
+      "anchor": {
+        "exact": "agreed on a Q4 launch",
+        "prefix": "The team ",
+        "suffix": ". Ana owns the budget, Davide dr",
+        "start": 9,
+        "end": 30
+      },
+      "found": null
+    },
+    {
+      "name": "empty",
+      "text": "The team agreed on a Q4 launch. Ana owns the budget, Davide drafts the plan. Ana owns the budget again.",
+      "anchor": {
+        "exact": " ",
+        "prefix": "",
+        "suffix": "",
+        "start": 0,
+        "end": 1
+      },
+      "found": null
+    }
+  ]
+}

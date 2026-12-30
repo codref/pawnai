@@ -31,6 +31,7 @@ def test_build_pawn_clitools_names() -> None:
         "media_now",
         "library_playlist",
         "library_search",
+        "annotations_search",
         "library_read",
         "library_save",
         "web_history_search",

@@ -1021,6 +1021,11 @@ from pawn_server.core.devices_api import build_router as _build_devices_router  
 
 app.include_router(_build_devices_router(_get_cfg, _require_token))
 
+# Pawn Reader, the e-reader app (/v1/devices/{id}/reader/*, pairing) — see docs/READER.md.
+from pawn_server.core.reader_api import build_router as _build_reader_router  # noqa: E402
+
+app.include_router(_build_reader_router(_get_cfg, _require_token))
+
 # Voice assistants: wake-word training + the portal Assistants tab — see docs/ASSISTANTS.md.
 from pawn_server.core.assistants_api import build_router as _build_assistants_router  # noqa: E402
 

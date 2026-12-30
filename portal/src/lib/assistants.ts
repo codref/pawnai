@@ -53,6 +53,7 @@ export function toolLabel(tool: string): string {
 }
 
 export function kindIcon(kind: string): string {
+  if (kind === "reader") return "menu_book";
   return kind === "desktop" ? "laptop" : "smartphone";
 }
 

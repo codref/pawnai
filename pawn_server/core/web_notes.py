@@ -200,8 +200,12 @@ def update_note(
 
 
 def delete_note(cfg: Any, note_id: str) -> None:
+    from pawn_server.core.reader_sync import drop_ink  # noqa: PLC0415
+
     with _get_session(cfg.db_dsn) as db:
-        db.delete(_get(db, note_id))
+        row = _get(db, note_id)
+        drop_ink(db, note_id)
+        db.delete(row)
 
 
 def notes_for_page(cfg: Any, url: str) -> list[dict[str, Any]]:

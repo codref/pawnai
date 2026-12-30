@@ -20,6 +20,7 @@ UNTRUSTED_TOOLS = frozenset(
     {
         "browser_open", "browser_read", "browser_act", "recipe_run", "browse_run",
         "web_history_search", "web_page_show", "library_read", "library_search",
+        "annotations_search",
         "copilot_ask", "page_agent_ask", "workflow_run", "workflow_open", "slot_read",
         "slot_click", "slot_write", "pulse_feed", "pulse_show", "outlook_calendar", "phone_events",
     }

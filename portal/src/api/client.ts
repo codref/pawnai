@@ -44,6 +44,7 @@ import {
   type PlacesView,
   type AssistantKind,
   type AssistantRegistration,
+  type ReaderPairCode,
   type AssistantSummary,
   type AssistantsOverview,
   type BrowserStatus,
@@ -1463,6 +1464,20 @@ export class HttpApi implements PortalApi {
 
   registerAssistant(name: string, kind: AssistantKind): Promise<AssistantRegistration> {
     return this.json("POST", "/v1/devices/register", { name, kind });
+  }
+
+  readerPairCode(): Promise<ReaderPairCode> {
+    return this.json<ReaderPairCode>("POST", "/v1/portal/reader/pair-code");
+  }
+
+  /** The handwriting of an annotation (PNG), or null when it has none. */
+  async annotationInk(id: string): Promise<Blob | null> {
+    try {
+      return await (await this.raw("GET", `/v1/portal/annotations/${encodeURIComponent(id)}/ink`)).blob();
+    } catch (e) {
+      if ((e as { status?: number }).status === 410) return null;
+      throw e;
+    }
   }
 
   renameAssistant(id: string, name: string): Promise<AssistantSummary> {

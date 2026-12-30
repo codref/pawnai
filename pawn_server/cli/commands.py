@@ -1656,6 +1656,10 @@ def serve(
             effects_task,
             trash_task,
         ]
+        # Annotations: read handwriting, answer "?" notes, index (docs/READER.md).
+        from pawn_server.core.annotation_flow import run_annotation_loop  # noqa: PLC0415
+
+        background.append(asyncio.create_task(run_annotation_loop(cfg)))
         # Share links: forget the content of expired and burnt ones.
         from pawn_server.core.shares import run_share_loop  # noqa: PLC0415
 

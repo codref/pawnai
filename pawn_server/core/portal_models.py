@@ -116,6 +116,33 @@ class PortalAnnotation(Base):
     updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
 
+class AnnotationInk(Base):
+    """Pen strokes of an annotation made in Pawn Reader (docs/READER.md).
+
+    ``strokes`` is ``{w, h, strokes: [[x, y, p, …], …]}`` relative to the
+    passage it was written beside. ``state``: none (no ink) | pending | done |
+    unclear | failed; ``answer_state``: none | queued | working | done | failed.
+    """
+
+    __tablename__ = "annotation_ink"
+
+    annotation_id: Mapped[str] = mapped_column(String, primary_key=True)
+    device_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    strokes: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    # What Pawn read. The user edited it when the annotation's body differs.
+    transcript: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    state: Mapped[str] = mapped_column(String, nullable=False, default="none", index=True)
+    tries: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    answer_state: Mapped[str] = mapped_column(String, nullable=False, default="none", index=True)
+    answer_md: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # The question the answer belongs to, so an edited one is asked again.
+    asked: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # When the night shift last compared the note with open subjects.
+    night_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
 class PortalWorkspace(Base):
     """Serialized dockview layout (tiles, floating windows, pins)."""
 
@@ -556,6 +583,7 @@ PORTAL_TABLES = [
     PortalMessage.__table__,
     PortalClip.__table__,
     PortalAnnotation.__table__,
+    AnnotationInk.__table__,
     PortalWorkspace.__table__,
     PortalBoard.__table__,
     PortalBoardProposal.__table__,

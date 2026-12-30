@@ -1181,7 +1181,7 @@ class _Assembly:
             self.nodes[node_id] = note_node(notes[ref])
         elif kind == "wire":
             self.add_wires([ref])
-        elif kind in ("read", "lib") and not self.full():
+        elif kind in ("read", "lib", "ann") and not self.full():
             node = _web_card(self.dsn, node_id)
             if node is not None:
                 self.nodes[node_id] = node
@@ -1885,7 +1885,7 @@ def _resolve_ghost(
         if entry is None:
             return None
         return wire_node(entry, _pulse_names(a.dsn, [entry["pulse_id"]]).get(entry["pulse_id"]))
-    if kind in ("read", "lib"):
+    if kind in ("read", "lib", "ann"):
         return _web_card(a.dsn, node_id)
     return None
 
@@ -1898,6 +1898,8 @@ def _web_card(dsn: str, node_id: str) -> Optional[dict[str, Any]]:
     if kind == "read":
         r = board_web.reads_by_id(dsn, [ref]).get(ref)
         return board_web.read_node(r) if r else None
+    if kind == "ann":
+        return board_web.annotation_node(dsn, ref)
     item = board_web.library_rows(dsn, [ref]).get(ref)
     return board_web.lib_node(item) if item else None
 

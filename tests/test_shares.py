@@ -258,6 +258,33 @@ def test_library_share_leaves_notes_out(sh: SimpleNamespace, monkeypatch: Any) -
         assert hidden not in out
 
 
+def test_library_share_leaves_annotations_and_ink_out(sh: SimpleNamespace, monkeypatch: Any) -> None:
+    """Notes from the e-reader sit on the article's URL; a share never looks there."""
+    from pawn_core.database import _get_session
+    from pawn_server.core.portal_models import AnnotationInk, PortalAnnotation
+
+    url = "https://example.com/a"
+    with _get_session(sh.cfg.db_dsn) as db:
+        db.add(
+            PortalAnnotation(
+                id="a1", target_kind="web", target_ref=url, body_md="MARGIN-NOTE",
+                anchor={"exact": "body"}, tags=["MARGIN-TAG"],
+            )
+        )  # fmt: skip
+        db.add(
+            AnnotationInk(
+                annotation_id="a1", state="done", tries=0, answer_state="done",
+                transcript="INK-TEXT", answer_md="MARGIN-ANSWER",
+                strokes={"w": 1, "h": 1, "strokes": [[1, 1, 1]]},
+            )
+        )  # fmt: skip
+    item = {"title": "An article", "source_url": url, "url": url, "markdown": "body"}
+    monkeypatch.setattr("pawn_server.core.library.read_note", lambda *a, **k: item)
+    out = str(share_docs.build(sh.cfg, "library", "i1"))
+    for hidden in ("MARGIN", "INK-TEXT", "strokes"):
+        assert hidden not in out
+
+
 def test_session_share_can_hide_names(sh: SimpleNamespace, monkeypatch: Any) -> None:
     transcript = {
         "speakers": [{"label": "SPEAKER_00", "name": "Ada", "speaker_id": "sp-ID"}],

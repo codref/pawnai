@@ -168,15 +168,29 @@ def update_presence(dsn: str, device_id: str, report: dict[str, Any]) -> dict[st
         return device_view(row)
 
 
-def authenticate(dsn: str, device_id: str, token: Optional[str]) -> bool:
-    """True when *token* is this device's token (constant-time compare)."""
+def authenticate(
+    dsn: str, device_id: str, token: Optional[str], *, scope: str = "assistant"
+) -> bool:
+    """True when *token* is this device's token (constant-time compare).
+
+    An e-reader's token is good for the reader routes only (``scope="reader"``)
+    and an assistant's never is, so a lost e-reader opens nothing else.
+    """
     if not token:
         return False
     with _get_session(dsn) as db:
         row = db.get(Device, device_id)
-        if row is None:
+        if row is None or (row.kind == "reader") != (scope == "reader"):
             return False
         return hmac.compare_digest(row.token_hash, hash_token(token))
+
+
+def touch(dsn: str, device_id: str) -> None:
+    """Note that the device called in."""
+    with _get_session(dsn) as db:
+        row = db.get(Device, device_id)
+        if row is not None:
+            row.last_seen = _now()
 
 
 def get_device(dsn: str, device_id: str) -> dict[str, Any]:

@@ -40,6 +40,8 @@ KIND_WEIGHT: dict[str, float] = {
     "overdue_theirs": 0.45,
     "hypothesis": 0.4,
     "library_link": 0.5,
+    # The user's own margin note, so it counts for more than the article it is on.
+    "annotation_link": 0.7,
 }
 FEATURES = ("goal_thread", "tension", "momentum", "novelty", "recurrence", "people_weight")
 VERDICTS = ("useful", "wrong", "not_now")

@@ -818,6 +818,16 @@ def build_pawn_clitools() -> dict[str, CliTool]:
                 "(--max-chars N for more)."
             ),
         ),
+        "annotations_search": CliTool(
+            name="annotations_search",
+            argv=[*_cli_argv("annotations.py")],
+            summary=(
+                "Passages the user marked in articles and what they wrote beside them (by "
+                "pen on the e-reader, in the portal or in the browser): --query TEXT "
+                "(words or topic; leave out for the newest), --limit N. Prints [id], "
+                "date, article, URL, the marked text and the user's note."
+            ),
+        ),
         "web_history_search": CliTool(
             name="web_history_search",
             argv=[*_cli_argv("web_history.py"), "search"],

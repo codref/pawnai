@@ -51,6 +51,7 @@ from pawn_server.core import (
     note_store,
     portal_styles,
     quality_api,
+    reader_sync,
     shares,
     vault_unzip,
 )
@@ -2539,6 +2540,7 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
             ann = db.get(PortalAnnotation, ann_id)
             if ann is None:
                 raise HTTPException(status_code=404, detail="Annotation not found")
+            reader_sync.drop_ink(db, ann_id)
             db.delete(ann)
         return {"deleted": ann_id}
 

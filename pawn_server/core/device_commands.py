@@ -167,7 +167,8 @@ TOOLS: dict[str, ToolSpec] = {
 }
 
 #: Device kinds. Phones are woken over UnifiedPush; desktops hold an SSE stream.
-DEVICE_KINDS: tuple[str, ...] = ("phone", "desktop")
+#: A ``reader`` (Pawn Reader, docs/READER.md) only syncs: it runs no commands.
+DEVICE_KINDS: tuple[str, ...] = ("phone", "desktop", "reader")
 
 _MAX_TIMER_S = 24 * 3600
 
@@ -779,6 +780,8 @@ def resolve_device(
         rows = list(db.scalars(select(Device).order_by(Device.created_at)).all())
         for row in rows:
             db.expunge(row)
+    # An e-reader is no assistant: it must not make "the only device" ambiguous.
+    rows = [row for row in rows if row.kind != "reader"]
     if kind and device in ("", "auto"):
         rows = [row for row in rows if (row.kind or "phone") == kind]
     if not rows:

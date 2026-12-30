@@ -44,6 +44,9 @@ framing, else the card. When the read fails and the page can be framed, the
 popup switches to Page by itself. Reader text size and serif/sans are kept per
 browser (`lib/reader.ts`).
 
+**On paper:** Pawn Reader keeps the library on a BOOX e-reader, encrypted and
+offline, and sends pen marks and margin notes back: [READER.md](READER.md).
+
 ## Library
 
 `POST /v1/portal/library {url, origin?, selection?, narrate?, html?, title?}`

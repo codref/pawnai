@@ -1,9 +1,10 @@
 <script setup lang="ts">
 // Note editor for one annotation, opened by AnnotationLayer at the highlight
 // (or the orphan marker): note text, colour, tags, the linked side chat, delete.
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { api, type Annotation } from "@/api";
 import { useAnnotationsStore } from "@/stores/annotations";
+import { useBoardsStore } from "@/stores/boards";
 import { useChatsStore } from "@/stores/chats";
 import { openChat } from "@/router";
 import { askAboutAnnotation, deleteAnnotation } from "@/lib/actions";
@@ -28,10 +29,13 @@ const emit = defineEmits<{
 
 const store = useAnnotationsStore();
 const chats = useChatsStore();
+const boards = useBoardsStore();
 const anchorEl = ref<HTMLElement | null>(null);
 const draft = ref("");
 const sideTitle = ref("");
 const sideMissing = ref(false);
+/** Object URL of the handwriting, for a note written on the e-reader. */
+const ink = ref("");
 
 const open = computed({
   get: () => props.modelValue,
@@ -45,7 +49,7 @@ watch(
   async ([isOpen]) => {
     if (!isOpen || !ann.value) return;
     draft.value = ann.value.body_md;
-    await loadSide();
+    await Promise.all([loadSide(), loadInk()]);
   },
   { immediate: true },
 );
@@ -65,6 +69,27 @@ async function loadSide(): Promise<void> {
   } catch {
     sideMissing.value = true;
   }
+}
+
+function dropInk(): void {
+  if (ink.value) URL.revokeObjectURL(ink.value);
+  ink.value = "";
+}
+onBeforeUnmount(dropInk);
+
+async function loadInk(): Promise<void> {
+  dropInk();
+  const a = ann.value;
+  if (a?.target_kind !== "web") return;
+  const blob = await api().annotationInk(a.id).catch(() => null);
+  if (blob && ann.value?.id === a.id) ink.value = URL.createObjectURL(blob);
+}
+
+function sendToBoard(): void {
+  const a = ann.value;
+  if (!a) return;
+  open.value = false;
+  boards.openPicker({ ids: [`ann:${a.id}`] });
 }
 
 async function saveDraft(): Promise<void> {
@@ -145,6 +170,7 @@ async function remove(): Promise<void> {
         <q-banner v-if="orphaned" dense rounded class="ann-orphan-banner q-mb-xs text-caption">
           This text is no longer here. Select new text and Re-attach, or keep the note as is.
         </q-banner>
+        <img v-if="ink" :src="ink" class="ann-ink q-mb-xs" alt="Your handwriting" />
         <q-input
           v-model="draft"
           type="textarea"
@@ -152,7 +178,7 @@ async function remove(): Promise<void> {
           outlined
           dense
           autofocus
-          placeholder="Add a note… (Ctrl+Enter to save)"
+          :placeholder="ink ? 'What it says (Pawn could not read it yet)' : 'Add a note… (Ctrl+Enter to save)'"
           class="ann-input"
           @blur="saveDraft"
         />
@@ -190,6 +216,9 @@ async function remove(): Promise<void> {
             :label="ann.side_chat_id && !sideMissing ? 'Open side chat' : 'Ask about this'"
             @click="ask"
           />
+          <q-btn v-if="ann.target_kind === 'web'" flat dense no-caps size="sm" icon="hub" label="Board" @click="sendToBoard">
+            <q-tooltip>Send to a board</q-tooltip>
+          </q-btn>
           <q-btn
             v-if="orphaned"
             flat
@@ -220,6 +249,12 @@ async function remove(): Promise<void> {
 }
 .ann-pop {
   width: 320px;
+}
+.ann-ink {
+  display: block;
+  max-width: 100%;
+  max-height: 160px;
+  background: #fff; /* black ink on paper, in both themes */
 }
 .ann-quote {
   color: var(--pawn-muted);

@@ -240,6 +240,33 @@ def lib_node(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def annotation_node(dsn: str, annotation_id: str) -> Optional[dict[str, Any]]:
+    """``ann:{id}``: a passage the user marked and what they wrote beside it."""
+    from pawn_server.core.annotation_flow import load  # noqa: PLC0415
+
+    note = load(dsn, annotation_id)
+    if note is None:
+        return None
+    return {
+        "id": f"ann:{note['id']}",
+        "kind": "article",
+        "title": note["title"] or note["url"],
+        "body": note["body_md"] or None,
+        "quote": note["quote"] or None,
+        "status": "live",
+        "origin": "annotation",
+        "proposed": False,
+        "meta": {
+            "url": note["url"],
+            "host": sources.host_of(note["url"]),
+            "annotation_id": note["id"],
+            "at": note["created_at"],
+            "source_kind": "annotation",
+        },
+        "actions": ["pin", "remove"],
+    }
+
+
 # ── library candidates ───────────────────────────────────────────────────────
 
 

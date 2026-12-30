@@ -2417,7 +2417,16 @@ export interface ShareAccess {
 /** Everything the portal UI needs from the server (HTTP client or the mock). */
 // ── Assistants (voice assistants: phone + laptop) ─────────────────────────────
 
-export type AssistantKind = "phone" | "desktop";
+/** `reader` is Pawn Reader, the e-reader app: it only syncs the library. */
+export type AssistantKind = "phone" | "desktop" | "reader";
+
+/** A code to type on the e-reader; good once, for `expires_in` seconds. */
+export interface ReaderPairCode {
+  code: string;
+  expires_in: number;
+  /** SHA-256 of the server's own certificate, "" when a proxy does TLS. */
+  fingerprint: string;
+}
 export type PresenceState = "active" | "idle" | "away";
 
 export interface AssistantPresence {
@@ -3869,6 +3878,10 @@ export interface PortalApi {
   assistantsOverview(): Promise<AssistantsOverview>;
   browserStatus(): Promise<BrowserStatus>;
   registerAssistant(name: string, kind: AssistantKind): Promise<AssistantRegistration>;
+  /** A single-use code that pairs Pawn Reader (the e-reader app). */
+  readerPairCode(): Promise<ReaderPairCode>;
+  /** The handwriting of an annotation (PNG), or null when it has none. */
+  annotationInk(id: string): Promise<Blob | null>;
   renameAssistant(id: string, name: string): Promise<AssistantSummary>;
   revokeAssistant(id: string): Promise<{ deleted: string; events_removed: number }>;
   runAssistantCommand(id: string, tool: string, args: Record<string, string>): Promise<AssistantCommandResult>;

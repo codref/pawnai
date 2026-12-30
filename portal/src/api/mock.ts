@@ -50,6 +50,7 @@ import {
   type PlacesView,
   type AssistantKind,
   type AssistantRegistration,
+  type ReaderPairCode,
   type AssistantSummary,
   type AssistantsOverview,
   type BrowserStatus,
@@ -4670,6 +4671,14 @@ export class MockApi implements PortalApi {
       presence_fresh_s: 600,
       tools,
     };
+  }
+
+  async readerPairCode(): Promise<ReaderPairCode> {
+    return { code: "K7QM4TXR", expires_in: 600, fingerprint: "" };
+  }
+
+  async annotationInk(_id: string): Promise<Blob | null> {
+    return null;
   }
 
   async registerAssistant(name: string, kind: AssistantKind): Promise<AssistantRegistration> {

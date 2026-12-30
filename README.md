@@ -371,6 +371,7 @@ Mypy checks `pawn_diarize` and `pawn_agent` unless paths are added. Agent operat
 | [docs/BROWSER_COMPANION.md](docs/BROWSER_COMPANION.md) | Browser extension (Pawn Companion) |
 | [docs/BROWSER_CAPTURE.md](docs/BROWSER_CAPTURE.md) | Snippet capture API (Thunderbird) |
 | [docs/THUNDERBIRD_CAPTURE.md](docs/THUNDERBIRD_CAPTURE.md) | Thunderbird add-on |
+| [docs/READER.md](docs/READER.md) | Pawn Reader: the library on a BOOX e-reader |
 | [docs/MATRIX_BOT.md](docs/MATRIX_BOT.md) | Inbound Matrix chatbot |
 | [docs/OPENAI_API.md](docs/OPENAI_API.md) | HTTP API / Copilot compat |
 | [docs/AGENT_SCHEDULER.md](docs/AGENT_SCHEDULER.md) | Durable schedules |

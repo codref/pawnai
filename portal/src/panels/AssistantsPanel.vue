@@ -10,6 +10,7 @@ import {
   type AssistantRegistration,
   type AssistantSummary,
   type AssistantsOverview,
+  type ReaderPairCode,
 } from "@/api";
 import { confirmAction, promptText } from "@/lib/dialogs";
 import { notifyError } from "@/lib/errors";
@@ -102,6 +103,24 @@ async function doRegister(): Promise<void> {
     notifyError(e, "Register");
   }
 }
+
+// ── Pair an e-reader (Pawn Reader, docs/READER.md) ────────────────────────────
+
+const pairOpen = ref(false);
+const pair = ref<ReaderPairCode | null>(null);
+
+async function openPair(): Promise<void> {
+  pair.value = null;
+  try {
+    pair.value = await api().readerPairCode();
+    pairOpen.value = true;
+  } catch (e) {
+    notifyError(e, "Pair e-reader");
+  }
+}
+
+/** AB:CD:… in lines short enough to compare by eye. */
+const fingerprint = computed(() => (pair.value?.fingerprint.match(/../g) ?? []).join(":"));
 
 async function copy(text: string): Promise<void> {
   try {
@@ -248,6 +267,7 @@ onBeforeUnmount(() => {
   <div class="assistants column no-wrap full-height" tabindex="0" @keydown="onKey">
     <div class="row items-center q-pa-xs q-gutter-xs border-b">
       <div class="col text-subtitle2 q-pl-sm">Voice assistants</div>
+      <q-btn dense no-caps outline icon="menu_book" label="Pair e-reader" @click="openPair" />
       <q-btn dense no-caps outline icon="add" label="Register" @click="openRegister" />
       <q-btn flat dense round icon="refresh" aria-label="Refresh" :loading="loading" @click="reload()" />
     </div>
@@ -513,6 +533,29 @@ onBeforeUnmount(() => {
       </q-card>
     </q-dialog>
 
+    <!-- Pair an e-reader -->
+    <q-dialog v-model="pairOpen" @hide="reload(true)">
+      <q-card v-if="pair" style="min-width: 380px; max-width: 520px">
+        <q-card-section class="text-h6">Pair an e-reader</q-card-section>
+        <q-card-section class="q-gutter-sm">
+          <div>In Pawn Reader, enter this server and code:</div>
+          <pre class="snippet">{{ serverUrl }}</pre>
+          <div class="pair-code" aria-label="Pairing code">{{ pair.code.slice(0, 4) }}-{{ pair.code.slice(4) }}</div>
+          <div class="text-caption text-muted">
+            It works once, for {{ Math.round(pair.expires_in / 60) }} minutes. The e-reader can sync your library and
+            nothing else; Revoke it here if you lose it.
+          </div>
+          <template v-if="fingerprint">
+            <div class="text-caption">The e-reader shows this certificate fingerprint. Continue only when they match:</div>
+            <pre class="snippet">{{ fingerprint }}</pre>
+          </template>
+        </q-card-section>
+        <q-card-actions align="right">
+          <q-btn flat no-caps color="primary" label="Done" v-close-popup />
+        </q-card-actions>
+      </q-card>
+    </q-dialog>
+
     <!-- Send test -->
     <q-dialog v-model="testOpen">
       <q-card style="min-width: 380px">
@@ -547,6 +590,12 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.pair-code {
+  font-family: monospace;
+  font-size: 2rem;
+  letter-spacing: 0.15em;
+  text-align: center;
+}
 .body {
   min-height: 0;
 }
