@@ -5,6 +5,11 @@ from __future__ import annotations
 import asyncio
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
+#: Every SSE response sends these. nginx buffers proxied replies by default, so
+#: without ``X-Accel-Buffering`` neither progress nor keep-alives reach the
+#: client and a long turn looks like a dead server.
+SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+
 
 def describe_progress(kind: str, attrs: Optional[dict[str, Any]] = None) -> Optional[str]:
     """Short human label for a Tracer event, or ``None`` to skip it."""

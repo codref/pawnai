@@ -8,12 +8,14 @@ Subcommands:
 * ``save``: save a web page to the library (read by Pawn's browser, then
   tagged and summarised), or a podcast episode link (Spotify, Apple, RSS):
   resolved to the show's own feed and saved by a background job
-  (docs/plans/SOURCES.md).
+  (docs/plans/SOURCES.md). ``--podcast SHOW --episode N|TITLE|latest`` finds
+  the episode without a link.
 """
 
 from __future__ import annotations
 
 import argparse
+import re
 from typing import Any
 
 from pawn_agent.tools.cli._boot import fail, load_agent_config, print_out
@@ -94,22 +96,31 @@ def save_source(
     collection: str,
     guid: str = "",
     feed: str = "",
+    podcast: str = "",
+    episode: str = "",
     conversation: str = "",
 ) -> str:
-    """A link a source resolver claims (a podcast episode): resolve now, save
-    in a background job (downloads can take minutes)."""
+    """A podcast episode, from a link a source resolver claims or by the show's
+    name: resolve now, save in a background job (downloads can take minutes)."""
     from pawn_server.cli.sources_commands import describe  # noqa: PLC0415
     from pawn_server.core import sources  # noqa: PLC0415
     from pawn_server.core.sources import job as source_job  # noqa: PLC0415
 
-    bundle = sources.resolve(url, cfg, guid=guid, feed_url=feed)
+    if podcast and not (guid and feed):
+        bundle = sources.resolve_podcast(podcast, episode, cfg)
+        # The job resolves again: hand it the exact episode.
+        url = bundle.source_url
+        guid, feed = str(bundle.meta.get("guid") or ""), str(bundle.meta.get("feed_url") or "")
+    else:
+        url = url or feed
+        bundle = sources.resolve(url, cfg, guid=guid, feed_url=feed)
     text = describe(bundle)
     if bundle.unavailable:
         return text
     if not bundle.ready:
         return (
-            text + "\n\nAsk the user which one, then call library_save again with the same "
-            "--url plus --guid and --feed of their pick."
+            text + "\n\nAsk the user which one, then call library_save again with the "
+            "--guid and --feed of their pick."
         )
     if bundle.meta.get("saved_item_id"):
         return text
@@ -131,11 +142,38 @@ def save_source(
     )
 
 
+_ERROR_TITLE = re.compile(
+    r"^\W*(?:error\s+)?(?:404\b|(?:page|content|site)?\s*(?:was\s+)?not found\b"
+    r"|pagina non trovata\b)",
+    re.IGNORECASE,
+)
+#: Longer pages are articles, whatever their title says ("404: the story of …").
+_ERROR_PAGE_WORDS = 150
+
+
+def is_error_page(read_: dict[str, Any]) -> bool:
+    """A "page not found" page. The server browser reports no HTTP status, so
+    unless a plain fetch gave one this goes by a telling title on a short page."""
+    status = read_.get("status")
+    if isinstance(status, int) and status in (404, 410):
+        return True
+    body = str(read_.get("markdown") or read_.get("text") or "")
+    words = int(read_.get("word_count") or len(body.split()))
+    return words < _ERROR_PAGE_WORDS and bool(
+        _ERROR_TITLE.search(str(read_.get("title") or "").strip())
+    )
+
+
 def save(cfg: Any, url: str, *, tags: list[str], collection: str) -> str:
     from pawn_server.core import library  # noqa: PLC0415
     from pawn_server.core import link_preview as lp  # noqa: PLC0415
 
     read_ = lp.read_page(url, cfg=cfg)
+    if is_error_page(read_):
+        raise ValueError(
+            f"{url} is a 'page not found' page, so nothing was saved. Do not guess "
+            "addresses: use a link copied from a page you opened, or ask the user for one."
+        )
     item, created = library.save(cfg, read_, origin={"kind": "agent"})
     if tags or collection:
         fields: dict[str, Any] = {}
@@ -161,7 +199,9 @@ def main(argv: list[str] | None = None) -> int:
     p_read.add_argument("--id", required=True)
     p_read.add_argument("--max-chars", type=int, default=12000)
     p_save = sub.add_parser("save", help="Save a web page to the library")
-    p_save.add_argument("--url", required=True)
+    p_save.add_argument("--url", default="")
+    p_save.add_argument("--podcast", default="", help="Podcast: the show's name (no link needed)")
+    p_save.add_argument("--episode", default="", help="With --podcast: number, title or latest")
     p_save.add_argument("--tags", default="", help="Comma separated tags to add")
     p_save.add_argument("--collection", default="")
     p_save.add_argument("--guid", default="", help="Podcast: the picked candidate's guid")
@@ -177,7 +217,10 @@ def main(argv: list[str] | None = None) -> int:
             from pawn_server.core import sources  # noqa: PLC0415
 
             tags = [t.strip() for t in args.tags.split(",") if t.strip()]
-            if sources.claims(args.url, cfg):
+            by_name = bool(args.podcast or (args.guid and args.feed))
+            if not args.url and not by_name:
+                return fail("give --url, or --podcast SHOW --episode NUMBER|TITLE|latest")
+            if by_name or sources.claims(args.url, cfg):
                 print_out(
                     save_source(
                         cfg,
@@ -186,6 +229,8 @@ def main(argv: list[str] | None = None) -> int:
                         collection=args.collection,
                         guid=args.guid,
                         feed=args.feed,
+                        podcast=args.podcast,
+                        episode=args.episode,
                     )
                 )
             else:

@@ -51,6 +51,10 @@ CONVERSATION_TOOLS = (
     "library_playlist",
     "about_me",
     "self_write",
+    "browser_open",
+    "browser_read",
+    "browser_act",
+    "browser_close",
 )
 
 
@@ -285,7 +289,9 @@ def build_pawn_clitools() -> dict[str, CliTool]:
             name="note_read",
             argv=_cli_argv("note_read.py"),
             summary=(
-                "Read a Markdown note from the vault. Required: --path KEY. "
+                "Read a note, PDF or DOCX from anywhere in the vault. Required: "
+                "--path KEY. Optional: --pages N-M for a PDF (long ones stop "
+                "early and say where to continue). "
                 "Optional: --follow-links N to also include [[wiki-linked]] "
                 "notes up to depth N."
             ),
@@ -294,8 +300,9 @@ def build_pawn_clitools() -> dict[str, CliTool]:
             name="note_search",
             argv=_cli_argv("note_search.py"),
             summary=(
-                "List vault notes. Optional: --folder PREFIX --tag TAG "
-                "--limit N. Defaults to listing under the agent root (Pawn/)."
+                "Find vault files (notes, PDF, DOCX). --query TEXT searches names "
+                "and text in the whole vault; without it, lists --folder PREFIX "
+                "(default Pawn/, use / for everything). Optional: --tag TAG --limit N."
             ),
         ),
         "note_write": CliTool(
@@ -566,8 +573,9 @@ def build_pawn_clitools() -> dict[str, CliTool]:
             name="browser_read",
             argv=[*_cli_argv("browser_read.py"), "text"],
             summary=(
-                "Read an already open tab again. Required: --tab ID (from "
-                "browser_open). Optional: --snapshot (outline of headings, links "
+                "Read an already open tab again; browser_open already returned the text, "
+                "so use this only for more. --tab ID (from browser_open; left out: the "
+                "last tab you opened this turn). Optional: --snapshot (outline of headings, links "
                 "and buttons instead of text) --max-chars N (read further when the "
                 "text was cut). The tab's browser is remembered."
             ),
@@ -730,7 +738,8 @@ def build_pawn_clitools() -> dict[str, CliTool]:
                 "the JS is the body of an async function; `page` is already on the start URL; "
                 "use page.$$eval / page.locator / page.evaluate; return a list of "
                 "objects each with a stable id, or one object; never use context, "
-                "newPage or browse.*). Optional: --allow HOST,HOST --id-field NAME "
+                "newPage or browse.*). Feeds show a few entries and load more on "
+                "scroll: scroll and wait in the script, collecting as you go. Optional: --allow HOST,HOST --id-field NAME "
                 "--interactive (the script clicks/types) --device NAME. Prints the "
                 "dry-run output; fix and propose again (same --name) until it is right."
             ),
@@ -834,13 +843,15 @@ def build_pawn_clitools() -> dict[str, CliTool]:
             name="library_save",
             argv=[*_cli_argv("library.py"), "save"],
             summary=(
-                "Save a web page to the user's library when they ask: --url URL, "
-                "optional --tags 'a,b' and --collection NAME. Pawn's browser reads the "
-                "page, the article goes to a vault note under Pawn/Library/, and it is "
-                "tagged and summarised. A podcast episode link (Spotify, Apple Podcasts, "
-                "Pocket Casts, Overcast, RSS) saves the episode's audio from the show's own "
-                "feed, with show notes, chapters and transcript, in the background; when it "
-                "lists candidates, ask which one and call again with --guid and --feed."
+                "Save a web page, or download a podcast episode, to the user's library when "
+                "they ask. Podcast: --podcast 'SHOW' --episode NUMBER|'TITLE'|latest finds "
+                "the episode by itself (no link, no web search first) and downloads its audio "
+                "from the show's own feed, with show notes, chapters and transcript, in the "
+                "background; an episode link (Spotify, Apple Podcasts, Pocket Casts, Overcast, "
+                "RSS) works too as --url. When it lists candidates, ask which one and call "
+                "again with --guid and --feed. Web page: --url URL; Pawn's browser reads it, "
+                "the article goes to a vault note under Pawn/Library/, and it is tagged and "
+                "summarised. Optional: --tags 'a,b' --collection NAME."
             ),
         ),
         "library_playlist": CliTool(
@@ -904,7 +915,7 @@ def build_pawn_clitools() -> dict[str, CliTool]:
                 "Required: --pulse ID. Optional: --status current (default) | unread | "
                 "alerted | new (appeared in the last run) | saved | gone | all, --since "
                 "24h|7d, --q TEXT, --limit N, --json. Use it to talk about the content "
-                "(open a link with browser_read when the title is not enough)."
+                "(open a link with browser_open when the title is not enough)."
             ),
         ),
         "pulse_mark": CliTool(
@@ -931,7 +942,7 @@ def build_pawn_clitools() -> dict[str, CliTool]:
             argv=[*_cli_argv("browser_read.py"), "close"],
             summary=(
                 "Close a tab opened with browser_open when you are done with it. "
-                "Required: --tab ID."
+                "--tab ID (left out: the last tab you opened this turn)."
             ),
         ),
         "phone_devices": CliTool(

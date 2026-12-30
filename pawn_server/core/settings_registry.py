@@ -81,6 +81,14 @@ FIELDS: list[SettingField] = [
         "the /model chat command.",
     ),
     SettingField(
+        "agent.side_tasks_use_chat_model",
+        "Side tasks use the chat's model",
+        "models",
+        "bool",
+        "Small model calls started by a chat (naming it, summaries made by tools) run on that "
+        "chat's model instead of the default one, so a local server does not load a second model.",
+    ),
+    SettingField(
         "capture.model",
         "Research capture model",
         "models",
@@ -1281,7 +1289,8 @@ FIELDS: list[SettingField] = [
         "Auto-name chats",
         "portal",
         "bool",
-        "Let the background model title and tag chats until you edit them.",
+        "Let a model title and tag chats until you edit them. It is the background model, or "
+        "the chat's own with Side tasks use the chat's model (Models).",
     ),
     SettingField(
         "portal.auto_name_every",
@@ -1303,7 +1312,23 @@ FIELDS: list[SettingField] = [
         "Public address",
         "sharing",
         "str",
-        "Base URL put into new links, e.g. https://host:4000. Empty: the address you are on.",
+        "Base URL for new links and for the links in notifications, e.g. https://host:4000. "
+        "Empty: the address you are on, and no links in notifications.",
+    ),
+    SettingField(
+        "sharing.notify_drops",
+        "Dead drops in notifications",
+        "sharing",
+        "bool",
+        "Matrix messages about inbox items, morning and weekly notes, pulses and vault results "
+        "get a read-only link without a password. Anyone in the room can open it.",
+    ),
+    SettingField(
+        "sharing.notify_ttl",
+        "Notification link lifetime",
+        "sharing",
+        "str",
+        "1h, 24h, 7d, 30d … Never longer than the longest lifetime.",
     ),
     SettingField(
         "sharing.default_ttl", "Default lifetime", "sharing", "str", "1h, 24h, 7d, 30d …"

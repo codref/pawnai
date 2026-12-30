@@ -73,6 +73,14 @@ class FakeS3Client:
         with open(Filename, "rb") as fh:
             self.put_object(Bucket=Bucket, Key=Key, Body=fh.read())
 
+    def copy_object(self, *, Bucket: str, Key: str, CopySource: dict) -> dict:
+        if CopySource["Key"] not in self.objects:
+            raise _no_such_key(CopySource["Key"])
+        etag = self.put_object(
+            Bucket=Bucket, Key=Key, Body=self.objects[CopySource["Key"]]["body"]
+        )["ETag"]
+        return {"CopyObjectResult": {"ETag": etag}}
+
     def delete_object(self, *, Bucket: str, Key: str) -> None:
         self.objects.pop(Key, None)
 

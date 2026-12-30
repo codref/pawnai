@@ -155,6 +155,8 @@ export interface ChatDetail extends Chat, ChatArchiveState {
   side_chats: Chat[];
   /** Live pulses this chat started (the panel polls for their cards). */
   pulse_count?: number;
+  /** A turn is still running on the server; its answer is not stored yet. */
+  answering?: boolean;
   /** Vault files this chat's turns wrote and that still exist. */
   resource_count?: number;
 }
@@ -397,6 +399,8 @@ export interface SessionHit {
 /** GET /v1/portal/link-preview: can the portal frame this page, and what is it. */
 export interface LinkPreview {
   url: string;
+  /** What the iframe loads when it is not the page itself (a Reddit post's embed). */
+  frame_url?: string;
   framable: boolean;
   reason: string;
   error?: string;
@@ -519,6 +523,24 @@ export interface ReindexResult {
   files: number;
   indexed: number;
   removed: number;
+}
+
+export interface UploadOptions {
+  /** Path inside *folder*, for files of an uploaded folder (names are kept). */
+  path?: string;
+  overwrite?: boolean;
+}
+
+export interface FolderMoved {
+  path: string;
+  files: { src: string; key: string; etag: string }[];
+}
+
+/** Result of extracting a zip archive into the vault. */
+export interface UnzipResult {
+  folder: string;
+  files: string[];
+  skipped: { name: string; reason: string }[];
 }
 
 export interface FileStat {
@@ -2328,7 +2350,8 @@ export interface Share {
   ref: string;
   title: string;
   mode: ShareMode;
-  options: { anonymize?: boolean };
+  /** `origin: "notify"`: Pawn made it for a Matrix notification. */
+  options: { anonymize?: boolean; origin?: string };
   has_password: boolean;
   state: ShareState;
   created_at: string | null;
@@ -3683,7 +3706,18 @@ export interface PortalApi {
   recentEdits(limit?: number): Promise<RecentEdit[]>;
   noteCrypto(): Promise<NoteCryptoParams | null>;
   setNoteCrypto(params: NoteCryptoParams): Promise<void>;
-  uploadFile(file: File, folder?: string): Promise<FileStat>;
+  /** *folder*: "" = scratchpad, "/" = vault root. 409 when it exists and not *overwrite*. */
+  uploadFile(file: File, folder?: string, opts?: UploadOptions): Promise<FileStat>;
+  listVaultFolders(): Promise<string[]>;
+  createVaultFolder(path: string): Promise<string>;
+  /** Rename or move a folder with its files; 409 when *dst* exists. */
+  moveVaultFolder(src: string, dst: string): Promise<FolderMoved>;
+  /** 409 with the number of files unless empty or *recursive*. Returns the deleted keys. */
+  deleteVaultFolder(path: string, recursive?: boolean): Promise<string[]>;
+  /** Extract an uploaded zip into a new folder under *folder*; the zip is not kept. */
+  uploadUnzip(file: File, folder?: string): Promise<UnzipResult>;
+  /** Extract a zip already in the vault; 409 when files exist and not *overwrite*. */
+  unzipFile(key: string, folder: string, overwrite?: boolean): Promise<UnzipResult>;
   getFileTags(key: string): Promise<FileTags>;
   setFileTags(key: string, tags: string[]): Promise<FileTags>;
   reindexFiles(): Promise<ReindexResult>;
@@ -3696,6 +3730,8 @@ export interface PortalApi {
 
   inboxCounts(opts?: { vault?: boolean }): Promise<InboxCounts>;
   listItems(params?: ItemListParams): Promise<ItemsPage>;
+  /** One item by id or short id, whatever its status. */
+  getItem(id: string): Promise<InboxItem>;
   itemAction(id: string, action: ItemAction, arg?: string): Promise<ItemActionResult>;
   deleteItems(body: ItemsDeleteBody): Promise<{ deleted: number; receipts: string[] }>;
   bulkItems(ids: string[], action: ItemBulkAction, arg?: string): Promise<ItemsBulkResult>;

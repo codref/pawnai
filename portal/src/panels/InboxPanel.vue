@@ -7,7 +7,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { api, type CaptureAtom, type CaptureCollection, type Idea, type InboxItem, type ItemAction, type ItemLane } from "@/api";
 import { useInboxStore, type InboxSection } from "@/stores/inbox";
 import { useTabsStore } from "@/stores/tabs";
-import { openBrainmap, openFile, openSession } from "@/router";
+import { inboxRoute, openBrainmap, openFile, openInbox, openSession } from "@/router";
 import { confirmAction, promptText } from "@/lib/dialogs";
 import { fullTime, relativeTime } from "@/lib/time";
 import { vTarget, type LocalAction, type Target } from "@/lib/targets";
@@ -183,6 +183,30 @@ async function bulkSelected(action: "file" | "mute" | "unmute" | "check"): Promi
   if (!ids.length) return;
   selected.value = new Set();
   await inbox.bulk(ids, action, action === "check" ? nextWorkingDay() : undefined);
+}
+
+// ── the item a link points at (`?item=`) ─────────────────────────────────
+
+const linked = ref<InboxItem | null>(null);
+const linkedGone = ref(false);
+
+async function loadLinked(): Promise<void> {
+  const id = inboxRoute.item;
+  if (linked.value?.id !== id) linked.value = null;
+  linkedGone.value = false;
+  if (!id) return;
+  try {
+    const item = await api().getItem(id);
+    if (inboxRoute.item === id) linked.value = item;
+  } catch {
+    if (inboxRoute.item === id) linkedGone.value = true;
+  }
+}
+watch(() => inboxRoute.item, () => void loadLinked(), { immediate: true });
+
+async function runLinked(item: InboxItem, action: ItemAction, arg?: string): Promise<void> {
+  await run(item, action, arg);
+  await loadLinked();
 }
 
 // ── keyboard ─────────────────────────────────────────────────────────────
@@ -544,6 +568,26 @@ const sectionCount = (s: InboxSection) =>
         @click="onBoard ? boardView.load() : inbox.section === 'items' ? inbox.loadItems() : inbox.loadVault()"
       />
     </div>
+
+    <!-- ── The item a notification linked to ───────────────────────────── -->
+    <section v-if="linked || linkedGone" class="linked border-b q-px-md q-py-sm" aria-label="Linked item">
+      <div class="row items-center no-wrap text-caption text-muted q-mb-xs">
+        <q-icon name="link" size="16px" class="q-mr-xs" />
+        {{ linked ? "From your notification" : "This item no longer exists." }}
+        <q-space />
+        <q-btn flat dense round size="sm" icon="close" aria-label="Close linked item" @click="openInbox({}, '')" />
+      </div>
+      <ItemCard
+        v-if="linked"
+        :item="linked"
+        :checkbox="false"
+        :busy="inbox.busy.has(linked.id)"
+        :source-link="Boolean(linked.source_ref)"
+        :target="itemTarget(linked)"
+        @action="(action, arg) => linked && runLinked(linked, action, arg)"
+        @filter-source="linked && inbox.setQuery({ sourceRef: linked.source_ref, scope: 'all' })"
+      />
+    </section>
 
     <!-- ── Board (default Items view) ──────────────────────────────────── -->
     <InboxBoard v-if="onBoard" class="col" :target-for="itemTarget" @open-lane="openLane" />
@@ -1004,6 +1048,11 @@ const sectionCount = (s: InboxSection) =>
 </template>
 
 <style scoped>
+.linked {
+  flex: none;
+  max-height: 60%;
+  overflow-y: auto;
+}
 .lane-count {
   margin-left: 6px;
   opacity: 0.7;

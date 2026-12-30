@@ -1,96 +1,83 @@
 <script setup lang="ts">
-// The link preview window (lib/linkPreview). Listens for plain clicks on web
-// links anywhere in rendered Markdown and shows the page with LinkPreviewBody
-// in a floating window: drag it by its header, resize it from any edge or
-// corner, double-click the header to maximize. It is not modal, so the chat
-// behind stays usable and another link click swaps the page. Its rect is
-// remembered per browser. "Pin" moves the page into a web tab.
+// Link previews (lib/linkPreview). Listens for plain clicks on web links
+// anywhere in rendered Markdown and shows the page in a floating window
+// (LinkPreviewWindow). Not modal: the chat behind stays usable and another
+// link click swaps the page. Minimized windows wait in a tray of chips that
+// can be dragged anywhere; its place is remembered per browser.
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import { copyToClipboard, Notify } from "quasar";
 import type { LinkPreview } from "@/api";
 import {
-  clampRect,
+  clampTray,
   closePreview,
-  defaultRect,
-  dragRect,
+  frontPreview,
   hostOf,
   openPreview,
+  previews,
   previewTarget,
-  previewUrl,
-  type WinRect,
+  restorePreview,
+  type TrayPos,
 } from "@/lib/linkPreview";
 import { loadJson, saveJson } from "@/lib/storage";
-import { openWeb } from "@/router";
-import LinkPreviewBody from "./LinkPreviewBody.vue";
+import LinkPreviewWindow from "./LinkPreviewWindow.vue";
 
-const RECT_KEY = "pawn.linkPreview.rect";
-const EDGES = ["n", "s", "e", "w", "ne", "nw", "se", "sw"] as const;
+const TRAY_KEY = "pawn.linkPreview.tray";
+const DRAG_PX = 5;
 
-const info = ref<LinkPreview | null>(null);
-const maximized = ref(false);
-const dragging = ref(false);
-const rect = ref<WinRect>(viewportClamp(loadJson<WinRect | null>(RECT_KEY, null)));
+const infos = ref<Record<number, LinkPreview | null>>({});
+/** Not reactive: only called from clicks, and ref callbacks run on every render. */
+const windows = new Map<number, InstanceType<typeof LinkPreviewWindow>>();
+const chips = computed(() => previews.value.filter((w) => w.minimized));
 
-function viewport(): { vw: number; vh: number } {
-  return { vw: window.innerWidth || 1200, vh: window.innerHeight || 800 };
+function titleOf(id: number, url: string): string {
+  return infos.value[id]?.title || hostOf(url);
 }
 
-function viewportClamp(r: WinRect | null): WinRect {
-  const { vw, vh } = viewport();
-  const ok = r && [r.x, r.y, r.w, r.h].every((n) => typeof n === "number" && Number.isFinite(n));
-  return clampRect(ok ? r : defaultRect(vw, vh), vw, vh);
+function setWindow(id: number, el: unknown): void {
+  if (el) windows.set(id, el as InstanceType<typeof LinkPreviewWindow>);
+  else windows.delete(id);
 }
 
-const style = computed(() =>
-  maximized.value
-    ? { left: "8px", top: "8px", right: "8px", bottom: "8px" }
-    : {
-        left: `${rect.value.x}px`,
-        top: `${rect.value.y}px`,
-        width: `${rect.value.w}px`,
-        height: `${rect.value.h}px`,
-      },
-);
+// ── chip tray: placed from the bottom right corner ────────────────────────
+const tray = ref<HTMLElement | null>(null);
+const pos = ref<TrayPos>(fit(loadJson<TrayPos | null>(TRAY_KEY, null)));
+let from = { x: 0, y: 0, pos: pos.value };
+let moved = false;
 
-// ── drag / resize ─────────────────────────────────────────────────────────
-let edge = "";
-let sx = 0;
-let sy = 0;
-let start: WinRect = rect.value;
+function fit(p: TrayPos | null): TrayPos {
+  const box = tray.value?.getBoundingClientRect();
+  return clampTray(p, window.innerWidth || 1200, window.innerHeight || 800, box?.width ?? 240, box?.height ?? 40);
+}
 
-function begin(ev: PointerEvent, which: string): void {
+function onTrayDown(ev: PointerEvent): void {
   if (ev.button !== 0) return;
-  if ((ev.target as HTMLElement).closest(".q-btn")) return; // header buttons stay buttons
-  if (maximized.value) {
-    if (which !== "move") return;
-    maximized.value = false; // dragging a maximized window restores it under the pointer
-    const { vw } = viewport();
-    rect.value = clampRect({ ...rect.value, x: ev.clientX - rect.value.w / 2, y: ev.clientY - 16 }, vw, viewport().vh);
-  }
+  from = { x: ev.clientX, y: ev.clientY, pos: pos.value };
+  moved = false;
+  window.addEventListener("pointermove", onTrayMove);
+  window.addEventListener("pointerup", onTrayUp);
+  window.addEventListener("pointercancel", onTrayUp);
+}
+
+function onTrayMove(ev: PointerEvent): void {
+  const dx = ev.clientX - from.x;
+  const dy = ev.clientY - from.y;
+  if (!moved && Math.hypot(dx, dy) < DRAG_PX) return;
+  moved = true;
+  pos.value = fit({ right: from.pos.right - dx, bottom: from.pos.bottom - dy });
+}
+
+function onTrayUp(): void {
+  window.removeEventListener("pointermove", onTrayMove);
+  window.removeEventListener("pointerup", onTrayUp);
+  window.removeEventListener("pointercancel", onTrayUp);
+  if (moved) saveJson(TRAY_KEY, pos.value);
+}
+
+/** The click that ends a drag is not a click on a chip. */
+function onTrayClick(ev: MouseEvent): void {
+  if (!moved) return;
+  moved = false;
   ev.preventDefault();
-  edge = which;
-  sx = ev.clientX;
-  sy = ev.clientY;
-  start = { ...rect.value };
-  dragging.value = true; // the iframe would swallow pointer events mid-drag
-  window.addEventListener("pointermove", onMove);
-  window.addEventListener("pointerup", end, { once: true });
-  window.addEventListener("pointercancel", end, { once: true });
-}
-
-function onMove(ev: PointerEvent): void {
-  const { vw, vh } = viewport();
-  rect.value = clampRect(dragRect(start, edge, ev.clientX - sx, ev.clientY - sy), vw, vh);
-}
-
-function end(): void {
-  window.removeEventListener("pointermove", onMove);
-  dragging.value = false;
-  saveJson(RECT_KEY, rect.value);
-}
-
-function toggleMax(): void {
-  maximized.value = !maximized.value;
+  ev.stopPropagation();
 }
 
 // ── global listeners ──────────────────────────────────────────────────────
@@ -102,11 +89,12 @@ function onDocClick(ev: MouseEvent): void {
 }
 
 function onKey(ev: KeyboardEvent): void {
-  if (ev.key === "Escape" && previewUrl.value && !ev.defaultPrevented) closePreview();
+  const front = frontPreview();
+  if (ev.key === "Escape" && front && !ev.defaultPrevented) closePreview(front.id);
 }
 
 function onResize(): void {
-  rect.value = viewportClamp(rect.value);
+  pos.value = fit(pos.value);
 }
 
 onMounted(() => {
@@ -118,184 +106,97 @@ onBeforeUnmount(() => {
   document.removeEventListener("click", onDocClick);
   document.removeEventListener("keydown", onKey);
   window.removeEventListener("resize", onResize);
-  window.removeEventListener("pointermove", onMove);
+  onTrayUp();
 });
-
-// ── actions ───────────────────────────────────────────────────────────────
-function current(): string {
-  return info.value?.url || previewUrl.value || "";
-}
-
-function openInBrowser(): void {
-  const url = current();
-  if (url) window.open(url, "_blank", "noopener,noreferrer");
-  closePreview();
-}
-
-function pin(): void {
-  const url = current();
-  closePreview();
-  if (url) openWeb(url, { pin: true });
-}
-
-async function copyLink(): Promise<void> {
-  const url = current();
-  if (!url) return;
-  await copyToClipboard(url);
-  Notify.create({ message: "Link copied", timeout: 1200, position: "bottom-right" });
-}
 </script>
 
 <template>
   <Teleport to="body">
+    <LinkPreviewWindow
+      v-for="w in previews"
+      :key="w.id"
+      :ref="(el) => setWindow(w.id, el)"
+      :win="w"
+      @info="(i) => (infos[w.id] = i)"
+    />
     <div
-      v-if="previewUrl"
-      class="lpw shadow-10"
-      :class="{ 'lpw--dragging': dragging }"
-      :style="style"
-      role="dialog"
-      :aria-label="info?.title || hostOf(previewUrl)"
+      v-if="chips.length"
+      ref="tray"
+      class="lpc-tray"
+      :style="{ right: `${pos.right}px`, bottom: `${pos.bottom}px` }"
+      aria-label="Minimized pages"
+      @pointerdown="onTrayDown"
+      @click.capture="onTrayClick"
     >
-      <div class="lpw__bar" @pointerdown="begin($event, 'move')" @dblclick="toggleMax">
-        <img v-if="info?.icon" :src="info.icon" class="lpw__icon" alt="" referrerpolicy="no-referrer" />
-        <q-icon v-else name="public" size="18px" class="text-muted" />
-        <div class="lpw__title ellipsis">
-          <div class="ellipsis text-weight-medium">{{ info?.title || hostOf(previewUrl) }}</div>
-          <div class="ellipsis text-caption text-muted">{{ info?.url || previewUrl }}</div>
-        </div>
-        <q-btn flat dense no-caps icon="open_in_new" label="Open in browser" @click="openInBrowser" />
-        <q-btn flat dense round icon="push_pin" @click="pin">
-          <q-tooltip>Pin as a tab</q-tooltip>
+      <div v-for="w in chips" :key="w.id" class="lpc shadow-4">
+        <button type="button" class="lpc__open" :title="`Restore ${titleOf(w.id, w.url)}`" @click="restorePreview(w.id)">
+          <img
+            v-if="infos[w.id]?.icon"
+            :src="infos[w.id]?.icon ?? undefined"
+            class="lpc__icon"
+            alt=""
+            draggable="false"
+            referrerpolicy="no-referrer"
+          />
+          <q-icon v-else name="public" size="16px" />
+          <span class="ellipsis">{{ titleOf(w.id, w.url) }}</span>
+        </button>
+        <q-btn flat dense round size="sm" icon="tab" aria-label="Dock as tab" @click="windows.get(w.id)?.dock()">
+          <q-tooltip>Dock as tab</q-tooltip>
         </q-btn>
-        <q-btn flat dense round icon="content_copy" @click="copyLink">
-          <q-tooltip>Copy link</q-tooltip>
-        </q-btn>
-        <q-btn flat dense round :icon="maximized ? 'fullscreen_exit' : 'fullscreen'" @click="toggleMax">
-          <q-tooltip>{{ maximized ? "Restore" : "Maximize" }}</q-tooltip>
-        </q-btn>
-        <q-btn flat dense round icon="close" @click="closePreview">
-          <q-tooltip>Close (Esc)</q-tooltip>
+        <q-btn flat dense round size="sm" icon="close" aria-label="Close page" @click="closePreview(w.id)">
+          <q-tooltip>Close</q-tooltip>
         </q-btn>
       </div>
-      <LinkPreviewBody
-        class="lpw__body"
-        :url="previewUrl"
-        @info="(i) => (info = i)"
-        @navigate="openPreview"
-        @open-in-browser="openInBrowser"
-      />
-      <template v-if="!maximized">
-        <div
-          v-for="e in EDGES"
-          :key="e"
-          :class="['lpw__edge', `lpw__edge--${e}`]"
-          @pointerdown="begin($event, e)"
-        />
-      </template>
     </div>
   </Teleport>
 </template>
 
 <style scoped>
-.lpw {
+.lpc-tray {
   position: fixed;
-  z-index: 5000;
+  z-index: 5100; /* above preview windows (5000), so chips stay in reach */
   display: flex;
   flex-direction: column;
-  border-radius: 8px;
-  overflow: hidden;
-  border: 1px solid var(--pawn-border);
-  background: var(--pawn-bg);
-}
-.lpw--dragging {
+  align-items: flex-end;
+  gap: 6px;
+  max-height: calc(100vh - 16px);
+  touch-action: none;
   user-select: none;
 }
-.lpw--dragging :deep(iframe) {
-  pointer-events: none;
+.lpc {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  width: 260px;
+  max-width: calc(100vw - 16px);
+  padding: 3px 6px 3px 4px;
+  border: 1px solid var(--pawn-border);
+  border-radius: 8px;
+  background: var(--pawn-tabbar);
 }
-.lpw__bar {
+.lpc:hover {
+  border-color: var(--pawn-neon, var(--q-primary));
+}
+.lpc__open {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 8px 6px 12px;
-  border-bottom: 1px solid var(--pawn-border);
-  background: var(--pawn-tabbar);
-  cursor: move;
-  touch-action: none;
+  padding: 4px 6px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
 }
-.lpw__icon {
-  width: 18px;
-  height: 18px;
+.lpc__icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
   object-fit: contain;
-}
-.lpw__title {
-  flex: 1;
-  min-width: 0;
-  line-height: 1.2;
-}
-.lpw__body {
-  flex: 1;
-  min-height: 0;
-}
-.lpw__edge {
-  position: absolute;
-  z-index: 2;
-  touch-action: none;
-}
-.lpw__edge--n,
-.lpw__edge--s {
-  left: 8px;
-  right: 8px;
-  height: 6px;
-  cursor: ns-resize;
-}
-.lpw__edge--n {
-  top: -3px;
-}
-.lpw__edge--s {
-  bottom: -3px;
-}
-.lpw__edge--e,
-.lpw__edge--w {
-  top: 8px;
-  bottom: 8px;
-  width: 6px;
-  cursor: ew-resize;
-}
-.lpw__edge--e {
-  right: -3px;
-}
-.lpw__edge--w {
-  left: -3px;
-}
-.lpw__edge--ne,
-.lpw__edge--nw,
-.lpw__edge--se,
-.lpw__edge--sw {
-  width: 14px;
-  height: 14px;
-}
-.lpw__edge--ne {
-  top: -3px;
-  right: -3px;
-  cursor: nesw-resize;
-}
-.lpw__edge--sw {
-  bottom: -3px;
-  left: -3px;
-  cursor: nesw-resize;
-}
-.lpw__edge--nw {
-  top: -3px;
-  left: -3px;
-  cursor: nwse-resize;
-}
-.lpw__edge--se {
-  bottom: -3px;
-  right: -3px;
-  cursor: nwse-resize;
-}
-.text-muted {
-  color: var(--pawn-muted);
 }
 </style>

@@ -141,8 +141,6 @@ vault:
   # Optional daily note path template; leave null so Pawn never edits dailies.
   daily_note_path: null
   auto_push_transcript: false
-  # Used only to build obsidian://open links in Matrix notifications.
-  obsidian_vault_name: ""
 
 vault_watcher:
   # Polls Pawn/Tasks/ for todo / approved-review notes.

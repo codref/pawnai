@@ -34,9 +34,30 @@ function wikilinks(md: MarkdownIt): void {
   });
 }
 
-const md = new MarkdownIt({ html: true, linkify: true, breaks: false, typographer: false }).use(
-  wikilinks,
-);
+/** `- [ ] task`: the mark is wrapped, not replaced, so textContent (what
+ * annotations anchor on) stays the same; styles.css draws it as a box. */
+function taskLists(md: MarkdownIt): void {
+  md.core.ruler.after("inline", "task_lists", (state) => {
+    const { tokens } = state;
+    for (let i = 2; i < tokens.length; i++) {
+      if (tokens[i].type !== "inline" || tokens[i - 1].type !== "paragraph_open") continue;
+      if (tokens[i - 2].type !== "list_item_open") continue;
+      const first = tokens[i].children?.[0];
+      const m = first?.type === "text" ? /^\[([ xX])\](?=\s)/.exec(first.content) : null;
+      if (!first || !m) continue;
+      const done = m[1] !== " ";
+      const mark = new state.Token("html_inline", "", 0);
+      mark.content = `<span class="task-mark${done ? " done" : ""}" role="img" aria-label="${done ? "Done" : "To do"}">${m[0]}</span>`;
+      first.content = first.content.slice(m[0].length);
+      tokens[i].children!.unshift(mark);
+      tokens[i - 2].attrJoin("class", "task");
+    }
+  });
+}
+
+const md = new MarkdownIt({ html: true, linkify: true, breaks: false, typographer: false })
+  .use(wikilinks)
+  .use(taskLists);
 /** Repair the scheme glitches models write ("httpshttps://x", "https://https://x",
  * "https//x"), so the link still works. */
 export function repairUrl(href: string): string {

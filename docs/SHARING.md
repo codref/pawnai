@@ -1,8 +1,8 @@
 # Sharing: dead drops
 
 A dead drop is a read-only public link to one thing: a **chat**, a **vault
-file** (Markdown, text, image or PDF), a **library item** or a **session
-transcript**. It is off until you turn it on.
+file** (Markdown, text, image or PDF), a **library item**, a **session
+transcript** or an **inbox item**. It is off until you turn it on.
 
 ## Turn it on
 
@@ -16,6 +16,8 @@ sharing:
   # default_password: true
   # max_asset_mb: 300
   # access_log_days: 90
+  # notify_drops: false      # dead drops in Matrix notifications
+  # notify_ttl: 30d
 ```
 
 The same fields are in the portal under **Settings → Sharing**. Run
@@ -39,6 +41,27 @@ The link and password are shown once. Send them on different channels.
 new link, new password, revoke, **Burn all**. Without the portal:
 `pawn-server shares list|revoke ID|revoke-all`.
 
+## Notifications
+
+With `sharing.public_url` set, every notification links to the portal: the inbox
+item (`#/inbox?item=`) or the note (`#/file?key=`). The address works with or
+without `/portal` at the end. Without it, notifications have no links.
+
+`sharing.notify_drops` (**Dead drops in notifications**) adds **Read**, a frozen
+drop without a password that lives for `sharing.notify_ttl` (30 days, never
+longer than `max_ttl`). It is meant for reading on a phone.
+
+- Inbox items, people updates, pulse alerts, the morning and weekly notes and
+  vault results get one. Call alerts and reminders get only the portal link.
+- If the content seems to hold a credential, cannot be shared, or the drop
+  fails, the message goes out with the portal link alone.
+- Only Matrix gets the drop. ntfy gets the portal link. A message that could not
+  be queued has its drop revoked.
+- Anyone in the notification room can open it. These drops are under
+  **Notifications** in the Dead drops tab; **Burn all** ends them too.
+
+Logic: `pawn_server/core/notify_links.py`; tests: `tests/test_notify_links.py`.
+
 ## What leaves
 
 | Kind | Included | Never included |
@@ -46,6 +69,7 @@ new link, new password, revoke, **Burn all**. Without the portal:
 | Chat | title, both sides' text, images you attached | injected context, tool trail, model and run ids, archived messages, annotations, side chats, files the chat wrote |
 | Vault file | Markdown body, or the image / PDF | frontmatter, comments, linked and embedded notes, paths |
 | Library | title, source link, summary, article, narration, audio | your `## Notes`, relevance to goals, tags, collection |
+| Inbox item | text, context, quote, thread, owner, due date, why you were notified (not for pulses), name of the source | payload, ids, related notes, paths |
 | Session | title, date, turns with speaker names (or "Speaker 1, 2…") | source audio, screenshots, annotations, items, speaker ids |
 
 Inline `pawn-block` tables, charts and stats are shown; `pulse` and `map`
@@ -64,7 +88,10 @@ blocks are not.
   open also checks that it still exists, which covers deletes made in Obsidian.
 - The page at `/s` is a separate bundle with a strict content security policy:
   no raw HTML, nothing loaded from other hosts, no access to the portal token.
-- Only the portal creates links. The agent has no tool for it.
+- Links are created by you in the portal and, when switched on, by the server for
+  its own notifications. The agent has no tool for it.
+- An inbox item's drop ends when the item is ignored or deleted, or its session
+  goes to the trash. Filing it keeps the drop.
 
 **Not covered:** the server holds the plain text (this is not end-to-end
 encryption), and anyone with the link and password can copy what they read.

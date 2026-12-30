@@ -273,6 +273,42 @@ body.pawn-resizing .q-header {
   color: var(--pawn-muted);
 }
 .markdown img { max-width: 100%; }
+.markdown th { background: var(--pawn-code-bg); text-align: left; font-weight: 600; }
+.markdown hr { border: 0; border-top: 1px solid var(--pawn-border); margin: 1.2rem 0; }
+.markdown li + li { margin-top: 0.15rem; }
+/* Task lists (lib/markdown.ts): the text "[x]" stays, a box is drawn over it. */
+.markdown li.task { list-style: none; }
+.markdown .task-mark { font-size: 0; }
+.markdown .task-mark::before {
+  content: "";
+  display: inline-block;
+  box-sizing: border-box;
+  width: 15px;
+  height: 15px;
+  margin-left: -1.25rem;
+  margin-right: 1px;
+  vertical-align: -2px;
+  /* Same baseline with and without the tick. */
+  overflow: hidden;
+  border: 1.5px solid var(--pawn-muted);
+  border-radius: 3px;
+  font-size: 11px;
+  line-height: 12px;
+  font-weight: 700;
+  text-align: center;
+}
+.markdown .task-mark.done::before {
+  content: "✓";
+  color: var(--pawn-bg);
+  background: var(--pawn-ed-link);
+  border-color: var(--pawn-ed-link);
+}
+.markdown img.vault-embed {
+  display: block;
+  max-width: 100%;
+  margin: 6px 0;
+  border-radius: 4px;
+}
 .markdown a.wikilink {
   text-decoration: none;
   border-bottom: 1px dashed currentColor;
@@ -1509,6 +1545,19 @@ body.pawn-skin-cyberpunk .markdown ul > li::before {
 body.pawn-skin-cyberpunk .markdown ul ul > li::before {
   background: transparent;
   box-shadow: inset 0 0 0 1px var(--pawn-hot);
+}
+body.pawn-skin-cyberpunk .markdown ul > li.task::before {
+  display: none;
+}
+body.pawn-skin-cyberpunk .markdown .task-mark::before {
+  border-radius: 0;
+  border-color: var(--pawn-neon);
+}
+body.pawn-skin-cyberpunk .markdown .task-mark.done::before {
+  background: var(--pawn-neon);
+}
+body.pawn-skin-cyberpunk .source-view {
+  border-radius: 0;
 }
 body.pawn-skin-cyberpunk .markdown li + li {
   margin-top: 0.2rem;

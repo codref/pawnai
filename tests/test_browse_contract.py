@@ -172,3 +172,50 @@ def test_tab_commands_follow_the_browser_that_opened_the_tab(env: SimpleNamespac
     assert "server browser" in on_server and "Also online: ada" in on_server
     assert "--device ada" in on_server
     assert browser_line(cfg, {"device": "ada"}, "browse_read").startswith("Browser: ada (the user's")
+
+
+def test_tab_shorthand_means_the_tabs_this_turn_opened(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pawn_server.core.browser.routing import remember_open, resolve_tab
+
+    cfg = env.cfg
+    server = _desktop(env.dsn, "server", platform="pawn-server", caps=("browse_read",))
+    clock = [datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=5)]
+
+    def command(op: str, tab: str, chat: str = "chat:a") -> None:
+        clock[0] += timedelta(seconds=1)
+        cid = f"{op}{tab}"
+        with _get_session(env.dsn) as db:
+            db.add(
+                DeviceCommand(
+                    id=cid, device_id=server, tool="browse_read", status="ok", args={},
+                    result={"op": op, "tab": tab}, created_at=clock[0],
+                )
+            )  # fmt: skip
+        if op == "open":
+            remember_open(cfg, {"id": cid, "status": "ok"}, chat)
+
+    monkeypatch.delenv("PAWN_PARENT_RUN_ID", raising=False)
+    command("open", "700")  # outside a turn: belongs to nobody
+    assert resolve_tab(cfg, "1", "chat:a") == "1"
+    assert resolve_tab(cfg, None, "chat:a") == ""
+
+    monkeypatch.setenv("PAWN_PARENT_RUN_ID", "run1")
+    command("open", "900", "chat:b")  # another chat, same process-wide run id
+    assert resolve_tab(cfg, "1", "chat:a") == "1"
+    command("open", "901")
+    assert resolve_tab(cfg, "1", "chat:a") == "901"
+    assert resolve_tab(cfg, "0", "chat:a") == "901"
+    assert resolve_tab(cfg, "", "chat:a") == resolve_tab(cfg, "last", "chat:a") == "901"
+    assert resolve_tab(cfg, "474403431", "chat:a") == "474403431"  # real ids pass through
+    command("close", "901")
+    assert resolve_tab(cfg, "last", "chat:a") == ""  # nothing left open
+    command("open", "902")
+    assert resolve_tab(cfg, "2", "chat:a") == "902"
+    assert resolve_tab(cfg, "1", "chat:a") == "902"  # tab 1 is closed; one tab is left
+    command("open", "903")
+    assert resolve_tab(cfg, "1", "chat:a") == "1"  # two are open: do not guess
+    assert resolve_tab(cfg, None, "chat:a") == "903"
+    monkeypatch.setenv("PAWN_PARENT_RUN_ID", "run2")
+    assert resolve_tab(cfg, "1", "chat:a") == "1"  # a new turn starts over

@@ -5,6 +5,7 @@ Matrix uses the existing queue producer. ntfy is optional.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import urllib.request
 from typing import Any, Optional
@@ -20,26 +21,37 @@ async def notify(
     link: str = "",
     item_id: str = "",
 ) -> bool:
-    """Deliver *text*. Failures are recorded and do not raise.
+    """Deliver *text* with links to its content (``notify_links``).
+
+    *link* is a vault key or a web address. Failures are recorded and do not raise.
 
     Returns whether at least one configured channel (Matrix, ntfy) took it.
     """
     from pawn_agent.core.coworker import db as itemdb  # noqa: PLC0415
-    from pawn_server.core.vault_protocol import build_obsidian_open_url  # noqa: PLC0415
+    from pawn_server.core import notify_links  # noqa: PLC0415
 
-    vault_name = getattr(cfg.vault, "obsidian_vault_name", "") or ""
-    open_url = build_obsidian_open_url(vault_name, link) if link and vault_name else ""
-    body = text if not open_url else f"{text}\nOpen: {open_url}"
+    matrix = _matrix_configured(cfg)
+    links = await asyncio.to_thread(
+        notify_links.links_for, cfg, kind=kind, link=link, item_id=item_id, drop=matrix
+    )
     outcome = "sent"
     error: Optional[str] = None
     delivered = False
     try:
-        delivered = await _matrix(cfg, kind=kind, text=body, item_id=item_id, link=link)
+        if matrix:
+            body = "\n".join(part for part in (text, links.markdown()) if part)
+            await _matrix(cfg, kind=kind, text=body, item_id=item_id, link=link)
+            delivered = True
     except Exception as exc:
         outcome = "matrix_failed"
         error = str(exc)
         logger.warning("coworker matrix notify failed: %s", exc)
-    ntfy_error = _ntfy(cfg, text=body, link=open_url or link)
+        await asyncio.to_thread(notify_links.withdraw, cfg, links)
+    # The ntfy server may be someone else's: it never sees a dead drop.
+    ntfy_link = links.portal or links.page
+    ntfy_error = _ntfy(
+        cfg, text=f"{text}\nOpen: {ntfy_link}" if ntfy_link else text, link=ntfy_link
+    )
     if ntfy_error:
         error = (error + "; " if error else "") + ntfy_error
         if outcome == "sent":
@@ -67,22 +79,26 @@ def _ntfy_configured(cfg: Any) -> bool:
     return bool(base and getattr(notify_cfg, "topic", ""))
 
 
-async def _matrix(cfg: Any, *, kind: str, text: str, item_id: str, link: str) -> bool:
-    """Queue the Matrix message; False when Matrix is not configured."""
-    target = getattr(cfg.coworker, "matrix_target", None) or "matrix"
-    if not getattr(cfg, "queue_producers", None) or target not in (cfg.queue_producers or {}):
-        return False
+def _matrix_target(cfg: Any) -> str:
+    return getattr(cfg.coworker, "matrix_target", None) or "matrix"
+
+
+def _matrix_configured(cfg: Any) -> bool:
+    return _matrix_target(cfg) in (getattr(cfg, "queue_producers", None) or {})
+
+
+async def _matrix(cfg: Any, *, kind: str, text: str, item_id: str, link: str) -> None:
+    """Queue the Matrix message."""
     from pawn_agent.tools.push_queue_message import push_queue_message_impl  # noqa: PLC0415
 
     receipt = await push_queue_message_impl(
         cfg,
-        target=target,
+        target=_matrix_target(cfg),
         command="notify",
         payload={"text": text, "kind": kind, "item_id": item_id, "task_key": link},
     )
     if str(receipt).startswith("Error"):
         raise RuntimeError(receipt)
-    return True
 
 
 def _ntfy(cfg: Any, *, text: str, link: str) -> Optional[str]:

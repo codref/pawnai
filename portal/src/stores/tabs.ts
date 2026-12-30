@@ -684,6 +684,7 @@ export const useTabsStore = defineStore("tabs", () => {
     groups,
     root,
     focusedId,
+    lastDocked,
     focused,
     activeId,
     active,

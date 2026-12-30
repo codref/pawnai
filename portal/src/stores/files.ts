@@ -1,8 +1,11 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
-import { api, type FileListing } from "@/api";
+import { Notify } from "quasar";
+import { api, HttpError, type FileListing, type FolderMoved, type UnzipResult } from "@/api";
+import { confirmAction, promptFolder } from "@/lib/dialogs";
 import { loadJson, saveJson } from "@/lib/storage";
-import { isAbort, notifyError } from "@/lib/errors";
+import { errorText, isAbort, notifyError } from "@/lib/errors";
+import type { UploadItem } from "@/lib/osFiles";
 import { useDraftsStore } from "@/stores/drafts";
 import { useStylesStore } from "@/stores/styles";
 
@@ -227,14 +230,164 @@ export const useFilesStore = defineStore("files", () => {
     return hit ?? null;
   }
 
-  async function upload(file: File, folder: string): Promise<string | null> {
+  /**
+   * Upload files into *folder* ("" = vault root), a few at a time. Asks once
+   * before replacing existing files. Returns the keys written.
+   */
+  async function upload(
+    items: UploadItem[],
+    folder: string,
+    onProgress: (done: number, total: number) => void = () => {},
+  ): Promise<string[]> {
+    const written: string[] = [];
+    const failed: string[] = [];
+    let done = 0;
+    async function pass(list: UploadItem[], overwrite: boolean): Promise<UploadItem[]> {
+      const taken: UploadItem[] = [];
+      const queue = [...list];
+      const worker = async () => {
+        for (let item = queue.shift(); item; item = queue.shift()) {
+          try {
+            written.push((await api().uploadFile(item.file, folder || "/", { path: item.path, overwrite })).key);
+          } catch (e) {
+            if (!overwrite && e instanceof HttpError && e.status === 409) taken.push(item);
+            else failed.push(`${item.path ?? item.file.name}: ${errorText(e)}`);
+          }
+          onProgress(++done, items.length);
+        }
+      };
+      await Promise.all([worker(), worker(), worker()]);
+      return taken;
+    }
+    const taken = await pass(items, false);
+    if (taken.length) {
+      const what = taken.length === 1 ? (taken[0].path ?? taken[0].file.name) : `${taken.length} files`;
+      if (await confirmAction("Replace files", `${what} already in ${folder || "the vault root"}. Replace?`, "Replace")) {
+        done -= taken.length;
+        await pass(taken, true);
+      }
+    }
+    if (written.length) {
+      recordEvent(written, "portal", false);
+      await refreshFor(written);
+    }
+    if (failed.length) {
+      const more = failed.length > 1 ? ` (and ${failed.length - 1} more)` : "";
+      notifyError(new Error(failed[0] + more), "Upload failed");
+    }
+    return written;
+  }
+
+  // ── folders ─────────────────────────────────────────────────────────────
+  async function createFolder(path: string): Promise<string | null> {
     try {
-      const stat = await api().uploadFile(file, folder);
-      recordEvent([stat.key], "portal", false);
-      await refreshFor([stat.key]);
-      return stat.key;
+      const folder = await api().createVaultFolder(path);
+      await refreshFor([`${folder}/x`]);
+      return folder;
     } catch (e) {
-      notifyError(e, `Upload of ${file.name} failed`);
+      notifyError(e, "Could not create folder");
+      return null;
+    }
+  }
+
+  function forgetListings(folder: string): void {
+    listings.value = Object.fromEntries(
+      Object.entries(listings.value).filter(([p]) => !`${p}/`.startsWith(`${folder}/`)),
+    );
+    allKeys = null;
+  }
+
+  /** Move or rename a folder. Returns the moved files, or null when it failed. */
+  async function moveFolder(src: string, dst: string): Promise<FolderMoved | null> {
+    const drafts = useDraftsStore();
+    try {
+      for (const key of Object.keys(drafts.sessions).filter((k) => k.startsWith(`${src}/`))) {
+        if (!(await drafts.settle(key))) throw new Error(`${key} has text that is not on the server yet`);
+      }
+      const out = await api().moveVaultFolder(src, dst);
+      forgetListings(src);
+      const open = new Set(Object.keys(drafts.sessions));
+      for (const f of out.files) {
+        if (open.has(f.src)) await drafts.rename(f.src, f.key, f.etag);
+        useStylesStore().moveEntry("file", f.src, f.key);
+      }
+      const gone = new Set(out.files.map((f) => f.src));
+      unseen.value = unseen.value.filter((k) => !gone.has(k));
+      if (out.files.length) recordEvent(out.files.map((f) => f.key), "portal", false);
+      void drafts.refreshRecent();
+      await refreshFor([`${src}/x`, `${out.path}/x`]);
+      return out;
+    } catch (e) {
+      notifyError(e, "Could not move folder");
+      return null;
+    }
+  }
+
+  /** Delete a folder and everything in it. Returns the deleted files, or null. */
+  async function removeFolder(path: string): Promise<string[] | null> {
+    try {
+      const gone = await api().deleteVaultFolder(path, true);
+      const drafts = useDraftsStore();
+      for (const key of gone) {
+        await drafts.discard(key);
+        useStylesStore().dropEntry("file", key);
+      }
+      void drafts.refreshRecent();
+      const set = new Set(gone);
+      unseen.value = unseen.value.filter((k) => !set.has(k));
+      recent.value = recent.value.map((r) => (set.has(r.path) ? { ...r, deleted: true } : r));
+      persist();
+      forgetListings(path);
+      await refreshFor([`${path}/x`]);
+      return gone;
+    } catch (e) {
+      notifyError(e, "Could not delete folder");
+      return null;
+    }
+  }
+
+  async function extracted(name: string, run: Promise<UnzipResult>): Promise<UnzipResult> {
+    const out = await run;
+    recordEvent(out.files, "portal", false);
+    await refreshFor(out.files);
+    const skipped = out.skipped.length ? `, ${out.skipped.length} skipped (${out.skipped[0].reason})` : "";
+    Notify.create({
+      type: out.skipped.length ? "warning" : "positive",
+      message: `${name}: ${out.files.length} files in ${out.folder}/${skipped}`,
+      position: "bottom-right",
+    });
+    return out;
+  }
+
+  /** Upload a zip and unpack it into a new folder under *folder*. */
+  async function uploadUnzip(file: File, folder: string): Promise<string | null> {
+    try {
+      return (await extracted(file.name, api().uploadUnzip(file, folder || "/"))).folder;
+    } catch (e) {
+      notifyError(e, `Extracting ${file.name} failed`);
+      return null;
+    }
+  }
+
+  /** Unpack a vault zip into a folder the user picks. */
+  async function unzip(key: string): Promise<string | null> {
+    const name = key.split("/").pop() ?? key;
+    const folder = await promptFolder("Extract archive", {
+      value: key.replace(/\.zip$/i, ""),
+      message: name,
+      ok: "Extract",
+    });
+    if (!folder) return null;
+    try {
+      try {
+        return (await extracted(name, api().unzipFile(key, folder))).folder;
+      } catch (e) {
+        if (!(e instanceof HttpError) || e.status !== 409) throw e;
+        if (!(await confirmAction("Replace files", `${e.detail}. Replace them?`, "Replace"))) return null;
+        return (await extracted(name, api().unzipFile(key, folder, true))).folder;
+      }
+    } catch (e) {
+      notifyError(e, `Extracting ${name} failed`);
       return null;
     }
   }
@@ -312,8 +465,14 @@ export const useFilesStore = defineStore("files", () => {
     stopEvents,
     onKeys,
     onVaultChange,
+    listAll,
     resolveWikilink,
     upload,
+    createFolder,
+    moveFolder,
+    removeFolder,
+    uploadUnzip,
+    unzip,
     createNote,
     move,
     remove,

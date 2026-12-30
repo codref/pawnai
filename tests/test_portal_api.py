@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,7 +17,7 @@ from pawn_agent.utils.config import ApiSection, PortalConfig
 from pawn_agent.utils.db import AgentRun, VaultTask
 from pawn_core.config import VaultConfig
 from pawn_core.database import Base
-from pawn_core.vault import VaultStore, parse_frontmatter
+from pawn_core.vault import VaultStore, VaultWriteDenied, parse_frontmatter
 from pawn_server.core import api_server
 from pawn_server.core.portal_api import build_tag_tree, list_folder, rename_tag
 from pawn_server.core.portal_models import PORTAL_TABLES
@@ -146,6 +147,48 @@ def test_message_images_persisted_and_effort_forwarded(env: SimpleNamespace) -> 
 
         too_many = client.post(url, headers=AUTH, json={"message": "x", "images": [image] * 5})
         assert too_many.status_code == 422
+
+
+def test_answer_is_stored_when_the_tab_is_closed(env: SimpleNamespace, monkeypatch) -> None:
+    """A turn that outlives its stream still lands in the chat."""
+    from pawn_server.core.portal_api import MessageCreate, PortalMirrorHooks
+
+    with TestClient(api_server.create_app(env.cfg)) as client:
+        chat = _chat(client, title="Side")
+        url = f"/v1/portal/chats/{chat['id']}"
+
+        def detail() -> dict:
+            return client.get(url, headers=AUTH).json()
+
+        async def scenario() -> None:
+            release = asyncio.Event()
+
+            async def slow_turn(**_kwargs: Any) -> AgentRunResult:
+                await release.wait()
+                return AgentRunResult(run_id="run-slow", response="late answer")
+
+            monkeypatch.setattr(api_server, "run_agent_turn", slow_turn)
+            hooks = PortalMirrorHooks(env.cfg, chat["id"], MessageCreate(message="hi"), {})
+            stream = api_server.pawn_chat_stream(
+                api_server.PawnChatRequest(conversation=chat["conversation_key"], message="hi"),
+                env.cfg,
+                hooks,
+                source="portal",
+            )
+            assert "event: message" in await stream.__anext__()
+            assert "keep-alive" in await stream.__anext__()
+            await stream.aclose()
+            assert (await asyncio.to_thread(detail))["answering"] is True
+            release.set()
+            await asyncio.wait_for(asyncio.gather(*api_server._chat_turns), 10)
+
+        asyncio.run(scenario())
+        got = detail()
+        assert got["answering"] is False
+        assert [(m["role"], m["content"]) for m in got["messages"]] == [
+            ("user", "hi"),
+            ("assistant", "late answer"),
+        ]
 
 
 def test_plain_pawn_chat_unchanged(env: SimpleNamespace) -> None:
@@ -395,11 +438,20 @@ def test_files_list_read_write_move_delete(env: SimpleNamespace) -> None:
         assert root["scratch_dir"] == "Pawn/Scratch"
 
         doc = client.get("/v1/portal/files/content?key=People/Ada.md", headers=AUTH).json()
-        assert doc["content"] == "Ada bio" and doc["writable"] is False
+        assert doc["content"] == "Ada bio" and doc["writable"] is True
+        # The user edits any note; their own frontmatter-free note stays that way.
+        mine = client.put(
+            "/v1/portal/files/content",
+            headers=AUTH,
+            json={"key": "People/Ada.md", "content": "Ada, edited", "etag": doc["etag"]},
+        )
+        assert mine.status_code == 200 and env.store.read("People/Ada.md") == "Ada, edited"
+        with pytest.raises(VaultWriteDenied):
+            env.store.write("People/Ada.md", "the agent still cannot")
         denied = client.put(
             "/v1/portal/files/content",
             headers=AUTH,
-            json={"key": "People/Ada.md", "content": "x", "etag": doc["etag"]},
+            json={"key": ".obsidian/x.md", "content": "x", "etag": ""},
         )
         assert denied.status_code == 403
         meta = client.get("/v1/portal/files/content?key=.obsidian/app.json", headers=AUTH)
@@ -448,7 +500,7 @@ def test_files_list_read_write_move_delete(env: SimpleNamespace) -> None:
         raw = client.get(f"/v1/portal/files/content?key={up['key']}", headers=AUTH)
         assert raw.content == b"\x89PNG" and raw.headers["content-type"] == "image/png"
 
-        assert client.delete("/v1/portal/files?key=People/Ada.md", headers=AUTH).status_code == 403
+        assert client.delete("/v1/portal/files?key=People/Ada.md", headers=AUTH).status_code == 200
         assert client.delete(f"/v1/portal/files?key={up['key']}", headers=AUTH).status_code == 200
 
 
@@ -617,6 +669,27 @@ def test_auto_name_after_first_answer(env: SimpleNamespace, monkeypatch) -> None
         assert got["title"] == "Mine" and got["title_auto"] is False and got["tags_auto"] is True
 
 
+def test_auto_name_knows_the_chat_model(env: SimpleNamespace, monkeypatch) -> None:
+    from pawn_agent.utils import model_catalog
+
+    seen: list[str] = []
+
+    def fake_complete(cfg: Any, messages: list[dict], **_kw: Any) -> str:
+        seen.append(model_catalog._turn_model.get())
+        return '{"title": "Named", "tags": []}'
+
+    monkeypatch.setattr("pawn_server.core.background_llm.complete_text", fake_complete)
+    with TestClient(api_server.create_app(env.cfg)) as client:
+        chat = _chat(client)
+        resp = client.post(
+            f"/v1/portal/chats/{chat['id']}/messages",
+            headers=AUTH,
+            json={"message": "hello", "model": "ollama@neutrino-2:latest"},
+        )
+        assert resp.status_code == 200, resp.text
+    assert seen == ["ollama@neutrino-2:latest"]
+
+
 def test_split_query() -> None:
     from pawn_server.core.portal_api import split_query
 
@@ -743,7 +816,11 @@ def test_side_chat_web_origin_uses_page_sent_by_the_browser(
 
         text_only = _chat(
             client,
-            origin={"kind": "web", "ref": "https://intra.example/t", "page_text": "Plain body words."},
+            origin={
+                "kind": "web",
+                "ref": "https://intra.example/t",
+                "page_text": "Plain body words.",
+            },
         )
         _say(client, text_only["id"], "Summarize")
         assert "Plain body words." in env.prompts[1]["prompt"]
@@ -818,7 +895,10 @@ def test_assistant_message_model_falls_back_to_its_run(env: SimpleNamespace) -> 
         with engine.begin() as conn:
             conn.execute(
                 sa.insert(AgentRun.__table__).values(
-                    id="run-1", command="run", prompt="hi", status="completed",
+                    id="run-1",
+                    command="run",
+                    prompt="hi",
+                    status="completed",
                     model="ollama@bonsai-2:27b",
                 )
             )

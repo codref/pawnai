@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { Notify } from "quasar";
 import { renderMarkdown, splitBlocks } from "@/lib/markdown";
 import { useFilesStore } from "@/stores/files";
 import { openFile } from "@/router";
+import { api } from "@/api";
+import { pageOf, requestPage } from "@/lib/pdfLinks";
 import { codePathCandidate, findPathCandidates, matchKnownKey } from "@/lib/pathLinks";
 import BlockView from "./blocks/BlockView.vue";
 
@@ -34,6 +36,8 @@ async function onClick(ev: MouseEvent): Promise<void> {
   const key = a.classList.contains("vault-path") ? target : await files.resolveWikilink(target, props.fromKey ?? "");
   if (key) {
     files.markSeen(key);
+    const page = pageOf(target);
+    if (page) requestPage(key, page);
     openFile(key);
   } else {
     Notify.create({ message: `No file found for [[${target}]]`, position: "bottom-right" });
@@ -130,7 +134,43 @@ async function linkBarePaths(): Promise<void> {
   }
 }
 
+// ── `![[image.png]]` → the picture under its link ────────────────────────
+const IMAGE_RE = /\.(png|jpe?g|gif|webp|bmp|avif)$/i;
+let pictures: string[] = [];
+let embedGen = 0;
+function dropPictures(): void {
+  embedGen++;
+  pictures.forEach((u) => URL.revokeObjectURL(u));
+  pictures = [];
+}
+
+async function showEmbeds(): Promise<void> {
+  dropPictures();
+  const gen = embedGen;
+  for (const a of Array.from(root.value?.querySelectorAll<HTMLAnchorElement>("a.wikilink-embed") ?? [])) {
+    a.parentElement?.querySelectorAll("img.vault-embed").forEach((i) => i.previousElementSibling === a && i.remove());
+    const target = (a.dataset.wikilink ?? "").split("#")[0];
+    if (!IMAGE_RE.test(target)) continue;
+    try {
+      const key = await files.resolveWikilink(target, props.fromKey ?? "");
+      const blob = key ? await api().readFileBlob(key) : null;
+      if (gen !== embedGen) return;
+      if (!blob || !a.isConnected) continue;
+      const img = document.createElement("img");
+      img.className = "vault-embed";
+      img.alt = target;
+      img.src = URL.createObjectURL(blob);
+      pictures.push(img.src);
+      a.after(img);
+    } catch {
+      /* the link stays */
+    }
+  }
+}
+onBeforeUnmount(dropPictures);
+
 async function afterRender(): Promise<void> {
+  void showEmbeds();
   await markMissing();
   await linkBarePaths();
 }

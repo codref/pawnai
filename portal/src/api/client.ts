@@ -96,6 +96,9 @@ import {
   type FileContent,
   type FileListing,
   type FileStat,
+  type FolderMoved,
+  type UnzipResult,
+  type UploadOptions,
   type NoteCryptoParams,
   type RecentEdit,
   type FileTags,
@@ -226,6 +229,9 @@ async function errorDetail(resp: Response): Promise<string> {
   } catch {
     /* not json */
   }
+  // Pawn answers in JSON: an HTML 413 comes from a reverse proxy in front of it.
+  if (resp.status === 413)
+    return "too large for the web server in front of Pawn (nginx: raise client_max_body_size)";
   return text.slice(0, 500) || resp.statusText;
 }
 
@@ -817,11 +823,41 @@ export class HttpApi implements PortalApi {
     await this.raw("DELETE", `/v1/portal/files${qs({ key, purge: purge || undefined })}`);
   }
 
-  uploadFile(file: File, folder = ""): Promise<FileStat> {
+  async listVaultFolders(): Promise<string[]> {
+    return (await this.json<{ folders: string[] }>("GET", "/v1/portal/files/folders")).folders;
+  }
+
+  async createVaultFolder(path: string): Promise<string> {
+    return (await this.json<{ path: string }>("POST", "/v1/portal/files/folders", { path })).path;
+  }
+
+  moveVaultFolder(src: string, dst: string): Promise<FolderMoved> {
+    return this.json<FolderMoved>("POST", "/v1/portal/files/folders/move", { src, dst });
+  }
+
+  async deleteVaultFolder(path: string, recursive = false): Promise<string[]> {
+    const url = `/v1/portal/files/folders${qs({ path, recursive: recursive || undefined })}`;
+    return (await this.json<{ files: string[] }>("DELETE", url)).files;
+  }
+
+  uploadFile(file: File, folder = "", opts: UploadOptions = {}): Promise<FileStat> {
     const form = new FormData();
     form.append("file", file, file.name);
     if (folder) form.append("folder", folder);
+    if (opts.path) form.append("path", opts.path);
+    if (opts.overwrite === false) form.append("overwrite", "false");
     return this.json<FileStat>("POST", "/v1/portal/files/upload", form);
+  }
+
+  uploadUnzip(file: File, folder = ""): Promise<UnzipResult> {
+    const form = new FormData();
+    form.append("file", file, file.name);
+    if (folder) form.append("folder", folder);
+    return this.json<UnzipResult>("POST", "/v1/portal/files/upload-unzip", form);
+  }
+
+  unzipFile(key: string, folder: string, overwrite = false): Promise<UnzipResult> {
+    return this.json<UnzipResult>("POST", "/v1/portal/files/unzip", { key, folder, overwrite });
   }
 
   getFileTags(key: string): Promise<FileTags> {
@@ -869,6 +905,10 @@ export class HttpApi implements PortalApi {
 
   listItems(params: ItemListParams = {}): Promise<ItemsPage> {
     return this.json<ItemsPage>("GET", `/v1/items${qs({ ...params })}`);
+  }
+
+  getItem(id: string): Promise<InboxItem> {
+    return this.json<InboxItem>("GET", `/v1/items/${encodeURIComponent(id)}`);
   }
 
   itemAction(id: string, action: ItemAction, arg?: string): Promise<ItemActionResult> {

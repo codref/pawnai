@@ -1,6 +1,23 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { renderMarkdown, repairUrl } from "./markdown";
-import { clampRect, defaultRect, dragRect, hostOf, MIN_H, MIN_W, previewTarget } from "./linkPreview";
+import {
+  carryPreview,
+  clampRect,
+  clampTray,
+  closePreview,
+  defaultRect,
+  dragRect,
+  frontPreview,
+  hostOf,
+  minimizePreview,
+  MIN_H,
+  MIN_W,
+  openPreview,
+  previews,
+  previewTarget,
+  restorePreview,
+  takeCarried,
+} from "./linkPreview";
 
 const click = { button: 0, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, defaultPrevented: false };
 
@@ -68,5 +85,44 @@ describe("popup window geometry", () => {
     expect(dragRect(start, "se", 50, 60)).toEqual({ x: 100, y: 100, w: 650, h: 460 });
     expect(dragRect(start, "nw", 40, 30)).toEqual({ x: 140, y: 130, w: 560, h: 370 });
     expect(dragRect(start, "w", 1000, 0)).toEqual({ x: 340, y: 100, w: MIN_W, h: 400 });
+  });
+});
+
+describe("preview windows and chips", () => {
+  beforeEach(() => (previews.value = []));
+  const state = () => previews.value.map((w) => [w.url, w.minimized]);
+
+  it("swaps the open window's page, but leaves a minimized one alone", () => {
+    openPreview("https://a/");
+    openPreview("https://b/");
+    expect(state()).toEqual([["https://b/", false]]);
+    minimizePreview(previews.value[0].id);
+    expect(frontPreview()).toBeNull();
+    openPreview("https://c/");
+    expect(state()).toEqual([["https://b/", true], ["https://c/", false]]);
+  });
+
+  it("restores a chip when its link is clicked again, one window at a time", () => {
+    openPreview("https://a/");
+    minimizePreview(previews.value[0].id);
+    openPreview("https://b/");
+    openPreview("https://a/");
+    expect(state()).toEqual([["https://a/", false], ["https://b/", true]]);
+    restorePreview(previews.value[1].id);
+    expect(state()).toEqual([["https://a/", true], ["https://b/", false]]);
+    closePreview(previews.value[1].id);
+    expect(state()).toEqual([["https://a/", true]]);
+  });
+
+  it("hands its state to the docked tab once", () => {
+    carryPreview("https://a/", { mode: "page", chat: null, quote: "q" });
+    expect(takeCarried("https://b/")).toBeNull();
+    expect(takeCarried("https://a/")?.quote).toBe("q");
+    expect(takeCarried("https://a/")).toBeNull();
+  });
+
+  it("keeps the chip tray on screen", () => {
+    expect(clampTray(null, 1000, 800, 260, 40)).toEqual({ right: 16, bottom: 84 });
+    expect(clampTray({ right: 5000, bottom: -20 }, 1000, 800, 260, 40)).toEqual({ right: 732, bottom: 8 });
   });
 });

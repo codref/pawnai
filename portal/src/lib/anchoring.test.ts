@@ -121,4 +121,14 @@ describe("DOM ranges", () => {
     const across = anchorAt(whole, s, whole.indexOf("answer") + 6);
     expect(resolveAnchor(target, across)?.range.toString()).toBe("oneThe answer");
   });
+
+  it("does not start a range in an empty node before the text", () => {
+    const root = document.createElement("div");
+    root.append(document.createTextNode(""));
+    const page = root.appendChild(document.createElement("div"));
+    page.textContent = "Title of the paper";
+    const range = rangeFromOffsets(root, 0, 5)!;
+    expect(range.toString()).toBe("Title");
+    expect(range.startContainer.parentNode).toBe(page);
+  });
 });

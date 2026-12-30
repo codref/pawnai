@@ -11,6 +11,9 @@ Callers read :class:`ModelSelection` from the config.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Optional, cast
@@ -34,6 +37,9 @@ _LEGACY_PROVIDER_ORDER = ("openai", "anthropic", "google", "groq", "mistral")
 
 # state_dir path -> catalog id chosen for autonomous work in this process.
 _background_memory: dict[str, str] = {}
+
+# Catalog id of the turn whose side work is running (see ``side_task_model``).
+_turn_model: ContextVar[str] = ContextVar("pawn_turn_model", default="")
 
 
 @dataclass(frozen=True)
@@ -456,6 +462,36 @@ def get_background_model(cfg: Any) -> Optional[str]:
     current = active_selection(cfg).catalog_id
     _background_memory[key] = current
     return current
+
+
+def set_turn_model(model: Optional[str]) -> None:
+    """Name the model of the turn this process works for (CliTool subprocesses)."""
+    _turn_model.set((model or "").strip())
+
+
+@contextmanager
+def turn_model(model: Optional[str]) -> Iterator[None]:
+    """Side work done inside the block belongs to a turn that ran on *model*."""
+    token = _turn_model.set((model or "").strip())
+    try:
+        yield
+    finally:
+        _turn_model.reset(token)
+
+
+def side_task_model(cfg: Any, *, vision: bool = False) -> Optional[str]:
+    """Catalog id for a one-shot side task (chat naming, summaries, …).
+
+    The background model, unless ``agent.side_tasks_use_chat_model`` is on and
+    the task belongs to a turn: then that turn's model, so a local server does
+    not swap models. With *vision*, a turn model that cannot see images is
+    passed over.
+    """
+    if getattr(getattr(cfg, "agent", None), "side_tasks_use_chat_model", False) is True:
+        chosen = catalog_model_or_none(cfg, _turn_model.get())
+        if chosen and (not vision or model_is_vision(cfg, chosen)):
+            return chosen
+    return get_background_model(cfg)
 
 
 def set_background_model(cfg: Any, catalog_id: str) -> str:

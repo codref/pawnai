@@ -13,7 +13,15 @@ from pawn_server.core import link_preview as lp
 from pawn_server.core.sources import podcast
 from pawn_server.core.sources.bundle import Asset, Bundle, SourceError
 
-__all__ = ["Asset", "Bundle", "SourceError", "claims", "resolve", "resolver_for"]
+__all__ = [
+    "Asset",
+    "Bundle",
+    "SourceError",
+    "claims",
+    "resolve",
+    "resolve_podcast",
+    "resolver_for",
+]
 
 #: Resolvers in the order they are tried; the reader is the implicit fallback.
 RESOLVERS = (podcast,)
@@ -50,7 +58,8 @@ def resolve(
     if not enabled(cfg):
         raise SourceError("sources are off (sources.enabled)")
     url = (url or "").strip()
-    found = resolver_for(url)
+    # A pick (guid + feed) names a podcast episode whatever its feed URL looks like.
+    found = resolver_for(url) or (podcast if guid and feed_url else None)
     if found is None:
         raise SourceError("no resolver handles this link; save it as an article instead")
     try:
@@ -64,6 +73,16 @@ def resolve(
     bundle = found.resolve(url, cfg, session=session, guid=guid, feed_url=feed_url)
     _mark_saved(cfg, bundle)
     CACHE.put(key, bundle.to_dict())
+    return bundle
+
+
+def resolve_podcast(show: str, episode: str, cfg: Any, *, session: Any = None) -> Bundle:
+    """The bundle for a podcast named in words: no link needed. ``episode`` is
+    a number, a title, or ``latest`` (also when empty)."""
+    if not enabled(cfg):
+        raise SourceError("sources are off (sources.enabled)")
+    bundle = podcast.resolve_name(show, episode, cfg, session=session)
+    _mark_saved(cfg, bundle)
     return bundle
 
 

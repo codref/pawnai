@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { api, HttpError, type Chat } from "@/api";
 import { useFilesStore } from "@/stores/files";
 import { useTabsStore } from "@/stores/tabs";
 import { isSideChat, useChatsStore } from "@/stores/chats";
 import { useAnnotationsStore } from "@/stores/annotations";
-import { closeTab, openChat, openDay, openFile, openSession } from "@/router";
+import { closeTab, openChat, openClip, openDay, openFile, openSession } from "@/router";
 import { vTarget, type Target } from "@/lib/targets";
 import { fileIcon } from "@/lib/icons";
 import EntryBanner from "@/components/style/EntryBanner.vue";
@@ -18,8 +18,15 @@ import { decryptNote, encryptNote, renameNote } from "@/lib/newNote";
 import { useDraftsStore } from "@/stores/drafts";
 import { useNoteKeyStore } from "@/stores/noteKey";
 import { fullTime, relativeTime } from "@/lib/time";
+import { sourceLink } from "@/lib/pdfLinks";
+import { sourceLang } from "@/lib/sourceView";
+import { loadString, saveString } from "@/lib/storage";
+import type { SegmentOption } from "@/lib/segment";
 import MarkdownView from "@/components/MarkdownView.vue";
 import CodeEditor from "@/components/CodeEditor.vue";
+import SourceView from "@/components/SourceView.vue";
+const PdfView = defineAsyncComponent(() => import("@/components/PdfView.vue"));
+import SegmentedControl from "@/components/SegmentedControl.vue";
 import AnnotationLayer from "@/components/AnnotationLayer.vue";
 
 const props = defineProps<{ fileKey: string; tabId: string; edit?: boolean }>();
@@ -39,6 +46,7 @@ const etag = ref("");
 const writable = ref(false);
 const lastModified = ref<string | null>(null);
 const blobUrl = ref("");
+const pdf = shallowRef<Blob | null>(null);
 const editing = ref(false);
 /** Encrypted note without its key: the envelope waiting to be opened. */
 const locked = ref("");
@@ -47,6 +55,7 @@ const tagsSource = ref<"frontmatter" | "db" | "">("");
 const savingTags = ref(false);
 
 const encrypted = computed(() => isEncryptedKey(props.fileKey));
+const isPdf = computed(() => /\.pdf$/i.test(props.fileKey));
 const isImage = computed(() => IMAGE_RE.test(props.fileKey));
 const isText = computed(() => encrypted.value || TEXT_RE.test(props.fileKey) || !/\.[a-z0-9]+$/i.test(props.fileKey));
 const isMarkdown = computed(() => encrypted.value || /\.md$/i.test(props.fileKey));
@@ -61,6 +70,21 @@ const dirty = computed(() => {
   return Boolean(s && drafts.isDirty(s));
 });
 const parts = computed(() => splitFrontmatter(content.value));
+
+// Markdown is shown rendered or as source; the last choice is the default for
+// the next note. Other text files only have the source view.
+type NoteView = "preview" | "source";
+const VIEWS: SegmentOption<NoteView>[] = [
+  { value: "preview", label: "Preview", icon: "article", tooltip: "Rendered note" },
+  { value: "source", label: "Source", icon: "code", tooltip: "Plain text with line numbers" },
+];
+const noteView = ref<NoteView>(loadString("noteView") === "source" ? "source" : "preview");
+function setView(v: NoteView): void {
+  noteView.value = v;
+  saveString("noteView", v);
+}
+const showSource = computed(() => isMarkdown.value && noteView.value === "source");
+
 const crumbs = computed(() => props.fileKey.split("/"));
 
 function front(name: string): string {
@@ -94,6 +118,7 @@ async function load(): Promise<void> {
       const blob = await api().readFileBlob(props.fileKey);
       if (blobUrl.value) URL.revokeObjectURL(blobUrl.value);
       blobUrl.value = URL.createObjectURL(blob);
+      pdf.value = isPdf.value ? blob : null;
       writable.value = false;
       void loadTags();
     }
@@ -109,6 +134,35 @@ async function load(): Promise<void> {
     error.value = gone ? "This file no longer exists." : errorText(e);
   } finally {
     loading.value = false;
+  }
+}
+
+/** A region of a PDF page: stored in the scratchpad and opened as a clip. */
+async function saveSnapshot(png: Blob, page: number): Promise<void> {
+  const stem = fileName.value.replace(/\.pdf$/i, "").slice(0, 60);
+  const stamp = new Date().toISOString().replace(/\D/g, "").slice(0, 14);
+  try {
+    const image = new File([png], `${stem} p${page} ${stamp}.png`, { type: "image/png" });
+    const stat = await api().uploadFile(image, `${files.scratchDir}/Snapshots`);
+    const clip = await api().createClip({
+      title: `${stem} — p. ${page}`,
+      content_md: `![[${stat.key}]]\n\n${sourceLink(props.fileKey, page)}`,
+    });
+    void chats.refreshClips();
+    void files.refreshFor([stat.key]);
+    openClip(clip.id, { where: "split", pin: true });
+  } catch (e) {
+    notifyError(e, "Could not save the snapshot");
+  }
+}
+
+const unzipping = ref(false);
+async function unzip(): Promise<void> {
+  unzipping.value = true;
+  try {
+    await files.unzip(props.fileKey);
+  } finally {
+    unzipping.value = false;
   }
 }
 
@@ -241,6 +295,45 @@ async function dropMine(): Promise<void> {
   closeTab(props.tabId);
 }
 
+// ── live preview beside the text, when the tab is wide enough ────────────
+const LIVE_MIN = 860;
+const editBox = ref<HTMLElement | null>(null);
+const editWidth = ref(0);
+const liveOn = ref(loadString("editor.live") === "on");
+const wide = computed(() => editWidth.value >= LIVE_MIN);
+const showLive = computed(() => isMarkdown.value && liveOn.value && wide.value);
+const liveEl = ref<HTMLElement | null>(null);
+const liveText = ref("");
+let liveTimer: ReturnType<typeof setTimeout> | undefined;
+let scrolled = 0;
+function toggleLive(): void {
+  liveOn.value = !liveOn.value;
+  saveString("editor.live", liveOn.value ? "on" : null);
+}
+const resizes = new ResizeObserver((entries) => (editWidth.value = entries[entries.length - 1].contentRect.width));
+watch(editBox, (el) => {
+  resizes.disconnect();
+  if (el) resizes.observe(el);
+});
+function syncScroll(ratio = scrolled): void {
+  scrolled = ratio;
+  const el = liveEl.value;
+  if (el) el.scrollTop = ratio * (el.scrollHeight - el.clientHeight);
+}
+watch(showLive, (on) => {
+  if (!on) return;
+  liveText.value = body.value;
+  void nextTick(() => syncScroll());
+});
+watch(body, (text) => {
+  clearTimeout(liveTimer);
+  if (showLive.value) liveTimer = setTimeout(() => (liveText.value = text), 200);
+});
+// New text changes the height: stay level with the editor.
+watch(liveText, () => syncScroll(), { flush: "post" });
+/** Lines of the frontmatter, so the editor counts like the source view. */
+const firstLine = computed(() => (session.value?.front.match(/\n/g)?.length ?? 0) + 1);
+
 const showProps = ref(false);
 const yaml = computed(() => frontYaml(session.value?.front ?? ""));
 function setYaml(ev: Event): void {
@@ -267,6 +360,7 @@ const bodyTarget = computed<Target | null>(() => (encrypted.value ? null : {
   ref: props.fileKey,
   label: fileName.value,
   text: isText.value ? parts.value.body : undefined,
+  raw: showSource.value,
 }));
 
 // Annotations on the file body (text files only).
@@ -274,6 +368,25 @@ const annotations = useAnnotationsStore();
 const bodyEl = ref<HTMLElement | null>(null);
 const fileRefs = computed(() => [props.fileKey]);
 const fileNotes = computed(() => (encrypted.value ? [] : annotations.forTargets("file", fileRefs.value)));
+// Annotations are placed on the rendered note. In source view nothing else
+// loads them, and a request to show one goes back to the preview.
+watch(
+  () => [showSource.value, props.fileKey] as const,
+  ([source, key]) => {
+    if (source && !encrypted.value) void annotations.load("file", [key]);
+  },
+  { immediate: true },
+);
+let focusSeen = 0;
+watch(
+  () => [annotations.focusRequest, fileNotes.value] as const,
+  ([req, notes]) => {
+    if (!req || req.at === focusSeen || !notes.some((a) => a.id === req.id)) return;
+    focusSeen = req.at;
+    if (showSource.value && Date.now() - req.at < 15_000) noteView.value = "preview";
+  },
+  { immediate: true },
+);
 function noteLabel(body: string, quote?: string): string {
   const one = (body || (quote ? `“${quote}”` : "")).replace(/\s+/g, " ").trim();
   return one.length > 60 ? one.slice(0, 59) + "…" : one || "Highlight";
@@ -326,6 +439,8 @@ onMounted(async () => {
   if (props.edit && writable.value && !editing.value && !locked.value) startEdit();
 });
 onBeforeUnmount(() => {
+  resizes.disconnect();
+  clearTimeout(liveTimer);
   if (editing.value) void drafts.close(props.fileKey);
   if (blobUrl.value) URL.revokeObjectURL(blobUrl.value);
 });
@@ -370,8 +485,18 @@ onBeforeUnmount(() => {
           <q-tooltip>Show the note; it saves by itself</q-tooltip>
         </q-btn>
       </template>
+      <SegmentedControl
+        v-if="isMarkdown && !editing && !loading && !error && !locked"
+        :model-value="noteView"
+        :options="VIEWS"
+        size="sm"
+        icon-only
+        aria-label="Note view"
+        class="q-mr-xs"
+        @update:model-value="setView"
+      />
       <q-btn
-        v-else-if="isText && writable && !loading && !error && !locked"
+        v-if="isText && writable && !editing && !loading && !error && !locked"
         flat
         dense
         no-caps
@@ -414,6 +539,7 @@ onBeforeUnmount(() => {
           </q-list>
         </q-menu>
       </q-btn>
+      <q-btn v-if="!isText && blobUrl" flat dense round icon="download" class="q-ml-xs" aria-label="Download" :href="blobUrl" :download="fileName" />
       <q-btn flat dense round icon="refresh" class="q-ml-xs" aria-label="Reload" :disable="editing" @click="load" />
       <q-btn v-if="isMarkdown && writable && !loading && !error" flat dense round icon="more_vert" aria-label="Note actions">
         <q-menu auto-close anchor="bottom right" self="top right">
@@ -457,8 +583,8 @@ onBeforeUnmount(() => {
       >
         <q-tooltip>
           {{
-            tagsSource === "db" || (!writable && tagsSource !== "frontmatter")
-              ? "Stored by Pawn (this file isn't editable)"
+            tagsSource !== "frontmatter" && !fileKey.startsWith(`${files.agentRoot}/`)
+              ? "Stored by Pawn, not in the file"
               : "Saved in the note's frontmatter"
           }}
         </q-tooltip>
@@ -530,30 +656,69 @@ onBeforeUnmount(() => {
           @change="setYaml"
         />
       </div>
-      <div class="col editor-wrap">
-        <CodeEditor v-model="body" :prose="isMarkdown" @save="saveNow" @blur="saveNow" />
+      <div ref="editBox" class="col row no-wrap editor-wrap">
+        <div class="col editor-wrap full-height">
+          <CodeEditor
+            v-model="body"
+            :prose="isMarkdown"
+            :first-line="firstLine"
+            @save="saveNow"
+            @blur="saveNow"
+            @scrolled="syncScroll"
+          >
+            <template #tools>
+              <button
+                v-if="wide"
+                type="button"
+                class="ed-btn"
+                :class="{ on: liveOn }"
+                :aria-pressed="liveOn"
+                aria-label="Live preview"
+                @click="toggleLive"
+              >
+                <q-icon name="vertical_split" />
+                <q-tooltip :delay="400">Live preview beside the text</q-tooltip>
+              </button>
+            </template>
+          </CodeEditor>
+        </div>
+        <div v-if="showLive" ref="liveEl" class="col live pawn-scroll full-height" aria-label="Live preview">
+          <MarkdownView class="note-body" :source="liveText" :from-key="fileKey" />
+        </div>
       </div>
     </div>
-    <div v-else class="col pawn-scroll">
-      <div class="row no-wrap q-pa-lg file-row">
+    <div v-else class="col pawn-scroll file-scroll">
+      <div class="row no-wrap q-pa-lg file-row" :class="{ 'pdf-row': pdf }">
       <div ref="bodyEl" v-target="bodyTarget" class="col file-body">
-        <img v-if="isImage" :src="blobUrl" :alt="fileKey" class="file-image" />
+        <PdfView v-if="pdf" :key="blobUrl" :blob="pdf" :file-key="fileKey" @snapshot="saveSnapshot" />
+        <img v-else-if="isImage" :src="blobUrl" :alt="fileKey" class="file-image" />
         <div v-else-if="!isText" class="text-muted">
           No preview for this file type.
           <a :href="blobUrl" :download="crumbs[crumbs.length - 1]">Download</a>
+          <div v-if="/\.zip$/i.test(fileKey)" class="q-mt-md">
+            <q-btn
+              outline
+              no-caps
+              color="primary"
+              icon="folder_zip"
+              label="Extract to folder…"
+              :loading="unzipping"
+              @click="unzip"
+            />
+          </div>
         </div>
-        <template v-else-if="isMarkdown">
+        <SourceView v-else-if="showSource || !isMarkdown" :source="content" :lang="sourceLang(fileKey)" />
+        <template v-else>
           <div v-if="parts.frontmatter && parts.frontmatter.fields.length" class="frontmatter q-mb-md">
             <div v-for="[k, v] in parts.frontmatter.fields" :key="k" class="row no-wrap">
               <span class="fm-key text-muted">{{ k }}</span>
-              <span class="col ellipsis-1">{{ v }}</span>
+              <span class="col fm-value">{{ v }}</span>
             </div>
           </div>
-          <MarkdownView :source="parts.body" :from-key="fileKey" />
+          <MarkdownView class="note-body" :source="parts.body" :from-key="fileKey" />
         </template>
-        <pre v-else class="plain" data-pawn-anchor-root>{{ content }}</pre>
       </div>
-      <AnnotationLayer v-if="isText && !encrypted" kind="file" :refs="fileRefs" :root-for="() => bodyEl" />
+      <AnnotationLayer v-if="pdf || (isText && !encrypted && !showSource)" kind="file" :refs="fileRefs" :root-for="() => bodyEl" />
       </div>
     </div>
   </div>
@@ -569,11 +734,34 @@ onBeforeUnmount(() => {
   max-width: 860px;
   min-width: 0;
 }
+.pdf-row {
+  max-width: 1400px;
+}
+.pdf-row .file-body {
+  max-width: none;
+}
+/* In a narrow split the page needs the room: click a highlight for its note. */
+.file-scroll {
+  container-type: inline-size;
+}
+@container (max-width: 760px) {
+  .pdf-row {
+    padding: 8px;
+  }
+  .pdf-row :deep(.ann-gutter) {
+    display: none;
+  }
+}
 .tag-row {
   min-height: 30px;
 }
 .editor-wrap {
   min-height: 0;
+}
+.live {
+  min-width: 0;
+  padding: 20px 24px 40vh;
+  border-left: 1px solid var(--pawn-border);
 }
 .save-chip {
   border: 0;
@@ -583,10 +771,7 @@ onBeforeUnmount(() => {
 .props {
   flex: none;
   width: 100%;
-  max-width: 80ch;
-  margin: 0 auto;
   padding: 8px 16px 0;
-  /* Same font as the editor, so 80ch is the same column. */
   font: 15px var(--pawn-mono);
 }
 .props-head {
@@ -624,9 +809,12 @@ onBeforeUnmount(() => {
   width: 120px;
   flex: none;
 }
-.plain {
-  white-space: pre-wrap;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.85rem;
+.fm-value {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.note-body {
+  font-size: 1rem;
+  line-height: 1.7;
 }
 </style>

@@ -357,6 +357,12 @@ def preview(url: str, *, portal_origin: str, cfg: Any) -> dict[str, Any]:
     hit = CACHE.get(key)
     if hit is not None:
         return hit
+    from pawn_server.core import reddit  # noqa: PLC0415
+
+    post = reddit.preview(url, timeout_s=float(settings.timeout_s))
+    if post is not None:
+        CACHE.put(key, post)
+        return post
     try:
         result = fetch_preview(
             url,
@@ -476,7 +482,7 @@ def read_page(
     scripts) and extracted the same way; ``via`` says which one answered.
     Raises :class:`PreviewError` for bad/private URLs and when both fail.
     """
-    from pawn_server.core import device_commands  # noqa: PLC0415
+    from pawn_server.core import device_commands, reddit  # noqa: PLC0415
     from pawn_server.core.browser.commands import clean_links  # noqa: PLC0415
     from pawn_server.core.reader import extract_article  # noqa: PLC0415
 
@@ -520,13 +526,19 @@ def read_page(
             "status": got.get("status"),
         }
     final_url = str(result.get("url") or url)
-    article = extract_article(
-        str(result.get("html") or ""),
-        final_url,
-        title=str(result.get("title") or ""),
-        lang=str(result.get("lang") or ""),
-        fallback_text=str(result.get("text") or ""),
-    )
+    html = str(result.get("html") or "")
+    article = reddit.article_from_page(html, final_url)
+    if article is None and (reddit.post_path(url) or reddit.post_path(final_url)):
+        # Never pass a bot check off as the post; the popup shows the embed.
+        raise PreviewError("Reddit did not show the post to Pawn's browser (a bot check?)")
+    if article is None:
+        article = extract_article(
+            html,
+            final_url,
+            title=str(result.get("title") or ""),
+            lang=str(result.get("lang") or ""),
+            fallback_text=str(result.get("text") or ""),
+        )
     out = {
         "url": final_url,
         "title": article.title or str(result.get("title") or ""),

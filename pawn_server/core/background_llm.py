@@ -1,5 +1,8 @@
 """One-shot completions on the background model (``agent.default``).
 
+With ``agent.side_tasks_use_chat_model`` on, a call made for a chat turn runs on
+that turn's model instead (``model_catalog.side_task_model``).
+
 Used by small side tasks (portal chat auto-naming, image captions for the
 file index) that should not run a full agent turn. The model selection is
 applied to a shallow copy of the config so the process-wide selection is
@@ -18,21 +21,20 @@ _JSON_RE = re.compile(r"\{.*\}", re.S)
 
 
 def background_selection(cfg: Any, *, vision: bool = False) -> Optional[Any]:
-    """Return a ``ModelSelection`` for the background model, or None.
+    """Return a ``ModelSelection`` for a side task, or None.
 
-    With *vision*, returns None unless the background model is flagged
-    ``vision: true``.
+    With *vision*, returns None unless the model is flagged ``vision: true``.
     """
     from pawn_agent.utils.model_catalog import (  # noqa: PLC0415
         active_selection,
         apply_model_selection,
-        get_background_model,
         model_is_vision,
+        side_task_model,
     )
 
     if not hasattr(cfg, "agent"):
         return None
-    background = get_background_model(cfg)
+    background = side_task_model(cfg, vision=vision)
     if vision and not model_is_vision(cfg, background):
         return None
     local = copy.copy(cfg)

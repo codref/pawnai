@@ -8,10 +8,10 @@ import { notifyError } from "@/lib/errors";
 import { fullLink, lifeLeft, remainingLabel, TTL_OPTIONS, ttlMs } from "@/lib/shareText";
 import SegmentedControl from "@/components/SegmentedControl.vue";
 import { useSharesStore } from "@/stores/shares";
-import { openTarget } from "@/router";
+import { openInbox, openTarget } from "@/router";
 
 const store = useSharesStore();
-const show = ref<"live" | "dead">("live");
+const show = ref<"live" | "auto" | "dead">("live");
 const now = ref(Date.now());
 const logOf = ref<Share | null>(null);
 const log = ref<ShareAccess[]>([]);
@@ -19,18 +19,21 @@ const log = ref<ShareAccess[]>([]);
 const secret = ref<{ label: string; value: string } | null>(null);
 
 const isLive = (s: Share): boolean => s.state === "active" || s.state === "locked";
-const rows = computed(() =>
-  store.shares.filter((s) => isLive(s) === (show.value === "live")),
-);
+/** Made by Pawn for a notification: listed apart so they do not bury yours. */
+const isAuto = (s: Share): boolean => s.options.origin === "notify";
+const viewOf = (s: Share): "live" | "auto" | "dead" => (!isLive(s) ? "dead" : isAuto(s) ? "auto" : "live");
+const rows = computed(() => store.shares.filter((s) => viewOf(s) === show.value));
+const EMPTY = { live: "live", auto: "notification", dead: "dead" } as const;
 const views = computed(() => [
-  { value: "live" as const, label: "Live", count: store.live.length },
+  { value: "live" as const, label: "Live", count: store.live.filter((s) => !isAuto(s)).length },
+  { value: "auto" as const, label: "Notifications", count: store.live.filter(isAuto).length },
   { value: "dead" as const, label: "Dead" },
 ]);
 const extensions = computed(() =>
   TTL_OPTIONS.filter((o) => ttlMs(o.value) <= (ttlMs(store.settings?.max_ttl ?? "90d") || Infinity)),
 );
 
-const KIND_ICON = { chat: "forum", file: "description", library: "local_library", session: "graphic_eq" } as const;
+const KIND_ICON = { chat: "forum", file: "description", library: "local_library", session: "graphic_eq", item: "inbox" } as const;
 
 const reload = (): Promise<void> =>
   store.refresh().catch((e) => {
@@ -60,7 +63,7 @@ async function act(fn: () => Promise<unknown>, what: string): Promise<void> {
 const revoke = (s: Share): Promise<void> => act(() => api().revokeShare(s.id), "Could not revoke");
 
 async function burnAll(): Promise<void> {
-  if (await confirmAction("Burn all drops", "Revoke every live link? Recipients lose access at once.", "Burn all"))
+  if (await confirmAction("Burn all drops", "Revoke every live link, notifications included? Recipients lose access at once.", "Burn all"))
     await act(() => api().revokeAllShares(), "Could not revoke");
 }
 
@@ -94,6 +97,7 @@ function copy(text: string): void {
 
 function openSource(s: Share): void {
   if (s.kind === "library") openTarget("library", "main", { pin: true });
+  else if (s.kind === "item") openInbox({}, s.ref);
   else openTarget(s.kind, s.ref, { pin: true });
 }
 </script>
@@ -113,7 +117,7 @@ function openSource(s: Share): void {
     </div>
 
     <div class="col pawn-scroll drops__list">
-      <div v-if="!rows.length" class="drops__empty">&gt; no {{ show }} drops<span class="drops__caret">_</span></div>
+      <div v-if="!rows.length" class="drops__empty">&gt; no {{ EMPTY[show] }} drops<span class="drops__caret">_</span></div>
       <article v-for="s in rows" :key="s.id" :class="['drop pawn-tile', `drop--${s.state}`, { 'drop--open': !s.has_password }]">
         <q-icon :name="KIND_ICON[s.kind]" size="20px" class="drop__icon" />
         <div class="drop__main">

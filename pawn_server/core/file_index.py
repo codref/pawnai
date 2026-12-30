@@ -15,16 +15,16 @@ picked up by :func:`run_index_loop`, which reconciles the whole vault every
 from __future__ import annotations
 
 import asyncio
-import io
 import logging
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, or_, select
 
 from pawn_core.database import _get_session
+from pawn_core.doc_text import TEXT_SUFFIXES, docx_text, pdf_pages
 from pawn_core.vault import (
     VaultError,
     VaultStat,
@@ -42,7 +42,6 @@ logger = logging.getLogger(__name__)
 MAX_CHARS = 200_000
 _BATCH = 200
 
-TEXT_SUFFIXES = (".md", ".txt", ".json", ".yaml", ".yml", ".csv", ".base", ".canvas", ".log")
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")
 _CAPTION_PROMPT = (
     "Describe this image for a search index in 1-3 plain sentences: what it "
@@ -111,25 +110,19 @@ def _first_heading(body: str) -> str:
 
 
 def _pdf_text(data: bytes) -> str:
-    from pypdf import PdfReader  # noqa: PLC0415
-
-    reader = PdfReader(io.BytesIO(data))
-    out: list[str] = []
-    total = 0
-    for page in reader.pages:
-        text = page.extract_text() or ""
-        out.append(text)
-        total += len(text)
-        if total > MAX_CHARS:
-            break
-    return "\n".join(out)
+    return "\n".join(text for _, text in pdf_pages(data, max_chars=MAX_CHARS)[0])
 
 
-def _docx_text(data: bytes) -> str:
-    import docx  # noqa: PLC0415
-
-    document = docx.Document(io.BytesIO(data))
-    return "\n".join(p.text for p in document.paragraphs)
+def match_clause(db: Any, text: str) -> Any:
+    """WHERE clause for file search: names/titles by LIKE, bodies by FTS on Postgres."""
+    like = f"%{text}%"
+    by_name = or_(PortalFileIndex.key.ilike(like), PortalFileIndex.title.ilike(like))
+    bind = db.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        vector = func.to_tsvector("simple", PortalFileIndex.title + " " + PortalFileIndex.content)
+        query = func.websearch_to_tsquery("simple", text)
+        return or_(by_name, vector.op("@@")(query), PortalFileIndex.content.ilike(like))
+    return or_(by_name, PortalFileIndex.content.ilike(like))
 
 
 def _caption(cfg: Any, key: str, data: bytes) -> str:
@@ -163,7 +156,7 @@ def extract(key: str, data: bytes, cfg: Any = None, *, captions: bool = True) ->
         elif kind == "pdf":
             out["content"] = _pdf_text(data)
         elif kind == "docx":
-            out["content"] = _docx_text(data)
+            out["content"] = docx_text(data)
         elif (
             kind == "image"
             and captions

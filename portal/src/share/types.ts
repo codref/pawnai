@@ -1,6 +1,6 @@
 // The shared document, as pawn_server/core/share_docs.py builds it.
 
-export type ShareKind = "chat" | "file" | "library" | "session";
+export type ShareKind = "chat" | "file" | "library" | "session" | "item";
 
 export interface ShareAsset {
   id: string;

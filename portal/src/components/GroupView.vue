@@ -7,6 +7,7 @@ import { registerSlot } from "@/lib/groupSlots";
 import { useTabsStore, tabId, type Side } from "@/stores/tabs";
 import { focusGroup, openChat, openFile, syncRoute } from "@/router";
 import { DND_CHAT, DND_FILE, DND_TAB, draggingTab, hasType } from "@/lib/dnd";
+import { dockTarget } from "@/lib/linkPreview";
 import TabBar from "./TabBar.vue";
 import HomePanel from "@/panels/HomePanel.vue";
 
@@ -113,7 +114,12 @@ function onHeaderDown(ev: PointerEvent): void {
     @pointerdown.capture="focusGroup(groupId)"
     @focusin="focusGroup(groupId)"
   >
-    <div class="group-head row no-wrap items-stretch" @pointerdown="onHeaderDown">
+    <div
+      class="group-head row no-wrap items-stretch"
+      :class="{ 'dock-over': dockTarget === groupId }"
+      :data-strip-group="groupId"
+      @pointerdown="onHeaderDown"
+    >
       <TabBar :group-id="groupId" class="col" />
       <slot name="actions" />
     </div>
@@ -142,6 +148,9 @@ function onHeaderDown(ev: PointerEvent): void {
   border-bottom: 1px solid var(--pawn-border);
   background: var(--pawn-tabbar);
   min-height: 36px;
+}
+.group-head.dock-over {
+  box-shadow: inset 0 0 0 2px var(--q-primary);
 }
 .group-body {
   min-height: 0;

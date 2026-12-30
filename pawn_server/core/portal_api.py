@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import logging
 import mimetypes
 import re
@@ -39,8 +40,10 @@ from pawn_core.vault import (
     dump_frontmatter,
     is_encrypted_key,
     is_obsidian_meta,
+    is_under_agent_root,
     normalize_vault_key,
     parse_frontmatter,
+    user_writes,
 )
 from pawn_server.core import (
     file_index,
@@ -49,6 +52,7 @@ from pawn_server.core import (
     portal_styles,
     quality_api,
     shares,
+    vault_unzip,
 )
 from pawn_server.core.chat_resources import chat_resources, resource_count
 from pawn_server.core.portal_models import (
@@ -61,6 +65,7 @@ from pawn_server.core.portal_models import (
     PortalMessage,
     PortalWorkspace,
 )
+from pawn_server.core.progress import SSE_HEADERS
 
 logger = logging.getLogger(__name__)
 
@@ -589,11 +594,13 @@ def list_folder(
     keys: Iterable[str | VaultStat],
     prefix: str,
     tags: Optional[dict[str, list[str]]] = None,
+    markers: Iterable[str] = (),
 ) -> dict[str, Any]:
     """One level of a vault listing: direct files plus synthesized subfolders.
 
     With :class:`VaultStat` entries, files carry ``modified``/``size`` and
-    folders the newest ``modified`` below them.
+    folders the newest ``modified`` below them. *markers* are folder keys that
+    exist without files.
     """
     base = normalize_vault_key(prefix)
     base = base + "/" if base else ""
@@ -614,6 +621,10 @@ def list_folder(
                 folder["modified"] = modified
         else:
             files.append((key, stat))
+    for marker in markers:
+        rest = marker[len(base) :] if marker.startswith(base) else ""
+        if rest and _visible_key(marker):
+            folders.setdefault(rest.split("/", 1)[0], {"count": 0, "modified": None})
     tags = tags or {}
     return {
         "prefix": base.rstrip("/"),
@@ -686,17 +697,6 @@ def split_query(q: str) -> tuple[str, list[str]]:
     return " ".join(words).strip(), tags
 
 
-def _file_match(db: Session, text: str, like: str) -> Any:
-    """WHERE clause for file search: names/titles by LIKE, bodies by FTS on Postgres."""
-    by_name = or_(PortalFileIndex.key.ilike(like), PortalFileIndex.title.ilike(like))
-    bind = db.get_bind()
-    if bind is not None and bind.dialect.name == "postgresql":
-        vector = func.to_tsvector("simple", PortalFileIndex.title + " " + PortalFileIndex.content)
-        query = func.websearch_to_tsquery("simple", text)
-        return or_(by_name, vector.op("@@")(query), PortalFileIndex.content.ilike(like))
-    return or_(by_name, PortalFileIndex.content.ilike(like))
-
-
 def _rewrite_note_tags(store: VaultStore, key: str, src: str, dst: str) -> bool:
     """Rename a tag inside a writable note's frontmatter; True when written."""
     stat = store.stat(key)
@@ -714,23 +714,37 @@ def _rewrite_note_tags(store: VaultStore, key: str, src: str, dst: str) -> bool:
     return True
 
 
-def _move_file_tags(cfg: Any, src: str, dst: str) -> None:
+def _move_file_rows(cfg: Any, pairs: list[tuple[str, str]]) -> None:
+    """Carry what Pawn stores about files (tags, look, notes, index) to new keys."""
+    new = dict(pairs)
     with _get_session(cfg.db_dsn) as db:
-        row = db.get(PortalFileTags, src)
-        if row is None:
-            return
-        tags = list(row.tags or [])
-        db.delete(row)
+        for row in list(db.scalars(select(PortalFileTags).where(PortalFileTags.key.in_(new)))):
+            target = db.get(PortalFileTags, new[row.key]) or PortalFileTags(key=new[row.key])
+            target.tags = list(row.tags or [])
+            target.updated_at = _now()
+            db.add(target)
+            db.delete(row)
+        for src in portal_styles.styled_refs(db, "file", list(new)):
+            portal_styles.move_entry_style(db, "file", src, new[src])
+        for ann in db.scalars(
+            select(PortalAnnotation).where(
+                PortalAnnotation.target_kind == "file", PortalAnnotation.target_ref.in_(new)
+            )
+        ):
+            ann.target_ref = new[ann.target_ref]
+        for chat in db.scalars(select(PortalChat).where(PortalChat.origin.isnot(None))):
+            origin = chat.origin or {}
+            if origin.get("kind") == "file" and origin.get("ref") in new:
+                chat.origin = {**origin, "ref": new[origin["ref"]]}
         db.flush()
-        target = db.get(PortalFileTags, dst) or PortalFileTags(key=dst)
-        target.tags = tags
-        target.updated_at = _now()
-        db.merge(target)
-
-
-def _move_file_style(cfg: Any, src: str, dst: str) -> None:
-    with _get_session(cfg.db_dsn) as db:
-        portal_styles.move_entry_style(db, "file", src, dst)
+        # Move the extracted text too: image captions cost a model call.
+        db.execute(delete(PortalFileIndex).where(PortalFileIndex.key.in_(new.values())))
+        indexed = select(PortalFileIndex.key).where(PortalFileIndex.key.in_(new))
+        for key in list(db.scalars(indexed)):
+            db.execute(
+                update(PortalFileIndex).where(PortalFileIndex.key == key).values(key=new[key])
+            )
+    note_store.move_edits(cfg, pairs)
 
 
 def _save_file(cfg: Any, store: VaultStore, key: str, content: str, etag: str) -> dict[str, Any]:
@@ -751,6 +765,12 @@ def _save_file(cfg: Any, store: VaultStore, key: str, content: str, etag: str) -
         store.assert_writable(key, new_body=content)
         goals = getattr(getattr(cfg, "coworker", None), "goals_path", None) or "Goals.md"
         created = _naive(current.last_modified) if current else None
+        # The user's own notes keep their frontmatter, unless Pawn already
+        # stamps them or may edit them.
+        own = current is not None and not is_under_agent_root(key, store.agent_root)
+        if own:
+            meta = parse_frontmatter(content)[0]
+            own = not (meta.get("id") or meta.get("pawn"))
         auto = note_meta.auto_title(key, note_meta.split_head(content)[1])
         done = note_meta.stamp(
             key,
@@ -758,7 +778,7 @@ def _save_file(cfg: Any, store: VaultStore, key: str, content: str, etag: str) -
             now=_now(),
             created=created,
             last_auto_title=note_store.last_auto_title(cfg, key),
-            skip=(normalize_vault_key(goals),),
+            skip=(normalize_vault_key(goals), *([key] if own else [])),
         )
         content, front, head, title = done.content, done.front, done.head, done.title
     stat = store.write(key, content)
@@ -772,12 +792,20 @@ def _save_file(cfg: Any, store: VaultStore, key: str, content: str, etag: str) -
     }
 
 
-def _drop_file_rows(cfg: Any, key: str) -> None:
+def _drop_file_rows(cfg: Any, keys: list[str]) -> None:
     with _get_session(cfg.db_dsn) as db:
-        db.execute(delete(PortalFileTags).where(PortalFileTags.key == key))
-        db.execute(delete(PortalFileIndex).where(PortalFileIndex.key == key))
-        portal_styles.drop_entry_style(db, "file", key)
-    note_store.drop_edits(cfg, [key])
+        db.execute(delete(PortalFileTags).where(PortalFileTags.key.in_(keys)))
+        db.execute(delete(PortalFileIndex).where(PortalFileIndex.key.in_(keys)))
+        for key in portal_styles.styled_refs(db, "file", keys):
+            portal_styles.drop_entry_style(db, "file", key)
+    note_store.drop_edits(cfg, keys)
+
+
+def _upload_base(cfg: Any, folder: str) -> str:
+    """Folder prefix for uploads: ``""`` means the scratchpad, ``/`` the vault root."""
+    if folder.strip() == "/":
+        return ""
+    return (normalize_vault_key(folder).rstrip("/") or scratch_dir(cfg)) + "/"
 
 
 def _file_tags_state(cfg: Any, store: VaultStore, key: str) -> dict[str, Any]:
@@ -1021,6 +1049,22 @@ class FileTagsPut(BaseModel):
 class FileMove(BaseModel):
     src: str
     dst: str
+    overwrite: bool = False
+
+
+class VaultFolderCreate(BaseModel):
+    path: str
+
+
+class VaultFolderMove(BaseModel):
+    src: str
+    dst: str
+
+
+class FileUnzip(BaseModel):
+    key: str
+    # Target folder; default: a folder named after the archive, beside it.
+    folder: str = ""
     overwrite: bool = False
 
 
@@ -1479,9 +1523,12 @@ class PortalMirrorHooks:
             ("message", {"id": msg.id, "seq": msg.seq, "role": "assistant", "model": msg.model})
         ]
         try:
-            update = await asyncio.wait_for(
-                auto_name_chat(self.cfg, self.chat_id), _AUTONAME_TIMEOUT
-            )
+            from pawn_agent.utils.model_catalog import turn_model  # noqa: PLC0415
+
+            with turn_model(msg.model):
+                update = await asyncio.wait_for(
+                    auto_name_chat(self.cfg, self.chat_id), _AUTONAME_TIMEOUT
+                )
         except Exception as exc:  # noqa: BLE001 - naming is best effort
             logger.info("portal auto-name skipped for %s: %s", self.chat_id, exc)
             update = None
@@ -1533,7 +1580,7 @@ def _autoname_transcript(msgs: list[PortalMessage]) -> str:
 
 
 async def auto_name_chat(cfg: Any, chat_id: str) -> Optional[dict[str, Any]]:
-    """Let the background model (re)name and tag a chat; returns the change.
+    """Let the side-task model (re)name and tag a chat; returns the change.
 
     Runs after the first answer and again every ``portal.auto_name_every``
     messages, only for fields the user has not edited (``title_auto`` /
@@ -1696,8 +1743,13 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
     def chats_get(
         chat_id: str, include_archived: bool = False, cfg: Any = Depends(get_cfg)
     ) -> dict:
+        from pawn_server.core.api_server import chat_turn_running  # noqa: PLC0415
+
         with _get_session(cfg.db_dsn) as db:
             chat = _get_chat(db, chat_id)
+            # Asked before reading the messages: an answer stored in between is
+            # then shown, never missed.
+            running = chat_turn_running(chat.conversation_key)
             msgs = _messages(db, chat_id, archived=include_archived)
             side = list(db.scalars(select(PortalChat).where(PortalChat.parent_chat_id == chat_id)))
             out = _chat_out(chat, message_count=len(msgs))
@@ -1705,6 +1757,8 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
             out.update(_archive_state(db, chat_id))
             out["side_chats"] = [_chat_out(c) for c in side]
             out["pulse_count"] = _pulse_count(db, chat)
+            # The answer is stored before the turn's last steps (title, learning).
+            out["answering"] = running and bool(msgs) and msgs[-1].role == "user"
             out["resource_count"] = resource_count(db, cfg.db_dsn, chat)
             return out
 
@@ -1915,7 +1969,7 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
             board_selection=list(body.board_selection),
             item_task=item_task,
         )
-        return StreamingResponse(stream, media_type="text/event-stream")
+        return StreamingResponse(stream, media_type="text/event-stream", headers=SSE_HEADERS)
 
     @router.post("/chats/{chat_id}/fork", status_code=201)
     async def chats_fork(chat_id: str, body: ForkRequest, cfg: Any = Depends(get_cfg)) -> dict:
@@ -2233,7 +2287,7 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
 
             file_stmt = select(PortalFileIndex)
             if text:
-                file_stmt = file_stmt.where(_file_match(db, text, like))
+                file_stmt = file_stmt.where(file_index.match_clause(db, text))
             file_stmt = file_stmt.order_by(PortalFileIndex.modified.desc()).limit(fetch)
             file_rows = [f for f in db.scalars(file_stmt) if _tagged(f.tags)][:limit]
             if want_tags and len(file_rows) < limit:
@@ -2496,7 +2550,7 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
     ) -> dict:
         store = _store(cfg)
         try:
-            stats = await asyncio.to_thread(store.list_meta, prefix)
+            stats, markers = await asyncio.to_thread(store.list_tree, prefix)
         except VaultError as exc:
             raise _vault_http_error(exc) from exc
         if recursive:
@@ -2511,7 +2565,7 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
             with _get_session(cfg.db_dsn) as db:
                 return file_tags_map(db, direct)
 
-        out = list_folder(stats, prefix, await asyncio.to_thread(_tags))
+        out = list_folder(stats, prefix, await asyncio.to_thread(_tags), markers)
         out["scratch_dir"] = scratch_dir(cfg)
         out["agent_root"] = store.agent_root
         return out
@@ -2537,7 +2591,8 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
         writable = True
         text = data.decode("utf-8", errors="replace")
         try:
-            store.assert_writable(k, existing_body=text)
+            with user_writes():
+                store.assert_writable(k, existing_body=text)
         except VaultWriteDenied:
             writable = False
 
@@ -2569,7 +2624,10 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
         store = _store(cfg)
         try:
             async with _save_lock(k):
-                out = await asyncio.to_thread(_save_file, cfg, store, k, body.content, body.etag)
+                with user_writes():
+                    out = await asyncio.to_thread(
+                        _save_file, cfg, store, k, body.content, body.etag
+                    )
         except VaultError as exc:
             raise _vault_http_error(exc) from exc
         _publish([k], etag=out["etag"])
@@ -2603,13 +2661,14 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
     async def files_move(body: FileMove, cfg: Any = Depends(get_cfg)) -> dict:
         store = _store(cfg)
         try:
-            stat = await asyncio.to_thread(store.move, body.src, body.dst, overwrite=body.overwrite)
+            with user_writes():
+                stat = await asyncio.to_thread(
+                    store.move, body.src, body.dst, overwrite=body.overwrite
+                )
         except VaultError as exc:
             raise _vault_http_error(exc) from exc
         src = normalize_vault_key(body.src)
-        await asyncio.to_thread(_move_file_tags, cfg, src, stat.key)
-        await asyncio.to_thread(_move_file_style, cfg, src, stat.key)
-        await asyncio.to_thread(note_store.move_edit, cfg, src, stat.key)
+        await asyncio.to_thread(_move_file_rows, cfg, [(src, stat.key)])
         await asyncio.to_thread(shares.revoke_source, cfg, "file", src)
         _publish([src, stat.key])
         file_index.schedule_index(cfg, [src, stat.key])
@@ -2621,39 +2680,168 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
         k = normalize_vault_key(key)
         store = _store(cfg)
         try:
-            await asyncio.to_thread(store.delete, k)
+            with user_writes():
+                await asyncio.to_thread(store.delete, k)
         except VaultError as exc:
             raise _vault_http_error(exc) from exc
-        await asyncio.to_thread(_drop_file_rows, cfg, k)
+        await asyncio.to_thread(_drop_file_rows, cfg, [k])
         if purge:
             await asyncio.to_thread(note_store.purge_text, cfg, k)
         await asyncio.to_thread(shares.revoke_source, cfg, "file", k)
         _publish([k])
         return {"deleted": k}
 
-    @router.post("/files/upload", status_code=201)
-    async def files_upload(
+    # ── folders ──────────────────────────────────────────────────────────────
+
+    @router.get("/files/folders")
+    async def vault_folders_list(cfg: Any = Depends(get_cfg)) -> dict:
+        """Every folder of the vault, for the folder picker."""
+        store = _store(cfg)
+        try:
+            stats, markers = await asyncio.to_thread(store.list_tree)
+        except VaultError as exc:
+            raise _vault_http_error(exc) from exc
+        found: set[str] = set()
+        for path in [s.key.rpartition("/")[0] for s in stats] + markers:
+            while path and path not in found:
+                found.add(path)
+                path = path.rpartition("/")[0]
+        return {"folders": sorted((f for f in found if _visible_key(f)), key=str.lower)}
+
+    @router.post("/files/folders", status_code=201)
+    async def vault_folders_create(body: VaultFolderCreate, cfg: Any = Depends(get_cfg)) -> dict:
+        path = normalize_vault_key(body.path).rstrip("/")
+        if not _visible_key(path):
+            raise HTTPException(status_code=422, detail="A folder name cannot start with a dot")
+        store = _store(cfg)
+        try:
+            with user_writes():
+                folder = await asyncio.to_thread(store.make_folder, path)
+        except VaultError as exc:
+            raise _vault_http_error(exc) from exc
+        return {"path": folder}
+
+    @router.post("/files/folders/move")
+    async def vault_folders_move(body: VaultFolderMove, cfg: Any = Depends(get_cfg)) -> dict:
+        """Rename or move a folder and everything in it. Refused when *dst* exists."""
+        if not _visible_key(normalize_vault_key(body.dst)):
+            raise HTTPException(status_code=422, detail="A folder name cannot start with a dot")
+        store = _store(cfg)
+        try:
+            with user_writes():
+                moved = await asyncio.to_thread(store.move_folder, body.src, body.dst)
+        except VaultError as exc:
+            raise _vault_http_error(exc) from exc
+        pairs = [(old, new) for old, new, _ in moved]
+        if pairs:
+            old_keys = [old for old, _ in pairs]
+            await asyncio.to_thread(_move_file_rows, cfg, pairs)
+            await asyncio.to_thread(shares.revoke_sources, cfg, "file", old_keys)
+            _publish([k for pair in pairs for k in pair])
+            file_index.schedule_index(cfg, [k for pair in pairs for k in pair])
+        return {
+            "path": normalize_vault_key(body.dst).rstrip("/"),
+            "files": [{"src": old, "key": new, "etag": etag} for old, new, etag in moved],
+        }
+
+    @router.delete("/files/folders")
+    async def vault_folders_delete(
+        path: str, recursive: bool = False, cfg: Any = Depends(get_cfg)
+    ) -> dict:
+        """Delete a folder; 409 with the file count unless empty or *recursive*."""
+        store = _store(cfg)
+        try:
+            with user_writes():
+                gone = await asyncio.to_thread(store.delete_folder, path, recursive=recursive)
+        except VaultError as exc:
+            raise _vault_http_error(exc) from exc
+        if gone:
+            await asyncio.to_thread(_drop_file_rows, cfg, gone)
+            await asyncio.to_thread(shares.revoke_sources, cfg, "file", gone)
+            _publish(gone)
+        return {"deleted": normalize_vault_key(path).rstrip("/"), "files": gone}
+
+    async def _unzip(cfg: Any, store: VaultStore, source: Any, folder: str, **opts: Any) -> dict:
+        try:
+            with user_writes():
+                out = await asyncio.to_thread(
+                    vault_unzip.extract,
+                    store,
+                    source,
+                    folder,
+                    max_files=cfg.portal.unzip_max_files,
+                    max_bytes=cfg.portal.unzip_max_mb * 1024 * 1024,
+                    **opts,
+                )
+        except vault_unzip.UnzipError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        except VaultError as exc:
+            raise _vault_http_error(exc) from exc
+        _publish(out["files"])
+        file_index.schedule_index(cfg, out["files"])
+        return out
+
+    @router.post("/files/unzip", status_code=201)
+    async def files_unzip(body: FileUnzip, cfg: Any = Depends(get_cfg)) -> dict:
+        """Extract a zip that is already in the vault into a folder."""
+        k = normalize_vault_key(body.key)
+        if not k or not _visible_key(k):
+            raise HTTPException(status_code=404, detail="Not found")
+        store = _store(cfg)
+        try:
+            data = await asyncio.to_thread(store.read_bytes, k)
+        except VaultError as exc:
+            raise _vault_http_error(exc) from exc
+        folder = body.folder.strip() or k.rsplit(".", 1)[0]
+        return await _unzip(cfg, store, io.BytesIO(data), folder, overwrite=body.overwrite)
+
+    @router.post("/files/upload-unzip", status_code=201)
+    async def files_upload_unzip(
         file: UploadFile = File(...),
         folder: str = Form(default=""),
         cfg: Any = Depends(get_cfg),
     ) -> dict:
-        name = _safe_filename(file.filename or "upload").replace(" ", "_") or "upload"
-        if "." not in name and file.filename and "." in file.filename:
-            name += "." + file.filename.rsplit(".", 1)[1]
-        base = normalize_vault_key(folder) or scratch_dir(cfg)
-        key = f"{base}/{name}"
+        """Extract an uploaded zip into a new folder under *folder*; the zip is not kept."""
+        stem = (file.filename or "").rsplit(".", 1)[0]
+        name = _safe_filename(stem or "archive").replace(" ", "_")
+        target = _upload_base(cfg, folder) + name
+        return await _unzip(cfg, _store(cfg), file.file, target, fresh=True)
+
+    @router.post("/files/upload", status_code=201)
+    async def files_upload(
+        file: UploadFile = File(...),
+        folder: str = Form(default=""),
+        path: str = Form(default=""),
+        overwrite: bool = Form(default=True),
+        cfg: Any = Depends(get_cfg),
+    ) -> dict:
+        """Store one file. *path* (``sub/dir/Name.pdf``) keeps the names of an
+        uploaded folder; without it the file name is simplified."""
+        if path:
+            clean, reason = vault_unzip.safe_path(path)
+            if not clean:
+                raise HTTPException(status_code=422, detail=f"skipped: {reason or 'system file'}")
+            name = clean
+        else:
+            name = _safe_filename(file.filename or "upload").replace(" ", "_") or "upload"
+            if "." not in name and file.filename and "." in file.filename:
+                name += "." + file.filename.rsplit(".", 1)[1]
+        key = _upload_base(cfg, folder) + name
         data = await file.read()
         store = _store(cfg)
         try:
-            if key.endswith(".md"):
-                stat = await asyncio.to_thread(store.write, key, data.decode("utf-8"))
-            else:
-                stat = await asyncio.to_thread(
-                    store.write_bytes,
-                    key,
-                    data,
-                    content_type=file.content_type or "application/octet-stream",
-                )
+            with user_writes():
+                if not overwrite and await asyncio.to_thread(store.exists, key):
+                    raise VaultConflict(f"{key!r} already exists")
+                if key.endswith(".md"):
+                    stat = await asyncio.to_thread(store.write, key, data.decode("utf-8"))
+                else:
+                    stat = await asyncio.to_thread(
+                        store.write_bytes,
+                        key,
+                        data,
+                        content_type=file.content_type or "application/octet-stream",
+                    )
         except (VaultError, UnicodeDecodeError) as exc:
             if isinstance(exc, UnicodeDecodeError):
                 raise HTTPException(status_code=422, detail="Markdown must be UTF-8") from exc

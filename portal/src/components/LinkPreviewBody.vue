@@ -10,7 +10,7 @@
 import { computed, ref, watch } from "vue";
 import { api, type Chat, type LibraryItem, type LinkPreview, type LinkRead } from "@/api";
 import { errorText } from "@/lib/errors";
-import { hostOf } from "@/lib/linkPreview";
+import { hostOf, takeCarried, type PreviewCarry } from "@/lib/linkPreview";
 import { initialMode, readerPrefs, stepSize, type ReaderMode } from "@/lib/reader";
 import { pageChat } from "@/lib/pageChat";
 import ReaderView from "./ReaderView.vue";
@@ -66,6 +66,13 @@ watch(
     emit("info", null);
     emit("read", null);
     if (!url) return;
+    const carried = takeCarried(url);
+    if (carried) {
+      mode.value = carried.mode;
+      chat.value = carried.chat;
+      chatQuote.value = carried.quote;
+      chatOpen.value = Boolean(carried.chat);
+    }
     const mine = ++ticket;
     void loadInfo(url, mine);
     void read(url, mine);
@@ -169,7 +176,12 @@ watch(bodyEl, (el) => {
   observer.observe(el);
 });
 
-defineExpose({ setMode, retry, ask });
+/** What a docked window takes along to its tab. */
+function carry(): PreviewCarry {
+  return { mode: mode.value, chat: chatOpen.value ? chat.value : null, quote: chatQuote.value };
+}
+
+defineExpose({ setMode, retry, ask, carry });
 </script>
 
 <template>
@@ -269,7 +281,7 @@ defineExpose({ setMode, retry, ask });
         <div v-else-if="info?.framable" class="lp-main lp-framewrap">
           <iframe
             :key="info.url"
-            :src="info.url"
+            :src="info.frame_url || info.url"
             class="lp-frame"
             sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox"
             referrerpolicy="no-referrer"

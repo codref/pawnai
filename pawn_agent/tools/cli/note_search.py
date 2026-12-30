@@ -1,4 +1,4 @@
-"""note_search — list vault notes under a folder, optionally filter by tag."""
+"""note_search — list vault files under a folder, or find files by tag or text."""
 
 from __future__ import annotations
 
@@ -11,13 +11,14 @@ from pawn_agent.tools.notes_impl import note_search_impl
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="note_search",
-        description="List .md keys under a vault folder; filter by frontmatter or #tag.",
+        description="List notes and documents under a vault folder; filter by tag, or search text.",
     )
     parser.add_argument(
         "--folder",
         default="",
-        help="Vault prefix to list (default: vault agent_root, usually Pawn/)",
+        help="Vault prefix (default: agent_root, usually Pawn/; / for the whole vault)",
     )
+    parser.add_argument("--query", default="", help="Find files whose name or text contains this")
     parser.add_argument("--tag", default="", help="Tag name (with or without #)")
     parser.add_argument("--limit", type=int, default=50, help="Maximum paths to return")
     parser.add_argument("--config", default=None, help="Optional path to pawnai.yaml")
@@ -31,6 +32,7 @@ def main(argv: list[str] | None = None) -> int:
                 folder=args.folder,
                 tag=args.tag,
                 limit=args.limit,
+                query=args.query,
             )
         )
         return 0

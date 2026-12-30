@@ -32,7 +32,7 @@ INSERT = """    # pawn-server — keep uvicorn on 127.0.0.1:8000 only
         proxy_buffering off;
         proxy_read_timeout 3600s;
         proxy_send_timeout 3600s;
-        client_max_body_size 100m;
+        client_max_body_size 512m;
     }
 
 """

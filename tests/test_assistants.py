@@ -3,6 +3,7 @@ hand-off, phone-approved access, portal mirror, wake store, overview."""
 
 from __future__ import annotations
 
+import asyncio
 import struct
 import threading
 import time
@@ -224,6 +225,61 @@ def test_voice_turn_records_thread_and_mirrors_portal(env: SimpleNamespace) -> N
         assert [m.context["origin"]["access"] for m in msgs] == ["chat", "chat", "full", "full"]
         folder = conn.execute(sa.select(PortalChatFolder)).one()
         assert folder.name == "Voice"
+
+
+def test_voice_turn_is_recorded_when_the_phone_hangs_up(
+    env: SimpleNamespace, monkeypatch: Any
+) -> None:
+    """A turn that outlives the client still reaches the thread and the portal."""
+    api_server.create_app(env.cfg)
+
+    async def scenario() -> None:
+        release = asyncio.Event()
+
+        async def slow_turn(**_kwargs: Any) -> AgentRunResult:
+            await release.wait()
+            return AgentRunResult(run_id="run-slow", response="Salvato.")
+
+        monkeypatch.setattr(api_server, "run_agent_turn", slow_turn)
+        body = api_server.PawnVoiceRequest(conversation="voice:gone", message="scaricalo")
+        response = await api_server.pawn_voice(body, env.cfg)
+        stream = response.body_iterator
+        assert "keep-alive" in await stream.__anext__()
+        await stream.aclose()
+        release.set()
+        for _ in range(200):
+            await asyncio.sleep(0.01)
+            if api_server._voice_recorders:
+                break
+        await asyncio.gather(*api_server._voice_recorders)
+
+    asyncio.run(scenario())
+    with sa.create_engine(env.dsn).connect() as conn:
+        msgs = conn.execute(sa.select(PortalMessage).order_by(PortalMessage.seq)).all()
+        assert [(m.role, m.content) for m in msgs] == [
+            ("user", "scaricalo"),
+            ("assistant", "Salvato."),
+        ]
+        assert msgs[1].run_id == "run-slow"
+
+
+def test_voice_stream_is_not_buffered_by_nginx(env: SimpleNamespace) -> None:
+    with TestClient(api_server.create_app(env.cfg)) as client:
+        res = client.post(
+            "/v1/pawn/voice", json={"conversation": "voice:b", "message": "ciao"}, headers=AUTH
+        )
+    assert res.headers["x-accel-buffering"] == "no"
+
+
+def test_every_sse_response_turns_proxy_buffering_off() -> None:
+    root = Path(api_server.__file__).parent
+    for path in sorted(root.glob("*.py")):
+        source = path.read_text()
+        streams = source.count('media_type="text/event-stream"')
+        unbuffered = source.count("headers=SSE_HEADERS") + source.count(
+            '"X-Accel-Buffering": "no"}'
+        )
+        assert streams <= unbuffered, path.name
 
 
 def test_voice_turn_without_device_tables_still_answers(env: SimpleNamespace, monkeypatch: Any) -> None:

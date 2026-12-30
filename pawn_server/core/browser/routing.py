@@ -11,7 +11,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import select
@@ -101,6 +101,88 @@ def device_for_tab(cfg: Any, tab: str, *, lookback: int = 300) -> str | None:
     except Exception:  # noqa: BLE001 — a routing hint; the default browser still works
         return None
     return None
+
+
+#: Tab numbers up to this are read as "the Nth tab I opened", never as an id.
+_MAX_ORDINAL = 50
+
+
+def _turn_key(conversation: str) -> str:
+    """Conversation plus run id, or "" outside an agent turn.
+
+    The run id is process-wide in the server, so on its own it could name
+    another chat's turn; the conversation is fixed on the tool.
+    """
+    from pawn_agent.core.turn_guard import parent_run_id  # noqa: PLC0415
+
+    run_id = parent_run_id()
+    return f"{conversation}|{run_id}" if run_id else ""
+
+
+def remember_open(cfg: Any, view: dict[str, Any], conversation: str = "") -> None:
+    """Note on a finished ``open`` command which turn opened the tab."""
+    from pawn_agent.utils.db import DeviceCommand  # noqa: PLC0415
+
+    turn = _turn_key(conversation)
+    if not turn or view.get("status") != "ok" or not view.get("id"):
+        return
+    try:
+        with _get_session(cfg.db_dsn) as db:
+            row = db.get(DeviceCommand, view["id"])
+            if row is not None:
+                row.result = {**(row.result or {}), "turn": turn}
+    except Exception:  # noqa: BLE001 — only the shorthand needs it; ids still work
+        return
+
+
+def resolve_tab(cfg: Any, tab: str | None, conversation: str = "") -> str:
+    """The real tab id behind ``--tab``.
+
+    A model that writes open, read and close in one step cannot know the id
+    yet, so it leaves ``--tab`` out, or writes ``last``, ``1`` or ``2``. Those
+    mean the latest / Nth tab this turn opened. Anything else, and any number
+    that is a known tab id, is returned unchanged.
+    """
+    from pawn_agent.utils.db import DeviceCommand  # noqa: PLC0415
+
+    wanted = str(tab or "").strip()
+    latest = wanted.lower() in ("", "last")
+    if not latest and not (wanted.isdigit() and int(wanted) <= _MAX_ORDINAL):
+        return wanted
+    turn = _turn_key(conversation)
+    if not turn or (not latest and device_for_tab(cfg, wanted)):
+        return wanted
+    opened: list[str] = []
+    closed: set[str] = set()
+    since = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=2)
+    try:
+        with _get_session(cfg.db_dsn) as db:
+            rows = db.scalars(
+                select(DeviceCommand)
+                .where(
+                    DeviceCommand.tool.in_(BROWSE_TOOLS),
+                    DeviceCommand.status == "ok",
+                    DeviceCommand.created_at >= since,
+                )
+                .order_by(DeviceCommand.created_at)
+            ).all()
+            for row in rows:
+                result = row.result or {}
+                found = str(result.get("tab") or "")
+                if result.get("op") == "open" and result.get("turn") == turn and found:
+                    opened.append(found)
+                elif result.get("op") == "close":
+                    closed.add(found)
+    except Exception:  # noqa: BLE001 — the browser then reports the unknown tab
+        return wanted
+    still_open = [t for t in opened if t not in closed]
+    if latest:
+        return still_open[-1] if still_open else ""
+    index = max(int(wanted), 1) - 1
+    if index < len(opened) and opened[index] not in closed:
+        return opened[index]
+    # "--tab 1" again after tab 1 was closed: the one tab left is the one meant.
+    return still_open[0] if len(still_open) == 1 else wanted
 
 
 def pick_browser(cfg: Any, wanted: str, tool: str, tab: str | None = None) -> str:

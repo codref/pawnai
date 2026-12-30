@@ -13,6 +13,7 @@ import { linkFor, openChat, openClip, openDay, openSpeakers, openTarget, syncRou
 import { confirmAction } from "./dialogs";
 import { notifyError } from "./errors";
 import { isEncryptedKey } from "./noteText";
+import { sourceLink } from "./pdfLinks";
 import type { ResolvedTarget } from "./targets";
 import { toWorkspace } from "./workspace";
 
@@ -239,7 +240,8 @@ async function saveClip(t: ResolvedTarget): Promise<void> {
       // selection inside one message becomes a quote.
       content_md:
         t.quote && !t.messageIds
-          ? t.quote.trim().split("\n").map((l) => `> ${l}`).join("\n")
+          ? t.quote.trim().split("\n").map((l) => `> ${l}`).join("\n") +
+            (t.kind === "file" ? `\n\n${sourceLink(t.ref, t.page)}` : "")
           : undefined,
     });
     void chats.refreshClips();
@@ -285,6 +287,7 @@ export const ACTIONS: Action[] = [
     group: "ask",
     when: (t) =>
       Boolean(t.anchor) &&
+      !t.raw &&
       ANNOTATABLE.has(t.kind) &&
       !t.messageIds &&
       annotationOf(t)?.anchor?.exact !== t.anchor?.exact,
@@ -369,7 +372,7 @@ export const ACTIONS: Action[] = [
     label: (t) => (t.messageIds ? `Save ${t.messageIds.length} messages as clip` : t.quote ? "Save selection as clip" : "Save as clip"),
     icon: "content_cut",
     group: "save",
-    when: (t) => t.kind === "message" && Boolean(t.chatId),
+    when: (t) => (t.kind === "message" && Boolean(t.chatId)) || (t.kind === "file" && Boolean(t.quote)),
     run: saveClip,
   },
   {

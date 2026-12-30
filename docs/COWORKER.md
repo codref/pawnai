@@ -653,6 +653,9 @@ coworker:
     token: ""
 ```
 
+Messages link to the item or note in the portal, and can carry a read-only page
+that needs no login: see [SHARING.md](SHARING.md#notifications).
+
 Env vars use `PAWN_COWORKER__*` (`PAWN_COWORKER__ENABLED=true`, `PAWN_COWORKER__TIMEZONE=Europe/Rome`).
 
 ## Commands

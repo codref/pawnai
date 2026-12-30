@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from pawn_agent.utils.config import AgentConfig
+from pawn_core.doc_text import DOCUMENT_SUFFIXES, document_text
 from pawn_core.vault import (
     VaultNotFound,
     VaultWriteDenied,
@@ -32,6 +33,10 @@ _RESULT_SECTION_RE = re.compile(
     r"(?is)(^##\s*Result\s*\n)(.*?)(?=^##\s|\Z)",
     re.MULTILINE,
 )
+
+
+# Text returned per note_read of a PDF; the rest is read with --pages.
+_DOCUMENT_CHARS = 20_000
 
 
 def _agent_root(cfg: AgentConfig) -> str:
@@ -67,12 +72,41 @@ def _read_note_body(store, key: str) -> tuple[str, str]:
     return key, text
 
 
-def note_read_impl(cfg: AgentConfig, path: str, *, follow_links: int = 0) -> str:
-    """Read *path* and optionally follow ``[[wiki links]]`` up to *follow_links* depth."""
+def _page_range(pages: str) -> tuple[int, int | None]:
+    """``"3"`` → (3, 3), ``"3-7"`` → (3, 7), ``"3-"`` → (3, None), ``""`` → all."""
+    m = re.fullmatch(r"\s*(\d+)\s*(-\s*(\d*)\s*)?", pages or "1-")
+    if not m or int(m.group(1)) < 1:
+        raise ValueError(f"--pages takes N, N-M or N-, not {pages!r}")
+    first = int(m.group(1))
+    if m.group(2) is None:
+        return first, first
+    return first, int(m.group(3)) if m.group(3) else None
+
+
+def _document_read(store, key: str, pages: str) -> str:
+    try:
+        first, last = _page_range(pages)
+        text = document_text(
+            key, store.read_bytes(key), first=first, last=last, max_chars=_DOCUMENT_CHARS
+        )
+    except VaultNotFound:
+        return f"Error: file not found: {key!r}"
+    except Exception as exc:  # noqa: BLE001 - damaged files raise many types
+        return f"Error reading {key!r}: {exc}"
+    return text.rstrip() + "\n"
+
+
+def note_read_impl(cfg: AgentConfig, path: str, *, follow_links: int = 0, pages: str = "") -> str:
+    """Read *path* and optionally follow ``[[wiki links]]`` up to *follow_links* depth.
+
+    A PDF or DOCX returns its extracted text; *pages* picks PDF pages.
+    """
     store = vault_store_from_config(cfg)
     key = normalize_vault_key(path)
     if not key:
         return "Error: empty vault path"
+    if key.lower().endswith(DOCUMENT_SUFFIXES):
+        return _document_read(store, key, pages)
     try:
         _, text = _read_note_body(store, key)
     except VaultNotFound:
@@ -134,19 +168,54 @@ def _note_matches_tag(text: str, tag: str) -> bool:
     return re.search(pattern, body, re.IGNORECASE) is not None
 
 
+def _listed(key: str) -> bool:
+    hidden = key.startswith(".") or "/." in key
+    return not hidden and key.lower().endswith((".md", ".txt", *DOCUMENT_SUFFIXES))
+
+
+def _text_search(cfg: AgentConfig, query: str, *, folder: str, limit: int) -> str:
+    """Files whose name or text matches, from the portal's file index."""
+    from sqlalchemy import select  # noqa: PLC0415
+
+    from pawn_core.database import _get_session  # noqa: PLC0415
+    from pawn_server.core.file_index import match_clause  # noqa: PLC0415
+    from pawn_server.core.portal_models import PortalFileIndex as Row  # noqa: PLC0415
+
+    prefix = normalize_vault_key(folder).rstrip("/")
+    with _get_session(cfg.db_dsn) as db:
+        stmt = select(Row.key, Row.title, Row.content).where(match_clause(db, query))
+        if prefix:
+            stmt = stmt.where(Row.key.startswith(prefix + "/", autoescape=True))
+        rows = db.execute(stmt.order_by(Row.modified.desc()).limit(max(1, min(int(limit), 100))))
+        hits = [r for r in rows if not is_self_key(r.key, _agent_root(cfg))]
+    if not hits:
+        return f"(no files match {query!r})"
+    out = []
+    word = query.split()[0].strip('"').lower()
+    for key, title, content in hits:
+        at = max(0, content.lower().find(word))
+        snippet = " ".join(content[max(0, at - 60) : at + 140].split())
+        out.append(f"- {key} — {title}\n  {snippet}")
+    return "\n".join(out) + "\n"
+
+
 def note_search_impl(
     cfg: AgentConfig,
     *,
     folder: str = "",
     tag: str = "",
     limit: int = 50,
+    query: str = "",
 ) -> str:
-    """List vault keys under *folder*, optionally filtered by frontmatter or inline tag."""
+    """List readable files under *folder*, optionally filtered by tag, or find
+    files anywhere in the vault that contain *query*."""
+    if query.strip():
+        return _text_search(cfg, query.strip(), folder=folder, limit=limit)
     store = vault_store_from_config(cfg)
     agent_root = _agent_root(cfg)
     prefix = normalize_vault_key(folder) if folder else agent_root
     try:
-        keys = store.list(prefix)
+        keys = [k for k in store.list(prefix, suffix="") if _listed(k)]
     except Exception as exc:
         return f"Error listing {prefix!r}: {exc}"
     # The agent's own space is opened with self_read; it is not a source of facts.
@@ -163,6 +232,8 @@ def note_search_impl(
     for key in keys:
         if len(matched) >= cap:
             break
+        if not key.endswith(".md"):
+            continue
         try:
             text = store.read(key)
         except Exception:

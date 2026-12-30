@@ -13,6 +13,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Optional, Sequence
 
+from pawn_core.doc_text import DOCUMENT_SUFFIXES, document_text, is_readable_key
 from pawn_core.vault import normalize_vault_key
 
 logger = logging.getLogger(__name__)
@@ -40,9 +41,16 @@ def _link(path: str) -> str:
 
 def _vault_key(path: str) -> str:
     key = normalize_vault_key(path)
-    if not key.lower().endswith(".md"):
+    if not is_readable_key(key):
         key = f"{key}.md"
     return key
+
+
+def _read_text(store: Any, key: str) -> str:
+    """Note text; a PDF or DOCX gives its extracted text (first pages)."""
+    if key.lower().endswith(DOCUMENT_SUFFIXES):
+        return document_text(key, store.read_bytes(key), max_chars=NOTE_CHAR_LIMIT)
+    return store.read(key)
 
 
 async def resolve_notes(store: Any, notes: Sequence[NoteRef]) -> list[NoteRef]:
@@ -61,7 +69,7 @@ async def resolve_notes(store: Any, notes: Sequence[NoteRef]) -> list[NoteRef]:
             continue
         key = _vault_key(note.path)
         try:
-            body = await asyncio.to_thread(store.read, key)
+            body = await asyncio.to_thread(_read_text, store, key)
         except Exception as exc:
             logger.debug("context note %s unreadable: %s", key, exc)
             body = None

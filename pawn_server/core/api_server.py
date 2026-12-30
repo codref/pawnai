@@ -35,10 +35,6 @@ GET /v1/sessions/trash, POST /v1/sessions/trash (bulk), POST /v1/sessions/trash/
 DELETE /v1/sessions/{id}/purge?confirm={id} (delete forever),
 GET|PATCH|DELETE /v1/speakers, POST /v1/speakers, POST /v1/speakers/{id}/merge,
 POST /v1/sessions/{id}/enroll|reidentify|relabel|reprocess|extract|ignore|speakers-trained,
-GET /v1/meta
-    Small authenticated config for clients (e.g. ``obsidian_vault_name`` for
-    ``obsidian://open`` links in the browser capture panel).
-
 GET /v1/captures, GET /v1/captures/collections,
 POST /v1/captures, POST /v1/captures/file, DELETE /v1/captures/snippets/{id}
     Sessions management + Speakers train (Obsidian plugin). Browser capture
@@ -153,6 +149,7 @@ from pawn_agent.core.agent_runner import run_agent_turn  # noqa: E402
 # Sallm session registry — lazily populated, survives across requests.
 from pawn_agent.core.sallm_registry import SallmSessionRegistry  # noqa: E402
 from pawn_agent.core.sallm_session import strip_tool_trail  # noqa: E402
+from pawn_server.core.progress import SSE_HEADERS  # noqa: E402
 
 _sallm_registry = SallmSessionRegistry()
 
@@ -1134,15 +1131,6 @@ async def health() -> dict:
     return {"status": "ok"}
 
 
-@app.get("/v1/meta", dependencies=[Depends(_require_token)])
-async def meta(cfg: Any = Depends(_get_cfg)) -> dict:
-    """Small authenticated config for Obsidian / browser clients."""
-    vault = getattr(cfg, "vault", None)
-    return {
-        "obsidian_vault_name": getattr(vault, "obsidian_vault_name", "") or "",
-    }
-
-
 @app.post(
     "/v1/chat/completions",
     response_model=ChatCompletionResponse,
@@ -1187,7 +1175,11 @@ async def chat_completions(
         await _sallm_registry.reset(session_id, cfg.db_dsn)
         reply = "Session reset."
         if req.stream:
-            return StreamingResponse(_stream_sse(reply, req.model), media_type="text/event-stream")
+            return StreamingResponse(
+                _stream_sse(reply, req.model),
+                media_type="text/event-stream",
+                headers=SSE_HEADERS,
+            )
         return _build_openai_response(reply, req.model)
 
     from pawn_agent.core.coworker.slash import resolve_chat_message  # noqa: PLC0415
@@ -1201,7 +1193,9 @@ async def chat_completions(
         )
         if req.stream:
             return StreamingResponse(
-                _stream_sse(resolved.text, req.model), media_type="text/event-stream"
+                _stream_sse(resolved.text, req.model),
+                media_type="text/event-stream",
+                headers=SSE_HEADERS,
             )
         return _build_openai_response(resolved.text, req.model)
 
@@ -1225,6 +1219,7 @@ async def chat_completions(
                 pin_skill=resolved.skill or None,
             ),
             media_type="text/event-stream",
+            headers=SSE_HEADERS,
         )
 
     try:
@@ -1664,7 +1659,7 @@ async def job_events_stream(request: Request, cfg: Any = Depends(_get_cfg)) -> S
         finally:
             job_events.unsubscribe(queue)
 
-    return StreamingResponse(_gen(), media_type="text/event-stream")
+    return StreamingResponse(_gen(), media_type="text/event-stream", headers=SSE_HEADERS)
 
 
 _VAULT_POLL_MAX_SECONDS = 25.0
@@ -2890,6 +2885,23 @@ async def source_unmute(body: SourceMuteRequest, cfg: Any = Depends(_get_cfg)) -
     return {"receipt": f"Unmuted {ref}.", "source": out}
 
 
+@app.get("/v1/items/{item_id}", dependencies=[Depends(_require_token)])
+async def item_show(item_id: str, cfg: Any = Depends(_get_cfg)) -> dict:
+    """One inbox item by id or short id, whatever its status."""
+    from pawn_agent.core.coworker import db as itemdb  # noqa: PLC0415
+
+    def _load() -> Optional[dict[str, Any]]:
+        item = itemdb.get_item(cfg.db_dsn, item_id)
+        if item is not None:
+            _with_source_titles(cfg.db_dsn, [item])
+        return item
+
+    item = await asyncio.to_thread(_load)
+    if item is None:
+        raise HTTPException(status_code=404, detail=f"No item {item_id}.")
+    return item
+
+
 @app.post("/v1/items/{item_id}/action", dependencies=[Depends(_require_token)])
 async def item_action(
     item_id: str,
@@ -3182,7 +3194,9 @@ async def pawn_chat(body: PawnChatRequest, cfg: Any = Depends(_get_cfg)) -> Stre
     builds the agent prompt. ``background: true`` turns the message into an
     ``ask`` job instead of a live turn.
     """
-    return StreamingResponse(pawn_chat_stream(body, cfg), media_type="text/event-stream")
+    return StreamingResponse(
+        pawn_chat_stream(body, cfg), media_type="text/event-stream", headers=SSE_HEADERS
+    )
 
 
 def pawn_chat_stream(
@@ -3495,7 +3509,46 @@ def pawn_chat_stream(
                     yield _sse_event("learned", {"facts": learning.result(), "run_id": run_id})
         yield _sse_event("done", {"conversation": conversation, "run_id": run_id})
 
-    return _gen()
+    # A caller that keeps the chat gets its answer even when nobody is watching.
+    return _gen() if hooks is None else _outlive_client(_gen(), conversation)
+
+
+#: Stored chat turns still running, by task (asyncio keeps only weak references).
+_chat_turns: dict[asyncio.Task[None], str] = {}
+
+
+def chat_turn_running(conversation: str) -> bool:
+    """Whether a stored chat turn of *conversation* is still being worked on."""
+    return conversation in _chat_turns.values()
+
+
+def _outlive_client(events: AsyncIterator[str], conversation: str) -> AsyncIterator[str]:
+    """Run *events* in its own task and return a stream that follows it.
+
+    Closing the tab only drops the follower: the turn goes on, and its answer
+    is stored by the hooks as if someone had been reading.
+    """
+    queue: asyncio.Queue[Optional[str]] = asyncio.Queue()
+
+    async def _pump() -> None:
+        try:
+            async for chunk in events:
+                queue.put_nowait(chunk)
+        except Exception as exc:  # noqa: BLE001 - reported on the stream
+            logger.exception("chat turn failed for %r", conversation)
+            queue.put_nowait(_sse_event("error", {"message": str(exc)}))
+        finally:
+            queue.put_nowait(None)
+
+    task = asyncio.create_task(_pump())
+    _chat_turns[task] = conversation
+    task.add_done_callback(lambda t: _chat_turns.pop(t, None))
+
+    async def _follow() -> AsyncIterator[str]:
+        while (chunk := await queue.get()) is not None:
+            yield chunk
+
+    return _follow()
 
 
 # How long a chat stream stays open for the "Learned" chip; past it, the chip
@@ -3618,6 +3671,10 @@ async def pawn_voice_session(body: VoiceSessionRequest, cfg: Any = Depends(_get_
         "access": view["access"],
         "model": _voice_model_label(cfg, _voice_models(cfg, None)[0]),
     }
+
+
+#: Voice turns being written to their thread (asyncio keeps only weak references).
+_voice_recorders: set[asyncio.Task[None]] = set()
 
 
 @app.post("/v1/pawn/voice", dependencies=[Depends(_require_token)])
@@ -3790,9 +3847,55 @@ async def pawn_voice(body: PawnVoiceRequest, cfg: Any = Depends(_get_cfg)) -> St
 
         models = _voice_models(cfg, body.model)
         used: dict[str, str] = {"model": ""}
+        reply: dict[str, Any] = {}
+
+        async def _record(result: Any) -> None:
+            speech, screen, _controls = reply["parts"]
+            await asyncio.to_thread(
+                voice_threads.record_turn,
+                cfg,
+                conversation,
+                device_id=device_id,
+                access=voice.access,
+                lang=lang,
+                user=message,
+                answer=speech,
+                display=screen or None,
+                run_id=result.run_id,
+                model=used["model"] or None,
+            )
+            if voice.access == "full":
+                # Locked voice may be anyone in the room: nothing is learned there.
+                from pawn_agent.core import about_me  # noqa: PLC0415
+
+                about_me.learn_later(
+                    cfg,
+                    message,
+                    source="voice",
+                    conversation=conversation,
+                    run_id=result.run_id,
+                    model=result.model,
+                )
+
+        async def _run_and_record(on_progress: Any) -> Any:
+            # The turn goes on when the assistant hangs up (timeout, lost
+            # network), so it is recorded here, not in the stream: the answer
+            # and what it did still reach the thread and the portal chat.
+            result = await _run(on_progress)
+            reply["parts"] = split_voice_reply(
+                voice_answer_body(result.response or ""),
+                lang[:2],
+                max_sentences=max_sentences,
+                max_chars=max_chars,
+            )
+            recorder = asyncio.create_task(_record(result))
+            reply["recorder"] = recorder
+            _voice_recorders.add(recorder)
+            recorder.add_done_callback(_voice_recorders.discard)
+            return result
 
         run_id: Optional[str] = None
-        async for event, data in stream_turn(_run, keepalive_seconds=keepalive):
+        async for event, data in stream_turn(_run_and_record, keepalive_seconds=keepalive):
             if event == "keepalive":
                 yield _SSE_KEEPALIVE
             elif event == "progress":
@@ -3809,12 +3912,7 @@ async def pawn_voice(body: PawnVoiceRequest, cfg: Any = Depends(_get_cfg)) -> St
                     voice.access,
                     used["model"] or "(background)",
                 )
-                speech, screen, controls = split_voice_reply(
-                    voice_answer_body(data.response or ""),
-                    lang[:2],
-                    max_sentences=max_sentences,
-                    max_chars=max_chars,
-                )
+                speech, screen, controls = reply["parts"]
                 answer: dict[str, Any] = {
                     "content": speech,
                     "access": voice.access,
@@ -3823,31 +3921,7 @@ async def pawn_voice(body: PawnVoiceRequest, cfg: Any = Depends(_get_cfg)) -> St
                 if screen:
                     answer["display"] = screen
                 yield _sse_event("answer", answer)
-                await asyncio.to_thread(
-                    voice_threads.record_turn,
-                    cfg,
-                    conversation,
-                    device_id=device_id,
-                    access=voice.access,
-                    lang=lang,
-                    user=message,
-                    answer=speech,
-                    display=screen or None,
-                    run_id=run_id,
-                    model=used["model"] or None,
-                )
-                if voice.access == "full":
-                    # Locked voice may be anyone in the room: nothing is learned there.
-                    from pawn_agent.core import about_me  # noqa: PLC0415
-
-                    about_me.learn_later(
-                        cfg,
-                        message,
-                        source="voice",
-                        conversation=conversation,
-                        run_id=run_id,
-                        model=data.model,
-                    )
+                await asyncio.shield(reply["recorder"])
         done: dict[str, Any] = {
             "conversation": conversation,
             "run_id": run_id,
@@ -3857,7 +3931,7 @@ async def pawn_voice(body: PawnVoiceRequest, cfg: Any = Depends(_get_cfg)) -> St
             done["model"] = used["model"]
         yield _sse_event("done", done)
 
-    return StreamingResponse(_gen(), media_type="text/event-stream")
+    return StreamingResponse(_gen(), media_type="text/event-stream", headers=SSE_HEADERS)
 
 
 def _voice_error(exc: Exception) -> HTTPException:

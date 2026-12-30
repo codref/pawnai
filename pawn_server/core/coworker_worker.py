@@ -138,7 +138,7 @@ async def run_briefing(cfg: Any, *, store: Any = None) -> None:
                 + (f", {len(quiet)} pulse alerts" if quiet else "")
                 + ")."
             ),
-            link=cfg.coworker.today_path,
+            link=daily_key,
         )
         update_agent_run(cfg.db_dsn, run_id, "completed", response=daily_key)
     except Exception as exc:

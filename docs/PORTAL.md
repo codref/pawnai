@@ -28,22 +28,65 @@ make portal-test                   # vitest + jsdom (portal/src/**/*.test.ts)
 
 - **Left sidebar: chats.** Saved chats in nested folders, with hierarchical tags (`work/acme/q4`), pin, archive and sorting by updated, created, name or tag. Its open/closed state and width are remembered per browser.
 - **Search (header, centre).** One box for chats, messages, clips, annotations, vault files and diarization sessions (title and summary). `#tag` in a query filters by tag; a tag's *Search #tag* in the Tags view fills it in. Results drop down below the box: ↑/↓ move, Enter opens, Ctrl+Enter or Ctrl-click opens pinned, Esc closes and then clears. Ctrl/Cmd+K focuses it from anywhere. On a narrow window it shrinks to an icon. Code: `components/GlobalSearch.vue`, `components/SearchResults.vue`, `stores/search.ts`, `lib/searchHits.ts`.
-- **Vault sidebar.** The whole vault bucket, with ages and tags. The scratchpad (`portal.scratch_dir`, default `{agent_root}/Scratch`) is always writable. Upload, new note, move and delete follow the vault write guards (free under `Pawn/`, elsewhere only with `pawn: editable`, never `.obsidian/`). Its header's ⋮ menu docks it **Right**, **Left, after chats** (a second column in the left drawer) or **Left, as a tab** (a Chats | Vault switch at the top of the left drawer). The pin switches between **docked** (it takes room beside the page) and **overlay**: only a slim *Vault* handle stays on the page edge, a click slides the vault over the page, and a click outside or Esc slides it back. **Hide** removes the handle too. The header vault button and `g f` show/hide it in any of these. Place, mode, tab and widths are remembered per browser (`lib/sidebarLayout.ts`); a narrow window always uses the overlay. Code: `components/VaultFlyout.vue`, `components/FilesSidebar.vue`.
+- **Vault sidebar.** The whole vault bucket, with ages and tags. The scratchpad (`portal.scratch_dir`, default `{agent_root}/Scratch`) is always writable. You can add, edit, move and delete files and folders anywhere in the vault ([Folders](#folders)); only `.obsidian/` and Pawn's own space (`Pawn/Self.md`) are off limits. The agent keeps its own, narrower guard: it reads the whole vault and writes only under `Pawn/`, elsewhere only to notes marked `pawn: editable` ([Who may write where](#who-may-write-where)). Its header's ⋮ menu docks it **Right**, **Left, after chats** (a second column in the left drawer) or **Left, as a tab** (a Chats | Vault switch at the top of the left drawer). The pin switches between **docked** (it takes room beside the page) and **overlay**: only a slim *Vault* handle stays on the page edge, a click slides the vault over the page, and a click outside or Esc slides it back. **Hide** removes the handle too. The header vault button and `g f` show/hide it in any of these. Place, mode, tab and widths are remembered per browser (`lib/sidebarLayout.ts`); a narrow window always uses the overlay. Code: `components/VaultFlyout.vue`, `components/FilesSidebar.vue`.
 - **Center: workspace.** VS Code-style tabs for chats, files, clips, Inbox, Settings, Sessions, one session, Day, Speakers and Assistants. Groups can be split side by side or floated as windows. A single-click opens an italic preview tab, which is pinned when you send, edit or double-click. The layout is saved through `GET/PUT /v1/portal/workspace`. An empty group shows Today: the next events, sessions that still need a speaker name, and Plan my day.
 - **Header.** Day, Sessions (badge = sessions that still need a speaker) and Inbox. Speakers, Assistants and Settings sit in the overflow menu. `g` then `d`, `s`, `i`, `p` or `a` opens Day, Sessions, Inbox, Speakers or Assistants; `g f` shows or hides the vault. The document button creates a note and lists recent ones ([Notes](#notes)).
-- **Save to.** The chip under the vault header names the folder that New note and Upload write to. Clicking a folder in the tree targets it (marked with a bar); the chip's menu resets to the scratchpad or picks a recent folder. Remembered per browser.
+- **Save to.** The chip under the vault header names the folder that New note and Upload write to. Clicking a folder in the tree targets it (marked with a bar); the chip's menu resets to the scratchpad, picks the **vault root** or a recent folder. Remembered per browser.
 - **Drag and drop.**
   - Chats: drop a chat or folder on any row of a folder (a folder header or one of its chats) to move it there. Empty space below the tree means the top level (Unfiled for chats). Drop a chat on a tag in the Tags view to add that tag. Drop a vault file on a folder to start a chat there with the file attached. Collapsed folders open after a short hover.
-  - Files: drop a vault file on a folder to move it; it asks before replacing a file of the same name. Folders can't be dragged, because the move API handles single files only. Drop files from your desktop on a folder to upload them there, or anywhere else in the sidebar to upload to the Save to folder.
+  - Files: drop a vault file on a folder to move it; it asks before replacing a file of the same name. Folders can be dragged onto another folder too (it asks first). Drop files or whole folders from your desktop on a folder to upload them there, or anywhere else in the sidebar to upload to the Save to folder. A `.zip` asks first: extract it, or keep it as a file ([Zip archives](#zip-archives)).
   - Workspace: drop a chat or vault file on a tab group to open it there; drop on an edge to split.
+
+### Folders
+
+The vault header has **New folder** and **Upload** (files, or a folder with everything in it). A folder's right-click menu has New folder here, New note here, Upload files / a folder here, **Rename**, **Move to…** and **Delete…**. Move, for files, folders and a multi-selection, and Extract to folder… use one picker (`components/FolderPicker.vue`, `promptFolder`) that filters every folder and creates a path you type.
+
+- An empty folder is a zero-byte `folder/` object, so it survives a reload and syncs to Obsidian.
+- Moving a folder copies its files on the server and then deletes the originals; if a copy fails, everything is put back. Tags, appearance, annotations, side chats, recent edits and open tabs follow. Share links to the moved or deleted files are revoked.
+- Delete says how many files go with the folder. There is no trash for vault files. `Pawn/` itself can't be moved or deleted.
+- Uploading a folder keeps its paths and names. Existing files are never replaced silently: one question covers all of them.
+
+API: `GET|POST|DELETE /v1/portal/files/folders`, `POST /v1/portal/files/folders/move`; `POST /v1/portal/files/upload` takes `path` and `overwrite`. Tests: `tests/test_vault_folders.py`, `portal/src/lib/osFiles.test.ts`.
+
+### Who may write where
+
+The vault guard (`VaultStore.assert_writable`) limits the **agent**. Portal routes that act for the user run inside `pawn_core.vault.user_writes()`, a context that widens it to the whole vault. Never open that context in code an agent turn can reach. Saving one of your notes outside `Pawn/` does not add Properties to it, and its tags stay in the database, unless the note already carries Pawn's `id` or `pawn` fields.
+
+The agent reads everything, including PDF and Word files: `note_read` extracts their text (`--pages 5-9` for a PDF) and `note_search --query` searches the file index over the whole vault. Code: `pawn_core/doc_text.py`.
+
+### PDF files
+
+A PDF opens in Pawn's own viewer (`components/PdfView.vue`, pdf.js) with page number, zoom and selectable text.
+
+- **Select text** for a small bar: Annotate, Clip, Ask, Quote in chat, Copy. The right-click menu has the same actions. A clip ends with a link to the page (`[[file.pdf#page=3|…]]`) that opens the PDF there.
+- **Snapshot** saves a figure or table: drag a rectangle and it is drawn again at a higher resolution, stored under `Pawn/Scratch/Snapshots/` and opened as a clip with a link to its page.
+- Annotations use the same text anchors as notes. Every page holds its text from the start, so highlights and the browser's Ctrl+F reach pages that are not drawn yet.
+- A scanned PDF has no text to select and says so; Snapshot still works. Password-protected files ask for the password.
+
+pdf.js loads only when a PDF opens. `vite.config.ts` copies its character maps, fonts and decoders to `/portal/pdfjs/`.
+
+`![[picture.png]]` in rendered Markdown shows the picture.
+
+### Zip archives
+
+Uploading a `.zip` in the vault sidebar asks whether to **extract into a new folder** (named after the archive, numbered when taken; the zip itself is not kept) or keep the file. A zip already in the vault has **Extract to folder…** in its right-click menu and in its tab; it asks before replacing files. Both work in any folder of the vault. Hidden files, symbolic links and paths that leave the folder are skipped and counted in the toast; password-protected archives are refused. Limits: `portal.unzip_max_files` (2000) and `portal.unzip_max_mb` (500, unpacked). API: `POST /v1/portal/files/upload-unzip` (multipart) and `POST /v1/portal/files/unzip` (`{key, folder, overwrite}`). Code: `pawn_server/core/vault_unzip.py`, tests `tests/test_vault_unzip.py`.
+
+### Uploads behind nginx
+
+nginx refuses request bodies over **1 MB** by default (`413 Request Entity Too Large`), before Pawn sees them. In the `server` block that proxies to Pawn set:
+
+```nginx
+client_max_body_size 512m;
+proxy_read_timeout 600s;
+```
 
 ## Chats
 
-Each portal chat (`portal_chats`) owns one sallm conversation key, `chat:{id}` for chats created in the portal. Messages are posted to `POST /v1/portal/chats/{id}/messages`, which streams the same SSE events as `/v1/pawn/chat` (`progress`, `answer`, `job`, `error`, `done`, plus `chat` when the chat is renamed).
+Each portal chat (`portal_chats`) owns one sallm conversation key, `chat:{id}` for chats created in the portal. Messages are posted to `POST /v1/portal/chats/{id}/messages`, which streams the same SSE events as `/v1/pawn/chat` (`progress`, `answer`, `job`, `error`, `done`, plus `chat` when the chat is renamed). The turn runs in its own task: closing the tab or pressing Stop only ends the stream, and the answer is still stored in the chat. `GET /v1/portal/chats/{id}` returns `answering: true` until then, and a reopened chat shows the pending answer and picks it up when it lands. Restarting `pawn-server` does end a running turn.
 
 The portal keeps its own transcript mirror, `portal_messages`. It gives every message a stable id for clips, annotations and forks, and it stores the raw user text with the context (notes, selection, images, origin, written files) in a separate `context` field instead of inside the prompt. The agent never reads the mirror; sallm remains its memory.
 
-- **Auto-naming.** After the first answer, and again every `portal.auto_name_every` messages, the background model (`agent.default`) titles and tags the chat. It stops once you edit the title or tags (`title_auto` / `tags_auto`). Turn it off with `portal.auto_name: false`.
+- **Auto-naming.** After the first answer, and again every `portal.auto_name_every` messages, the background model (`agent.default`) titles and tags the chat. It stops once you edit the title or tags (`title_auto` / `tags_auto`). Turn it off with `portal.auto_name: false`, or name chats with the model you chat with: see `agent.side_tasks_use_chat_model` under Settings.
 - **Forks.** "Fork from here" creates a new chat seeded with the transcript up to that message (`pawn_agent/core/sallm_fork.py`). Only user and assistant turns are copied. Skill frames reset and Lance memory chunks are not copied.
 - **Side chats.** "Ask about this" on any text opens a new chat whose `origin` records what it was spawned from (`{kind, ref, quote, anchor}`). Its first prompt is grounded in that quote, file or item.
 - **Reading position.** Each chat remembers, per browser (`localStorage` `pawn.portal.chat.read`, last 300 chats), the message at the top of the viewport, the offset into it, and the highest `seq` seen. Opening the chat, or showing its tab again, lands on the first unread message (with a *New* divider) when something arrived since, else back where you left off, else at the bottom. The restore is re-applied while Markdown and images settle, until you scroll. Logic in `portal/src/lib/chatScroll.ts`.
@@ -81,6 +124,17 @@ A save is one HEAD and one PUT on S3; the file index follows 5 s after the last 
 
 **Properties.** `PUT /v1/portal/files` stamps Markdown notes with `id`, `title`, `created`, `updated` and `source: portal` (`pawn_server/core/note_meta.py`). Only those frontmatter lines change; `id` and `created` are never rewritten, and `title` follows the first heading until you set another one. Notes Pawn manages (`pawn:` other than `editable`) and encrypted notes are not stamped. The editor shows them in a Properties box above the text.
 
+**Editing tools** (`CodeEditor.vue` with `prose`, `EditorToolbar.vue`, commands in `lib/mdEdit.ts`; clips use them too):
+
+- A formatting bar: undo/redo, headings (Ctrl+Alt+1…3), bold (Ctrl+B), italic (Ctrl+I), strikethrough (Ctrl+Shift+X), code (Ctrl+E), lists, tasks, quote, link (Ctrl+Alt+K), code block, table. Each mark is a toggle and works on the selection or the word at the cursor. Ctrl+Enter ticks a task, or turns a line into one. Pasting a URL over selected text makes a link.
+- `[[` lists vault files (`lib/wikiComplete.ts`) and inserts the shortest link that still finds the file.
+- Ctrl+F finds and replaces.
+- Line numbers count from the top of the file, frontmatter included, as in the source view; click one to copy its line, Shift+click for a range. The bar's # button hides them.
+- **Live preview** beside the text, offered when the tab is at least 860 px wide; it follows the editor's scrolling. This and the line numbers are remembered per browser.
+- The status line shows cursor position, selection size and word count.
+
+**Preview and source.** The switch in a note's header shows it rendered or as its Markdown source (`components/SourceView.vue`, `lib/sourceView.ts`), frontmatter included, with line numbers and syntax colours. Click a line number to copy that line, Shift+click another one to copy the lines between; with the keyboard, Tab to the numbers, arrows to move, Enter to copy. The last choice is kept per browser. Other text files (YAML, CSV, JSON…) always open in this view. Annotations are made and shown in the preview only; opening one from elsewhere switches to it. In the preview `- [ ]` items are drawn as boxes; the text underneath is unchanged, so annotation anchors still match.
+
 ### Encrypted notes
 
 `Name.md.enc` files are encrypted in the browser with WebCrypto (`lib/noteCrypto.ts`: PBKDF2-SHA256, 600k iterations, to AES-256-GCM, new IV per save), which needs HTTPS or localhost. One passphrase opens all of them. Neither it, the key nor the text is sent to the server, so **a lost passphrase cannot be recovered**, and it cannot be changed yet.
@@ -98,7 +152,11 @@ clips, inbox items) opens it in a floating window instead of leaving the
 portal. Ctrl/Cmd-, Shift- and middle-click still open a new tab. The window is
 not modal: drag it by its header, resize it from any edge or corner,
 double-click the header to maximize, Esc to close; its position and size are
-remembered in the browser. Links whose scheme a model garbled
+remembered in the browser. **Minimize** turns it into a chip that can be
+dragged anywhere (`LinkPreviewDialog.vue` holds the tray, `LinkPreviewWindow.vue`
+one window): the page, its scroll position and its side chat stay alive, a link
+opened meanwhile gets its own window, and clicking the chip restores it. Chips
+last until the portal is reloaded. Links whose scheme a model garbled
 (`httpshttps://…`, `https://https://…`) are repaired when Markdown renders
 (`repairUrl` in `lib/markdown.ts`).
 
@@ -115,6 +173,13 @@ the `reason` when not, and the page's title, description, image and icon.
 - **Not framable** (many big sites: GitHub, Hacker News, NVD…), an error, or
   plain `http` inside an `https` portal: a card with the title, description,
   image and the reason, and **Open in browser**.
+- **Reddit posts** (`/r/{sub}/comments/{id}`, `pawn_server/core/reddit.py`):
+  reddit.com refuses framing and plain fetches. Page frames Reddit's official
+  embed (`frame_url`, the post without comments, loaded by your own browser).
+  Reader takes the post and the loaded comments from the server browser's page;
+  when Reddit shows it a bot check, the read fails and the popup switches to the
+  embed. Other Reddit pages (subreddits, `/s/` and `redd.it` short links) are
+  treated like any site.
 - The fetch refuses private, loopback and link-local addresses, also after
   redirects, unless `portal.link_preview.allow_private` is true.
 - **Reader first** (docs/LIBRARY.md#reader): every page, framable or not, is
@@ -126,7 +191,8 @@ the `reason` when not, and the page's title, description, image and icon.
   size / serif, **Listen**, **Ask** (the page's docked side chat) and **Save**
   (to the library; then a stamped `ARCHIVED // LIBRARY` badge with its tags).
   Selecting text in the reader offers *Ask about this* / *Save with highlight*.
-- **Pin** (header button) moves the page into a web tab (kind `web`, ref =
+- **Dock as tab** (header or chip button, or drop the window's header on a tab
+  strip) moves the page and its open side chat into a web tab (kind `web`, ref =
   URL, route `#/web?url=…`, `panels/WebPanel.vue`) with the same preview,
   reload and Open in browser; reader links there open new web tabs.
 
@@ -185,6 +251,8 @@ Storage and API:
 - Row peek: hovering a chat, board or file row in a sidebar for about half a second opens a card docked beside the sidebar (never over the list, so it can still be scrolled). The card shows every tag in its colour plus facts: folder, origin, message and side-chat counts, last activity and when it was created for chats; kind, pinned cards, notes and hidden cards for boards; path, size and when it was modified for files. Once a card is open, moving to another row or scrolling under the pointer swaps it at once. A click, drag, right-click or Esc closes it. Code: `lib/peek.ts` (`v-peek` directive), `lib/peekData.ts`, `components/RowPeek.vue`; in the cyberpunk skin it has a notched corner, a neon lead line and scanlines.
 
 ## Inbox
+
+A link with `#/inbox?item={id}` (used by notifications) shows that item on top of the tab with its actions, whatever the filter and even when it is closed (`GET /v1/items/{id}`, id or short id).
 
 The Inbox tab replaces the plugin's Inbox and has three chips:
 
@@ -369,6 +437,7 @@ The Settings tab edits an allowlisted subset of config without touching `pawnai.
 - **Precedence.** With an auto-discovered `pawnai.yaml`: overrides > env vars > YAML > defaults. With an explicit config path (`--config` or `PAWN_AGENT_CONFIG`): overrides > YAML > env vars > defaults.
 - **API.** `GET /v1/portal/settings` returns fields with their value, source (`override`, `env`, `yaml` or `default`), YAML value and the next three fire times for cron fields. Secrets are only reported as set or not set. `PATCH` validates against a candidate config (422 per field), writes the file, applies live fields in place and lists fields that need a restart. `DELETE /v1/portal/settings/{path}` removes one override. `GET /v1/portal/settings/status` reports the version, DB and Alembic state, queue stats, the loaded config file and the state dir.
 - **`agent.default`** goes through the same path as the `/model` chat command, so both stay in sync.
+- **Side tasks use the chat's model** (`agent.side_tasks_use_chat_model`, off by default). A chat also starts small one-shot model calls: naming it, and tools such as `library_save` summaries or working out a reminder time. They run on the background model, which can make a local server load a second model. With this on they run on the model of the turn that started them. Image captions keep the background model when the chat's model cannot see images, `library.model` still wins for the Library, and work that no turn started (night jobs, pulses, indexing) is not affected. About me learning always uses the turn's model.
 - **Model catalog** (Settings → Models, `ModelCatalogView.vue`). Lists every model by provider, under the name of the server that answers (Sallama or Ollama). **Fetch models from server** (local providers; `agent.providers.<name>.fetch_models`) replaces a hand-kept list with the chat models the server has installed. **In picker** hides a model from the pickers (`agent.hidden_models`); it keeps working where it is already set, and the default model is always shown. A configured model the server does not have is marked *not installed* and left out of the pickers. The composer asks for the list again each time its picker opens (at most every 30 s). API: `PATCH /v1/portal/settings/catalog` `{hidden: {id: bool}, fetch: {provider: bool}}`, `POST /v1/portal/settings/catalog/refresh`.
 - **Emergence group.** The main `emergence:` knobs: the enable flag, the per-window model, observation types, triage and quote thresholds, windows, few-shot and ranker, the directed pass, the night cron, jobs and budget, provocations per morning and hunches per night. `emergence.enabled` and `emergence.night_cron` need a restart. The night cron uses `coworker.timezone`.
 - **Search.** The box at the top of the nav, or `/`, searches every group by label, path, help text and choices. Results from all groups show in one list, and the nav shows a match count per group. A result's group chip, or Enter when only one field matches, opens the field in its group.

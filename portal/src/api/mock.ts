@@ -106,6 +106,9 @@ import {
   type FileListing,
   type FileHit,
   type FileStat,
+  type FolderMoved,
+  type UnzipResult,
+  type UploadOptions,
   type NoteCryptoParams,
   type RecentEdit,
   type FileTags,
@@ -457,6 +460,7 @@ const MOCK_FIELDS: Omit<SettingField, "value" | "running" | "source" | "yaml_val
   { path: "coworker.briefing_cron", label: "Morning briefing", group: "coworker", type: "cron", help: "Cron for the Today.md briefing.", apply: "restart", secret: false, choices: null, nullable: false, tz_path: "coworker.timezone", min: null },
   { path: "coworker.me", label: "Me", group: "coworker", type: "list", help: "Names that mean you.", apply: "live", secret: false, choices: null, nullable: false, tz_path: null, min: null },
   { path: "coworker.autonomy.mode", label: "Autonomy", group: "coworker", type: "enum", help: "How far the coworker may act on its own.", apply: "live", secret: false, choices: ["off", "suggest_only", "approve_writes", "limited_act"], nullable: false, tz_path: null, min: null },
+  { path: "agent.side_tasks_use_chat_model", label: "Side tasks use the chat's model", group: "models", type: "bool", help: "Chat naming and tool summaries run on the model of the chat that started them.", apply: "live", secret: false, choices: null, nullable: false, tz_path: null, min: null },
   { path: "coworker.notify.token", label: "ntfy token", group: "coworker", type: "str", help: "Write-only.", apply: "live", secret: true, choices: null, nullable: false, tz_path: null, min: null },
   { path: "emergence.enabled", label: "Emergence enabled", group: "emergence", type: "bool", help: "Run the observation layer and the night shift.", apply: "restart", secret: false, choices: null, nullable: false, tz_path: null, min: null },
   { path: "emergence.fast_model", label: "Per-window model", group: "emergence", type: "model", help: "Empty uses the background model.", apply: "live", secret: false, choices: null, nullable: true, tz_path: null, min: null },
@@ -527,6 +531,7 @@ function mockCatalog(): ModelCatalog {
 
 const MOCK_YAML: Record<string, unknown> = {
   "agent.default": "ollama@gemma4:4b",
+  "agent.side_tasks_use_chat_model": false,
   "capture.model": "",
   "agent.name": "Bob",
   "agent.strip_thinking": true,
@@ -1047,11 +1052,10 @@ export class MockApi implements PortalApi {
     return { key, etag, size: content.length };
   }
 
-  private assertWritable(key: string, existing?: string): void {
+  /** The user may change the whole vault, except Obsidian's settings and Pawn's own space. */
+  private assertWritable(key: string): void {
     if (key.startsWith(".obsidian/")) throw new HttpError(403, "Writes under .obsidian/ are not allowed");
-    if (key.startsWith("Pawn/")) return;
-    if (existing !== undefined && /^pawn:\s*editable/m.test(existing)) return;
-    throw new HttpError(403, `${key} is outside Pawn/ and not marked pawn: editable`);
+    if (/^Pawn\/Self(\.md$|\/)/i.test(key)) throw new HttpError(403, `${key} is the agent's own space`);
   }
 
   // ── PortalApi ──────────────────────────────────────────────────────────
@@ -2483,6 +2487,10 @@ export class MockApi implements PortalApi {
         });
       } else files.push(key);
     }
+    for (const path of this.emptyFolders) {
+      const name = path.startsWith(pre) ? path.slice(pre.length).split("/")[0] : "";
+      if (name && !folders.has(name)) folders.set(name, { count: 0, modified: nowIso() });
+    }
     return {
       prefix: base,
       folders: [...folders.entries()]
@@ -2515,7 +2523,7 @@ export class MockApi implements PortalApi {
     if (!f) throw new HttpError(404, `Not found: ${key}`);
     let writable = true;
     try {
-      this.assertWritable(key, f.content);
+      this.assertWritable(key);
     } catch {
       writable = false;
     }
@@ -2542,7 +2550,7 @@ export class MockApi implements PortalApi {
   async writeFile(key: string, content: string, etag: string): Promise<FileStat> {
     await sleep(80);
     const cur = this.files.get(key);
-    this.assertWritable(key, cur?.content);
+    this.assertWritable(key);
     if (!etag && cur) throw new HttpError(409, `'${key}' already exists`);
     if (etag && (!cur || cur.etag !== etag)) throw new HttpError(409, `'${key}' changed since it was read`);
     let front = "";
@@ -2588,7 +2596,7 @@ export class MockApi implements PortalApi {
     const f = this.files.get(src);
     const b = this.blobs.get(src);
     if (!f && !b) throw new HttpError(404, `Not found: ${src}`);
-    this.assertWritable(src, f?.content);
+    this.assertWritable(src);
     this.assertWritable(dst);
     if (!overwrite && (this.files.has(dst) || this.blobs.has(dst))) throw new HttpError(409, `'${dst}' already exists`);
     let stat: FileStat;
@@ -2614,7 +2622,7 @@ export class MockApi implements PortalApi {
   async deleteFile(key: string): Promise<void> {
     const f = this.files.get(key);
     if (!f && !this.blobs.has(key)) throw new HttpError(404, `Not found: ${key}`);
-    this.assertWritable(key, f?.content);
+    this.assertWritable(key);
     this.files.delete(key);
     this.blobs.delete(key);
     this.fileTags.delete(key);
@@ -2622,10 +2630,56 @@ export class MockApi implements PortalApi {
     this.publish([key], "portal");
   }
 
-  async uploadFile(file: File, folder = ""): Promise<FileStat> {
-    const base = folder || SCRATCH;
-    const key = `${base}/${file.name.replace(/\s+/g, "_")}`;
+  private emptyFolders = new Set<string>();
+
+  async listVaultFolders(): Promise<string[]> {
+    const out = new Set(this.emptyFolders);
+    for (const key of this.allKeys()) {
+      const parts = key.split("/").slice(0, -1);
+      parts.forEach((_, i) => out.add(parts.slice(0, i + 1).join("/")));
+    }
+    return [...out].filter((f) => !f.startsWith(".")).sort((a, b) => a.localeCompare(b));
+  }
+
+  async createVaultFolder(path: string): Promise<string> {
+    const clean = path.replace(/^\/+|\/+$/g, "");
+    this.assertWritable(`${clean}/x`);
+    if ((await this.listVaultFolders()).includes(clean)) throw new HttpError(409, `'${clean}' already exists`);
+    this.emptyFolders.add(clean);
+    return clean;
+  }
+
+  async moveVaultFolder(src: string, dst: string): Promise<FolderMoved> {
+    if (src === "Pawn") throw new HttpError(403, "Pawn/ is Pawn's own folder and must stay");
+    if (`${dst}/`.startsWith(`${src}/`)) throw new HttpError(403, "a folder cannot be moved into itself");
+    if ((await this.listVaultFolders()).includes(dst)) throw new HttpError(409, `'${dst}' already exists`);
+    const files: FolderMoved["files"] = [];
+    for (const key of this.allKeys().filter((k) => k.startsWith(`${src}/`))) {
+      const to = dst + key.slice(src.length);
+      files.push({ src: key, key: to, etag: (await this.moveFile(key, to)).etag });
+    }
+    for (const f of [...this.emptyFolders]) {
+      if (!`${f}/`.startsWith(`${src}/`)) continue;
+      this.emptyFolders.delete(f);
+      this.emptyFolders.add(dst + f.slice(src.length));
+    }
+    return { path: dst, files };
+  }
+
+  async deleteVaultFolder(path: string, recursive = false): Promise<string[]> {
+    if (path === "Pawn") throw new HttpError(403, "Pawn/ is Pawn's own folder and must stay");
+    const files = this.allKeys().filter((k) => k.startsWith(`${path}/`));
+    if (files.length && !recursive) throw new HttpError(409, `'${path}' holds ${files.length} file(s)`);
+    for (const key of files) await this.deleteFile(key);
+    for (const f of [...this.emptyFolders]) if (`${f}/`.startsWith(`${path}/`)) this.emptyFolders.delete(f);
+    return files;
+  }
+
+  async uploadFile(file: File, folder = "", opts: UploadOptions = {}): Promise<FileStat> {
+    const base = folder === "/" ? "" : `${folder || SCRATCH}/`;
+    const key = base + (opts.path ?? file.name.replace(/\s+/g, "_"));
     this.assertWritable(key);
+    if (opts.overwrite === false && this.allKeys().includes(key)) throw new HttpError(409, `'${key}' already exists`);
     let stat: FileStat;
     if (/\.(md|txt|json|ya?ml|csv)$/i.test(file.name)) stat = this.writeKey(key, await file.text());
     else {
@@ -2637,13 +2691,33 @@ export class MockApi implements PortalApi {
     return stat;
   }
 
+  async uploadUnzip(file: File, folder = ""): Promise<UnzipResult> {
+    const base = folder === "/" ? "" : `${folder || SCRATCH}/`;
+    return this.mockUnzip(base + file.name.replace(/\.zip$/i, "").replace(/\s+/g, "_"));
+  }
+
+  async unzipFile(key: string, folder: string, overwrite = false): Promise<UnzipResult> {
+    if (!this.blobs.has(key)) throw new HttpError(404, `Not found: ${key}`);
+    if (!overwrite && this.files.has(`${folder}/README.md`))
+      throw new HttpError(409, `1 file(s) already exist in ${folder}/`);
+    return this.mockUnzip(folder);
+  }
+
+  private mockUnzip(folder: string): UnzipResult {
+    const key = `${folder}/README.md`;
+    this.assertWritable(key);
+    this.writeKey(key, "# Extracted\n\nThe mock does not read archives.\n");
+    this.publish([key], "portal");
+    return { folder, files: [key], skipped: [] };
+  }
+
   async getFileTags(key: string): Promise<FileTags> {
     if (!this.files.has(key) && !this.blobs.has(key)) throw new HttpError(404, `Not found: ${key}`);
     const tags = this.fileTags.get(key) ?? [];
     let source: FileTags["source"] = "db";
     try {
       if (/\.md$/i.test(key)) {
-        this.assertWritable(key, this.files.get(key)?.content);
+        this.assertWritable(key);
         source = "frontmatter";
       }
     } catch {
@@ -2769,6 +2843,12 @@ export class MockApi implements PortalApi {
       .sort((a, b) => (b.created_at ?? "").localeCompare(a.created_at ?? ""));
     const start = p.offset ?? 0;
     return { items: rows.slice(start, start + (p.limit ?? 100)), total: rows.length };
+  }
+
+  async getItem(id: string): Promise<InboxItem> {
+    const item = this.items.find((i) => i.id === id || i.short_id === id);
+    if (!item) throw new HttpError(404, `No item ${id}.`);
+    return { ...item };
   }
 
   async itemAction(id: string, action: ItemAction, arg?: string): Promise<ItemActionResult> {

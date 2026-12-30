@@ -43,7 +43,10 @@ def test_full_profile_matches_stock_surface() -> None:
 
 
 def test_system_prompt_mentions_lock_state() -> None:
-    assert "LOCKED" in VoiceProfile(access="chat").system_extra()
+    locked = VoiceProfile(access="chat").system_extra()
+    assert "LOCKED" in locked
+    # Asked to save or download: point to the unlock, never "I can't do that".
+    assert "downloading" in locked and "sblocca le sessioni" in locked
     assert "unlocked" in VoiceProfile(access="full").system_extra()
 
 

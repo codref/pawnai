@@ -69,11 +69,14 @@ class VoiceProfile:
         ]
         if self.access == "chat":
             lines.append(
-                "- Tools are LOCKED in this conversation. You cannot read sessions, notes, "
-                "calendars or any stored data. If the user asks for that, say briefly that "
-                "they must unlock full access first (\"sblocca le sessioni\"). Only the "
-                "library skill's playback tools work (find and play articles and music on "
-                "this assistant)."
+                "- Tools are LOCKED in this conversation. Only the library skill's playback "
+                "tools work (find and play articles and music on this assistant). Everything "
+                "else needs full access: sessions, notes, calendars and other stored data, "
+                "searching or reading the web, and saving or downloading a page, a podcast or "
+                "a file. You can do all of that once the user unlocks, even if an earlier "
+                "reply said you cannot. So when they ask for any of it, never say you are "
+                "unable to: say briefly that full access is locked and that they can say "
+                "\"sblocca le sessioni\" (English: \"unlock the sessions\") and ask again."
             )
         else:
             lines.append(

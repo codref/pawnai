@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import re
-import urllib.parse
 from typing import Any, Mapping, Sequence
 
 from pawn_core.vault import dump_frontmatter, normalize_vault_key, parse_frontmatter
@@ -54,13 +53,6 @@ def wiki_link_to_vault_key(link: str) -> str:
     if not key.endswith(".md"):
         key = f"{key}.md"
     return key
-
-
-def build_obsidian_open_url(vault_name: str, file_path: str) -> str:
-    """Build an ``obsidian://open`` URL for *file_path* in *vault_name*."""
-    vault = urllib.parse.quote(vault_name or "", safe="")
-    file_norm = normalize_vault_key(file_path).replace("/", "%2F")
-    return f"obsidian://open?vault={vault}&file={file_norm}"
 
 
 def get_section(body: str, name: str) -> str:

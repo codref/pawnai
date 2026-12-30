@@ -49,10 +49,12 @@ def _apply_parent_model(cfg: AgentConfig) -> None:
         from pawn_agent.utils.model_catalog import (  # noqa: PLC0415
             apply_model_selection,
             catalog_model_or_none,
+            set_turn_model,
         )
 
         if catalog_model_or_none(cfg, model):
             apply_model_selection(cfg, model)
+            set_turn_model(model)
     except Exception:  # noqa: BLE001 - keep the default model
         pass
 

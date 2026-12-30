@@ -32,6 +32,8 @@ export interface Target {
   local?: LocalAction[];
   /** Transcript offset in seconds, when the target is a turn. */
   t?: number;
+  /** Shown as Markdown source: its text would not anchor on the rendered note. */
+  raw?: boolean;
 }
 
 export interface ResolvedTarget extends Target {
@@ -42,6 +44,8 @@ export interface ResolvedTarget extends Target {
   messageIds?: string[];
   /** The annotation highlight under the pointer, if any. */
   annotationId?: string;
+  /** Page of a PDF the selection starts on. */
+  page?: number;
   /** The v-target element (for re-anchoring right after Annotate). */
   el?: HTMLElement;
 }
@@ -78,6 +82,12 @@ function segmentSeconds(node: Node | null): number | undefined {
   if (!marked) return undefined;
   const value = Number(marked.getAttribute("data-t"));
   return Number.isFinite(value) ? value : undefined;
+}
+
+/** `data-pdf-page` on a page of components/PdfView.vue. */
+function pdfPage(node: Node | null): number | undefined {
+  const el = node instanceof Element ? node : (node?.parentElement ?? null);
+  return Number(el?.closest("[data-pdf-page]")?.getAttribute("data-pdf-page")) || undefined;
 }
 
 function closestTarget(node: Node | null): { el: HTMLElement; target: Target } | null {
@@ -164,6 +174,7 @@ export function resolveTarget(ev: MouseEvent): ResolvedTarget | null {
           quote: shown.trim() || anchor.exact,
           anchor,
           t: t ?? holder.target.t,
+          page: pdfPage(range.startContainer),
           annotationId,
           el: holder.el,
         };

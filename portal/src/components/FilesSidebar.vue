@@ -4,8 +4,9 @@ import { api } from "@/api";
 import { useFilesStore } from "@/stores/files";
 import { useTabsStore } from "@/stores/tabs";
 import { closeRef, openFile, retargetFile } from "@/router";
-import { confirmAction, promptTags, promptText } from "@/lib/dialogs";
-import { DND_FILE, draggedKeys, hasOsFiles, hasType, leftElement, moveDestination, setDragLabel } from "@/lib/dnd";
+import { confirmAction, promptFolder, promptTags, promptText, promptZipUpload } from "@/lib/dialogs";
+import { droppedItems, pickedItems, type UploadItem } from "@/lib/osFiles";
+import { DND_FILE, DND_VAULT_FOLDER, draggedKeys, hasOsFiles, hasType, leftElement, moveDestination, setDragLabel } from "@/lib/dnd";
 import { fileIcon, ICONS } from "@/lib/icons";
 import type { SegmentOption } from "@/lib/segment";
 import { notifyError } from "@/lib/errors";
@@ -84,10 +85,10 @@ const viewOptions = computed<SegmentOption<FilesView>[]>(() => [
   },
 ]);
 
-/** Folder that Upload / New note target: the last folder clicked, else the scratchpad. */
+/** Folder that Upload / New note target: the last folder clicked, "" = the scratchpad, "/" = the vault root. */
 const targetFolder = ref(loadString("files.target", ""));
 watch(targetFolder, (v) => saveString("files.target", v));
-const folderForWrites = computed(() => targetFolder.value || files.scratchDir);
+const folderForWrites = computed(() => (targetFolder.value === "/" ? "" : targetFolder.value || files.scratchDir));
 const targetIsScratch = computed(() => folderForWrites.value === files.scratchDir);
 const targetLabel = computed(() => (targetIsScratch.value ? "Scratchpad" : baseName(folderForWrites.value) || "Vault root"));
 
@@ -95,7 +96,7 @@ const targetLabel = computed(() => (targetIsScratch.value ? "Scratchpad" : baseN
 const recentTargets = ref<string[]>(loadJson<string[]>("files.recentTargets", []));
 function setTarget(path: string): void {
   targetFolder.value = path === files.scratchDir ? "" : path;
-  if (!path || path === files.scratchDir) return;
+  if (!path || path === "/" || path === files.scratchDir) return;
   recentTargets.value = [path, ...recentTargets.value.filter((p) => p !== path)].slice(0, 5);
   saveJson("files.recentTargets", recentTargets.value);
 }
@@ -177,7 +178,7 @@ const selected = computed(() => {
   return key.startsWith(files.scratchDir + "/") ? `S|${key}` : `V|${key}`;
 });
 const markedKey = computed(() =>
-  targetIsScratch.value ? `S|${files.scratchDir}/` : `V|${folderForWrites.value}/`,
+  targetIsScratch.value ? `S|${files.scratchDir}/` : folderForWrites.value ? `V|${folderForWrites.value}/` : null,
 );
 
 function onSelect(node: FileNode): void {
@@ -210,10 +211,21 @@ function onDragStart(ev: DragEvent, path: string): void {
   setDragLabel(ev, baseName(path));
 }
 
-// ── drop: vault files move into a folder, OS files upload ───────────────
+/** Folders the user may rename, move or delete. */
+function isMovable(node: FileNode): boolean {
+  return node.kind === "folder" && !node.scratch && node.path !== files.agentRoot;
+}
+
+function onFolderDragStart(ev: DragEvent, node: FileNode): void {
+  ev.dataTransfer?.setData(DND_VAULT_FOLDER, node.path);
+  if (ev.dataTransfer) ev.dataTransfer.effectAllowed = "move";
+  setDragLabel(ev, `${baseName(node.path)}/`);
+}
+
+// ── drop: vault files and folders move into a folder, OS files upload ────
 function onRowDragOver(ev: DragEvent, node: FileNode): void {
   if (node.kind !== "folder") return;
-  if (hasType(ev, DND_FILE)) {
+  if (hasType(ev, DND_FILE) || hasType(ev, DND_VAULT_FOLDER)) {
     ev.preventDefault();
     if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
   } else if (hasOsFiles(ev)) {
@@ -229,9 +241,11 @@ function onRowDrop(ev: DragEvent, node: FileNode): void {
   osOver.value = false;
   const multi = draggedKeys(ev);
   const path = ev.dataTransfer?.getData(DND_FILE);
-  if (multi.length) void moveAllInto(pathsOf(multi), node.path);
+  const folder = ev.dataTransfer?.getData(DND_VAULT_FOLDER);
+  if (folder) void dropFolder(folder, node.path);
+  else if (multi.length) void moveAllInto(pathsOf(multi), node.path);
   else if (path) void moveInto(path, node.path);
-  else if (ev.dataTransfer?.files.length) void uploadFiles(Array.from(ev.dataTransfer.files), node.path);
+  else if (hasOsFiles(ev)) void droppedItems(ev.dataTransfer).then((items) => uploadFiles(items, node.path));
 }
 
 // ── multi-select (Ctrl/Shift-click): files only ─────────────────────────
@@ -252,6 +266,15 @@ async function moveAllInto(paths: string[], folder: string): Promise<void> {
   picked.value = [];
 }
 
+async function movePicked(): Promise<void> {
+  const paths = pathsOf(picked.value);
+  const folder = await promptFolder("Move files", {
+    value: folderForWrites.value,
+    message: paths.length === 1 ? paths[0] : `${paths.length} files`,
+  });
+  if (folder !== null) await moveAllInto(paths, folder);
+}
+
 async function deletePicked(keys: string[] = picked.value): Promise<void> {
   const paths = pathsOf(keys);
   if (!paths.length) return;
@@ -266,8 +289,7 @@ async function deletePicked(keys: string[] = picked.value): Promise<void> {
 async function moveInto(src: string, folder: string): Promise<void> {
   const dst = moveDestination(src, folder);
   if (!dst) return;
-  const listing = files.listings[folder];
-  const exists = Boolean(listing?.files.some((f) => f.path === dst));
+  const exists = await files.exists(dst);
   if (exists && !(await confirmAction("Replace file", `${dst} already exists. Replace it?`))) return;
   const key = await files.move(src, dst, exists);
   if (key) retargetFile(src, key);
@@ -294,43 +316,142 @@ function onPaneDrop(ev: DragEvent): void {
   osOver.value = false;
   if (!hasOsFiles(ev) || ev.defaultPrevented) return;
   ev.preventDefault();
-  void uploadFiles(Array.from(ev.dataTransfer?.files ?? []), folderForWrites.value);
+  const folder = folderForWrites.value;
+  void droppedItems(ev.dataTransfer).then((items) => uploadFiles(items, folder));
 }
 
 // ── actions ─────────────────────────────────────────────────────────────
 const uploader = ref<HTMLInputElement | null>(null);
+const folderUploader = ref<HTMLInputElement | null>(null);
 const uploadFolder = ref("");
 const uploading = ref(false);
+const progress = ref("");
 
-function pickUpload(folder = folderForWrites.value): void {
+function pickUpload(folder = folderForWrites.value, whole = false): void {
   uploadFolder.value = folder;
-  uploader.value?.click();
+  (whole ? folderUploader : uploader).value?.click();
 }
 
 async function onUploadPicked(ev: Event): Promise<void> {
   const input = ev.target as HTMLInputElement;
-  const picked = Array.from(input.files ?? []);
+  const picked = pickedItems(input);
   input.value = "";
   await uploadFiles(picked, uploadFolder.value);
 }
 
-async function uploadFiles(picked: File[], folder: string): Promise<void> {
-  if (!picked.length) return;
+const isZip = (name: string): boolean => /\.zip$/i.test(name);
+
+/** Open *folder* and its parents in the tree. */
+function reveal(folder: string | null): void {
+  if (!folder) return;
+  const parts = folder.split("/");
+  const paths = parts.map((_, i) => parts.slice(0, i + 1).join("/"));
+  const scratch = folder.startsWith(files.scratchDir + "/");
+  const shown = scratch ? paths.filter((p) => `${p}/`.startsWith(files.scratchDir + "/")) : paths;
+  for (const p of shown) if (!files.listings[p]) void files.load(p);
+  expanded.value = [...new Set([...expanded.value, ...shown.map((p) => `${scratch ? "S" : "V"}|${p}/`)])];
+}
+
+async function uploadFiles(items: UploadItem[], folder: string): Promise<void> {
+  if (!items.length) return;
+  const plain: UploadItem[] = [];
+  const zips: File[] = [];
+  for (const item of items) {
+    const mode = !item.path && isZip(item.file.name) ? await promptZipUpload(item.file.name, folder) : "keep";
+    if (mode === "keep") plain.push(item);
+    else if (mode === "extract") zips.push(item.file);
+  }
   uploading.value = true;
   try {
-    let last: string | null = null;
-    for (const f of picked) last = (await files.upload(f, folder)) ?? last;
-    if (last && picked.length === 1) open(last);
+    for (const zip of zips) {
+      progress.value = `Extracting ${zip.name}`;
+      reveal(await files.uploadUnzip(zip, folder));
+    }
+    if (!plain.length) return;
+    const show = (done: number, total: number) => (progress.value = `Uploading ${done} / ${total}`);
+    show(0, plain.length);
+    const keys = await files.upload(plain, folder, show);
+    if (keys.length) reveal(folder);
+    if (keys.length === 1) open(keys[0]);
   } finally {
     uploading.value = false;
+    progress.value = "";
   }
 }
 
+// ── folders ─────────────────────────────────────────────────────────────
+async function newFolder(parent = folderForWrites.value): Promise<void> {
+  const name = await promptText("New folder", "", { message: `In ${parent || "the vault root"}`, label: "Name" });
+  const clean = name?.replace(/^\/+|\/+$/g, "");
+  if (!clean) return;
+  const folder = await files.createFolder(parent ? `${parent}/${clean}` : clean);
+  if (!folder) return;
+  reveal(folder);
+  setTarget(folder);
+}
+
+/** Paths kept by this sidebar and by open tabs follow a moved folder. */
+async function relocate(src: string, dst: string): Promise<void> {
+  const moved = await files.moveFolder(src, dst);
+  if (!moved) return;
+  for (const f of moved.files) if (tabs.tabs.some((t) => t.kind === "file" && t.ref === f.src)) retargetFile(f.src, f.key);
+  const follow = (p: string) => (`${p}/`.startsWith(`${src}/`) ? moved.path + p.slice(src.length) : p);
+  targetFolder.value = follow(targetFolder.value);
+  recentTargets.value = recentTargets.value.map(follow);
+  saveJson("files.recentTargets", recentTargets.value);
+  const wasOpen = expanded.value
+    .filter((k) => `${k.slice(2)}`.startsWith(`${src}/`))
+    .map((k) => k.slice(2).replace(/\/$/, ""));
+  expanded.value = expanded.value.filter((k) => !k.slice(2).startsWith(`${src}/`));
+  reveal(moved.path);
+  for (const p of wasOpen) reveal(follow(p));
+}
+
+async function renameFolder(path: string): Promise<void> {
+  const name = await promptText("Rename folder", baseName(path), { label: "Name" });
+  const clean = name?.replace(/\/+/g, "").trim();
+  if (!clean || clean === baseName(path)) return;
+  const dir = dirName(path);
+  await relocate(path, dir ? `${dir}/${clean}` : clean);
+}
+
+async function moveFolderTo(path: string): Promise<void> {
+  const into = await promptFolder("Move folder", { value: dirName(path), message: path, exclude: path });
+  const dst = into === null ? null : moveDestination(path, into);
+  if (dst) await relocate(path, dst);
+}
+
+async function dropFolder(src: string, into: string): Promise<void> {
+  const dst = moveDestination(src, into);
+  if (!dst || `${into}/`.startsWith(`${src}/`)) return;
+  if (await confirmAction("Move folder", `Move ${src}/ into ${into}/?`, "Move")) await relocate(src, dst);
+}
+
+async function deleteFolder(path: string): Promise<void> {
+  let count: number;
+  try {
+    count = (await api().listAllFiles(`${path}/`)).length;
+  } catch (e) {
+    notifyError(e, "Could not check the folder");
+    return;
+  }
+  const what = count ? `${path}/ and the ${count} file${count === 1 ? "" : "s"} in it` : `the empty folder ${path}/`;
+  const own = dirName(path) === files.agentRoot ? " Pawn may use this folder and create it again." : "";
+  if (!(await confirmAction("Delete folder", `Delete ${what}? This can't be undone.${own}`))) return;
+  const gone = await files.removeFolder(path);
+  if (!gone) return;
+  for (const key of gone) closeRef("file", key);
+  if (`${targetFolder.value}/`.startsWith(`${path}/`)) targetFolder.value = "";
+  recentTargets.value = recentTargets.value.filter((p) => !`${p}/`.startsWith(`${path}/`));
+  saveJson("files.recentTargets", recentTargets.value);
+  expanded.value = expanded.value.filter((k) => !k.slice(2).startsWith(`${path}/`));
+}
+
 async function newNote(folder = folderForWrites.value): Promise<void> {
-  const name = await promptText("New note", "", { message: `In ${folder}/`, label: "Name" });
+  const name = await promptText("New note", "", { message: `In ${folder || "the vault root"}`, label: "Name" });
   if (!name) return;
   const file = /\.[a-z0-9]+$/i.test(name) ? name : `${name}.md`;
-  const key = `${folder}/${file}`.replace(/\/+/g, "/");
+  const key = `${folder}/${file}`.replace(/\/+/g, "/").replace(/^\//, "");
   const title = file.replace(/\.md$/i, "");
   if (await files.createNote(key, `# ${title}\n\n`)) openFile(key, { pin: true, edit: true });
 }
@@ -353,17 +474,28 @@ function fileTarget(path: string): Target {
             defaultIcon: fileIcon(path),
           }),
       },
-      { label: "Move / rename…", icon: "drive_file_move", run: () => moveFile(path) },
+      ...(isZip(path)
+        ? [{ label: "Extract to folder…", icon: "folder_zip", run: async () => reveal(await files.unzip(path)) }]
+        : []),
+      { label: "Rename…", icon: "edit", run: () => renameFile(path) },
+      { label: "Move to…", icon: "drive_file_move", run: () => moveFile(path) },
       { label: "Delete…", icon: "delete", danger: true, run: () => deleteFile(path) },
     ],
   };
 }
 
-async function moveFile(path: string): Promise<void> {
-  const dst = await promptText("Move / rename", path, { message: "New vault path" });
-  if (!dst || dst === path) return;
-  const key = await files.move(path, dst);
+async function renameFile(path: string): Promise<void> {
+  const name = await promptText("Rename", baseName(path), { label: "Name" });
+  const clean = name?.replace(/\/+/g, "").trim();
+  if (!clean || clean === baseName(path)) return;
+  const dir = dirName(path);
+  const key = await files.move(path, dir ? `${dir}/${clean}` : clean);
   if (key) retargetFile(path, key);
+}
+
+async function moveFile(path: string): Promise<void> {
+  const into = await promptFolder("Move file", { value: dirName(path), message: path });
+  if (into !== null) await moveInto(path, into);
 }
 
 async function deleteFile(path: string): Promise<void> {
@@ -402,17 +534,19 @@ function dirName(path: string): string {
         <q-btn flat dense round size="sm" :icon="ICONS.noteAdd" aria-label="New note" @click="newNote()">
           <q-tooltip>New note in {{ targetLabel }}</q-tooltip>
         </q-btn>
-        <q-btn
-          flat
-          dense
-          round
-          size="sm"
-          :icon="ICONS.upload"
-          aria-label="Upload"
-          :loading="uploading"
-          @click="pickUpload()"
-        >
-          <q-tooltip>Upload to {{ targetLabel }} (or drop files here)</q-tooltip>
+        <q-btn flat dense round size="sm" icon="create_new_folder" aria-label="New folder" @click="newFolder()">
+          <q-tooltip>New folder in {{ targetLabel }}</q-tooltip>
+        </q-btn>
+        <q-btn flat dense round size="sm" :icon="ICONS.upload" aria-label="Upload" :loading="uploading">
+          <q-tooltip>Upload to {{ targetLabel }} (or drop files and folders here)</q-tooltip>
+          <q-menu auto-close>
+            <q-list dense style="min-width: 170px">
+              <q-item clickable @click="pickUpload()"><q-item-section>Upload files…</q-item-section></q-item>
+              <q-item clickable @click="pickUpload(folderForWrites, true)">
+                <q-item-section>Upload a folder…</q-item-section>
+              </q-item>
+            </q-list>
+          </q-menu>
         </q-btn>
         <q-btn flat dense round size="sm" :icon="ICONS.refresh" aria-label="Refresh" @click="refresh">
           <q-tooltip>Refresh</q-tooltip>
@@ -463,8 +597,11 @@ function dirName(path: string): string {
       </div>
       <div class="row items-center no-wrap q-mt-xs target-row">
         <span class="target-caption">Save to</span>
-        <button type="button" class="target-chip" :title="folderForWrites">
-          <q-icon :name="targetIsScratch ? ICONS.scratch : ICONS.folder" class="target-icon" />
+        <button type="button" class="target-chip" :title="folderForWrites || 'Vault root'">
+          <q-icon
+            :name="targetIsScratch ? ICONS.scratch : folderForWrites ? ICONS.folder : 'home'"
+            class="target-icon"
+          />
           <span class="ellipsis-1">{{ targetLabel }}</span>
           <q-icon name="expand_more" size="14px" class="text-muted" />
           <q-menu auto-close anchor="bottom left" self="top left">
@@ -473,6 +610,10 @@ function dirName(path: string): string {
               <q-item clickable :active="targetIsScratch" @click="setTarget(files.scratchDir)">
                 <q-item-section avatar class="menu-icon"><q-icon :name="ICONS.scratch" /></q-item-section>
                 <q-item-section>Scratchpad</q-item-section>
+              </q-item>
+              <q-item clickable :active="targetFolder === '/'" @click="setTarget('/')">
+                <q-item-section avatar class="menu-icon"><q-icon name="home" /></q-item-section>
+                <q-item-section>Vault root</q-item-section>
               </q-item>
               <q-item
                 v-for="p in recentTargets"
@@ -492,12 +633,14 @@ function dirName(path: string): string {
             </q-list>
           </q-menu>
         </button>
+        <span v-if="progress" class="text-caption text-muted ellipsis-1" role="status">{{ progress }}</span>
       </div>
       <input ref="uploader" type="file" multiple hidden @change="onUploadPicked" />
+      <input ref="folderUploader" type="file" webkitdirectory hidden @change="onUploadPicked" />
     </div>
 
     <div class="col pawn-scroll">
-      <SelectionBar v-if="view === 'tree'" :count="picked.length" @delete="deletePicked()" @clear="picked = []" />
+      <SelectionBar v-if="view === 'tree'" :count="picked.length" movable @move="movePicked" @delete="deletePicked()" @clear="picked = []" />
       <TreeList
         v-if="view === 'tree'"
         v-model:expanded="expanded"
@@ -519,8 +662,8 @@ function dirName(path: string): string {
             class="row items-center no-wrap full-width"
             :class="{ 'pawn-stripe': node.kind === 'file' && fileStripe(node.path) }"
             :style="node.kind === 'file' ? fileStripe(node.path) : undefined"
-            :draggable="node.kind === 'file'"
-            @dragstart="node.kind === 'file' && onDragStart($event, node.path)"
+            :draggable="node.kind === 'file' || isMovable(node)"
+            @dragstart="node.kind === 'file' ? onDragStart($event, node.path) : onFolderDragStart($event, node)"
             @dblclick="node.kind === 'file' && open(node.path, true)"
           >
             <q-icon
@@ -555,7 +698,16 @@ function dirName(path: string): string {
               <q-list dense style="min-width: 170px">
                 <q-item clickable @click="setTarget(node.path)"><q-item-section>Save new files here</q-item-section></q-item>
                 <q-item clickable @click="newNote(node.path)"><q-item-section>New note here…</q-item-section></q-item>
-                <q-item clickable @click="pickUpload(node.path)"><q-item-section>Upload here…</q-item-section></q-item>
+                <q-item clickable @click="newFolder(node.path)"><q-item-section>New folder here…</q-item-section></q-item>
+                <q-item clickable @click="pickUpload(node.path)"><q-item-section>Upload files here…</q-item-section></q-item>
+                <q-item clickable @click="pickUpload(node.path, true)"><q-item-section>Upload a folder here…</q-item-section></q-item>
+                <template v-if="isMovable(node)">
+                  <q-separator />
+                  <q-item clickable @click="renameFolder(node.path)"><q-item-section>Rename…</q-item-section></q-item>
+                  <q-item clickable @click="moveFolderTo(node.path)"><q-item-section>Move to…</q-item-section></q-item>
+                  <q-item clickable class="text-negative" @click="deleteFolder(node.path)"><q-item-section>Delete…</q-item-section></q-item>
+                </template>
+                <q-separator />
                 <q-item clickable @click="files.load(node.path)"><q-item-section>Refresh</q-item-section></q-item>
                 <q-item clickable @click="copyPath(node.path)"><q-item-section>Copy path</q-item-section></q-item>
               </q-list>

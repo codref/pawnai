@@ -302,7 +302,7 @@ def react_prompt(pulse: dict[str, Any], entries: list[dict[str, Any]], *, board:
     body = "\n".join(_lines(entries[:DIGEST_MAX], pulse.get("display")))
     if board:
         ask = (
-            "This board watches that pulse. Read what matters (browser_read on a link when "
+            "This board watches that pulse. Read what matters (browser_open on a link when "
             "the title is not enough; pulse_feed for more), then propose only what really "
             "connects to this board: board_propose strings or cards from these entries to "
             "the board's subjects and items. Say in two or three lines what you proposed and "
@@ -310,7 +310,7 @@ def react_prompt(pulse: dict[str, Any], entries: list[dict[str, Any]], *, board:
         )
     else:
         ask = (
-            "Read what matters (browser_read on a link when the title is not enough; "
+            "Read what matters (browser_open on a link when the title is not enough; "
             f"pulse_feed --pulse {pulse['id']} for more), then tell me briefly which of these "
             "are worth my time and why, in light of what you know about me and this chat. "
             "Skip the rest in one line. Mark what you covered with pulse_mark --read."

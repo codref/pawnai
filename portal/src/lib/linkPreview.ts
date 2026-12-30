@@ -3,15 +3,70 @@
 // framed (GET /v1/portal/link-preview); if not, the popup shows a card with
 // "Open in browser". Modifier and middle clicks keep the browser's behaviour.
 import { ref } from "vue";
+import type { Chat } from "@/api";
+import type { ReaderMode } from "@/lib/reader";
 
-export const previewUrl = ref<string | null>(null);
-
-export function openPreview(url: string): void {
-  previewUrl.value = url;
+/** A preview window. At most one is open; the others wait as chips. */
+export interface PreviewWin {
+  id: number;
+  url: string;
+  minimized: boolean;
 }
 
-export function closePreview(): void {
-  previewUrl.value = null;
+export const previews = ref<PreviewWin[]>([]);
+let nextId = 1;
+
+/** The window on screen (not minimized), if any. */
+export function frontPreview(): PreviewWin | null {
+  return previews.value.find((w) => !w.minimized) ?? null;
+}
+
+/** Show *url*: in its own chip's window, else in the open window, else in a new one. */
+export function openPreview(url: string): void {
+  const same = previews.value.find((w) => w.url === url);
+  if (same) return restorePreview(same.id);
+  const front = frontPreview();
+  if (front) front.url = url;
+  else previews.value.push({ id: nextId++, url, minimized: false });
+}
+
+export function minimizePreview(id: number): void {
+  const win = previews.value.find((w) => w.id === id);
+  if (win) win.minimized = true;
+}
+
+/** Bring a chip back; the window that was open becomes a chip. */
+export function restorePreview(id: number): void {
+  if (!previews.value.some((w) => w.id === id)) return;
+  for (const w of previews.value) w.minimized = w.id !== id;
+}
+
+export function closePreview(id: number): void {
+  previews.value = previews.value.filter((w) => w.id !== id);
+}
+
+/** Tab group whose strip the dragged window is over (GroupView marks it). */
+export const dockTarget = ref<string | null>(null);
+
+/** What a docked window hands to its new web tab, so the side chat stays open. */
+export interface PreviewCarry {
+  mode: ReaderMode;
+  chat: Chat | null;
+  quote: string;
+}
+
+const CARRY_MS = 10_000;
+let carried: { url: string; state: PreviewCarry; at: number } | null = null;
+
+export function carryPreview(url: string, state: PreviewCarry): void {
+  carried = { url, state, at: Date.now() };
+}
+
+export function takeCarried(url: string): PreviewCarry | null {
+  if (!carried || carried.url !== url) return null;
+  const { state, at } = carried;
+  carried = null;
+  return Date.now() - at < CARRY_MS ? state : null;
 }
 
 interface ClickLike {
@@ -85,4 +140,20 @@ export function dragRect(start: WinRect, edge: string, dx: number, dy: number): 
     r.y = start.y + (start.h - r.h);
   }
   return r;
+}
+
+/** Where the chip tray sits, from the viewport's bottom right corner. */
+export interface TrayPos {
+  right: number;
+  bottom: number;
+}
+
+/** Keep the tray (w × h) on screen; bad or missing values give the default place. */
+export function clampTray(p: TrayPos | null, vw: number, vh: number, w: number, h: number): TrayPos {
+  const ok = p && Number.isFinite(p.right) && Number.isFinite(p.bottom);
+  const { right, bottom } = ok ? p : { right: 16, bottom: 84 };
+  return {
+    right: Math.min(Math.max(8, right), Math.max(8, vw - w - 8)),
+    bottom: Math.min(Math.max(8, bottom), Math.max(8, vh - h - 8)),
+  };
 }

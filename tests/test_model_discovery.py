@@ -18,8 +18,9 @@ from pawn_agent.utils.model_catalog import (
     default_selection,
     public_catalog,
     set_background_model,
+    turn_model,
 )
-from pawn_server.core import settings_api
+from pawn_server.core import background_llm, settings_api
 
 ROOT = "http://localhost:11434"
 
@@ -291,3 +292,52 @@ def test_override_of_a_removed_provider_is_ignored(tmp_path: Path) -> None:
     leftover = AgentConfig(agent={"providers": {"old": {"fetch_models": False}}}).agent.providers
     cfg.agent.providers = {**cfg.agent.providers, **leftover}
     assert _ids(cfg) == {"ollama@gemma4:26b"}
+
+
+@pytest.mark.parametrize(
+    ("family", "capabilities", "expected"),
+    [
+        ("qwen35", ["completion", "tools"], True),
+        ("neutrino", ["completion", "tools", "thinking"], True),
+        ("neutrino", ["completion"], None),
+        ("gemma4", ["completion", "tools"], None),
+        ("", ["completion", "tools"], None),
+    ],
+)
+def test_native_tools_by_family(family, capabilities, expected):
+    model = {"family": family, "capabilities": capabilities}
+    assert model_discovery.native_tools(model) is expected
+
+
+def test_side_tasks_follow_the_chat_model_when_asked(tmp_path: Path, server: FakeServer) -> None:
+    chat, background = "ollama@neutrino-2:latest", "ollama@gemma4:26b"
+
+    def picked(cfg: AgentConfig, **kw: Any) -> str:
+        return background_llm.background_selection(cfg, **kw).catalog_id
+
+    off = _cfg(tmp_path)
+    model_discovery.refresh(off)
+    with turn_model(chat):
+        assert picked(off) == background
+
+    on = _cfg(tmp_path, side_tasks_use_chat_model=True)
+    assert picked(on) == background  # no turn started it
+    with turn_model(chat):
+        assert picked(on) == chat
+        assert picked(on, vision=True) == background  # the chat's model cannot see images
+    with turn_model("ollama@gone"):
+        assert picked(on) == background
+    assert picked(on) == background
+
+
+def test_tools_inherit_the_turn_model(
+    tmp_path: Path, server: FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pawn_agent.tools.cli import _boot
+
+    cfg = _cfg(tmp_path, side_tasks_use_chat_model=True)
+    model_discovery.refresh(cfg)
+    monkeypatch.setenv("PAWN_PARENT_MODEL", "ollama@neutrino-2:latest")
+    with turn_model(None):
+        _boot._apply_parent_model(cfg)
+        assert background_llm.background_selection(cfg).catalog_id == "ollama@neutrino-2:latest"

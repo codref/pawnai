@@ -57,7 +57,7 @@ pawn-server browser open https://example.com   # smoke test through the worker
 | Tool | What it does |
 |---|---|
 | `browser_open --url URL` | Opens the page read-only and returns title, URL, tab id and text. `--allow HOST,HOST` lets the tab follow links to other sites; `--max-chars N`; `--no-text`. `--interactive` opens a tab that accepts input instead and returns its outline with refs |
-| `browser_read --tab ID` | Reads an open tab again; `--snapshot` returns the outline (headings, links, buttons with refs); `--max-chars N` reads past a cut |
+| `browser_read --tab ID` | Reads an open tab again (without `--tab`, or with `last` / `1` / `2`: the latest / Nth tab this turn opened, so open + read + close work in one step); `--snapshot` returns the outline (headings, links, buttons with refs); `--max-chars N` reads past a cut |
 | `browser_act --tab ID …` | One action in an `--interactive` tab: `--click REF`, `--fill REF --value TEXT [--submit]`, `--type TEXT [--target REF] [--submit]`, `--press KEY`, `--select REF --value OPTION`, `--scroll up\|down\|top\|bottom`, `--goto URL`, `--back`, `--wait-text TEXT`. Prints the new outline (`--after text\|none` to change that) |
 | `browser_close --tab ID` | Closes the tab |
 | `recipe_propose` | Saves a recipe note and dry-runs it (see below) |
@@ -108,7 +108,8 @@ passes 500 points"*. The agent:
 1. finds the data with `browser_open` / `browser_read`;
 2. writes a recipe with `recipe_propose`, which saves
    `Pawn/Recipes/{slug}.md` and dry-runs it, so the agent sees the output and
-   fixes the script until it is right;
+   fixes the script until it is right. Feeds that load on scroll need a script
+   that scrolls: a list dry run under 8 entries prints a reminder;
 3. proposes a pulse with `pulse_propose` (schedule plus condition).
 
 **Nothing runs on a schedule until you approve it**: `approve <id>` on the

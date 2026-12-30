@@ -87,6 +87,15 @@ def move_edit(cfg: Any, src: str, dst: str) -> None:
         db.delete(row)
 
 
+def move_edits(cfg: Any, pairs: Iterable[tuple[str, str]]) -> None:
+    """:func:`move_edit` for many files; those never edited cost nothing."""
+    new = dict(pairs)
+    with _get_session(cfg.db_dsn) as db:
+        edited = list(db.scalars(select(PortalDocEdit.key).where(PortalDocEdit.key.in_(new))))
+    for src in edited:
+        move_edit(cfg, src, new[src])
+
+
 def drop_edits(cfg: Any, keys: Iterable[str]) -> None:
     gone = list(keys)
     if gone:

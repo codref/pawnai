@@ -15,11 +15,11 @@ from pawn_agent.core.sallm_session import strip_tool_trail
 from pawn_agent.tools.push_queue_message import push_queue_message_impl
 from pawn_agent.utils.db import get_vault_task, update_vault_task
 from pawn_core.vault import VaultNotFound, resolve_path_template
+from pawn_server.core import notify_links
 from pawn_server.core.job_events import publish_job_event
 from pawn_server.core.vault_events import publish_vault_event
 from pawn_server.core.vault_protocol import (
     build_agent_prompt,
-    build_obsidian_open_url,
     conversation_id_for_note,
     extract_wiki_links,
     parse_task_note,
@@ -135,15 +135,15 @@ async def _gather_context(
 
 async def _notify_matrix(cfg: Any, *, task_id: str, task_key: str, title: str) -> Optional[str]:
     target = cfg.vault_watcher.matrix_target or "matrix"
-    vault_name = getattr(cfg.vault, "obsidian_vault_name", "") or ""
-    link = build_obsidian_open_url(vault_name, task_key)
+    links = await asyncio.to_thread(notify_links.links_for, cfg, kind="vault_review", link=task_key)
+    lines = [
+        "Pawn vault result ready for review.",
+        title[:80],
+        f"Task: {task_id}",
+        links.markdown(),
+    ]
     payload = {
-        "text": (
-            f"Pawn vault result ready for review.\n"
-            f"{title[:80]}\n"
-            f"Open: {link}\n"
-            f"Task: {task_id}"
-        ),
+        "text": "\n".join(line for line in lines if line),
         "task_id": task_id,
         "task_key": task_key,
         "kind": "vault_review",
@@ -154,10 +154,12 @@ async def _notify_matrix(cfg: Any, *, task_id: str, task_key: str, title: str) -
         )
         if receipt.startswith("Error"):
             logger.warning("Matrix queue_push failed: %s", receipt)
+            await asyncio.to_thread(notify_links.withdraw, cfg, links)
             return None
         return receipt
     except Exception as exc:
         logger.warning("Matrix notify failed: %s", exc)
+        await asyncio.to_thread(notify_links.withdraw, cfg, links)
         return None
 
 

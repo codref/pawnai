@@ -389,6 +389,68 @@ def test_spotify_only_show_is_unavailable() -> None:
         save_bundle(cfg_for(), bundle)
 
 
+def _named(show: str, episode: str) -> Bundle:
+    # Apple's order: the real show first, then a copy with the exact words.
+    results = [
+        {"collectionName": "Lex Fridman Podcast", "artistName": "Lex Fridman", "feedUrl": FEED},
+        {"collectionName": "Lex Fridman", "artistName": "gUTI", "feedUrl": ACAST},
+    ]
+    search = (200, "application/json", json.dumps({"results": results}))
+    http = FakeSession(routes(**{itunes_url(show.replace(" ", "%20")): search}))
+    bundle = sources.resolve_podcast(show, episode, cfg_for(), session=http)
+    assert ACAST not in http.calls
+    return bundle
+
+
+@pytest.mark.parametrize("episode", ["505", "#505", "episodio 505"])
+def test_podcast_by_name_and_number(episode: str) -> None:
+    bundle = _named("Lex Fridman", episode)
+    assert bundle.ready and bundle.title.startswith("#505") and bundle.meta["feed_url"] == FEED
+
+
+@pytest.mark.parametrize("episode", ["", "latest", "ultimo"])
+def test_podcast_by_name_latest(episode: str) -> None:
+    assert _named("Lex Fridman Podcast", episode).title.startswith("#506")
+
+
+def test_podcast_by_name_unknown_episode_asks() -> None:
+    bundle = _named("Lex Fridman", "9999")
+    assert not bundle.ready and bundle.candidates
+
+
+def test_podcast_by_name_unknown_show() -> None:
+    http = FakeSession({})
+    with pytest.raises(SourceError, match="no podcast called"):
+        sources.resolve_podcast("Nobody", "1", cfg_for(), session=http)
+
+
+def test_a_pick_resolves_whatever_its_feed_url_looks_like() -> None:
+    feed = "https://media.example/shows/12"
+    http = FakeSession(routes(**{feed: (200, "application/rss+xml", REAL_FEED)}))
+    guid = _named("Lex Fridman", "505").meta["guid"]
+    bundle = sources.resolve(feed, cfg_for(), guid=guid, feed_url=feed, session=http)
+    assert bundle.ready and bundle.title.startswith("#505")
+
+
+def test_library_save_by_name_hands_the_job_the_exact_episode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pawn_agent.tools.cli import library as cli
+    from pawn_server.core.sources import job as source_job
+
+    bundle = _named("Lex Fridman", "505")
+    rows: list[dict[str, Any]] = []
+    monkeypatch.setattr(sources, "resolve_podcast", lambda show, ep, cfg: bundle)
+    monkeypatch.setattr(source_job, "create_row", lambda cfg, **kw: rows.append(kw) or "src-1")
+    monkeypatch.setattr(source_job, "spawn_detached", lambda cfg, jid: 1)
+    out = cli.save_source(
+        cfg_for(), "", tags=[], collection="", podcast="Lex Fridman", episode="505"
+    )
+    assert "in the background (job src-1)" in out
+    assert rows[0]["guid"] == bundle.meta["guid"] and rows[0]["feed_url"] == FEED
+    assert rows[0]["url"] == FEED
+
+
 def test_show_link_lists_recent_episodes() -> None:
     show_page = (
         '<html><head><meta property="og:title" content="Lex Fridman Podcast"/>'

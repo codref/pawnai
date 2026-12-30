@@ -138,6 +138,17 @@ def set_tag_style(db: Session, tag: str, color: Optional[str]) -> Optional[str]:
     return color
 
 
+def styled_refs(db: Session, kind: str, refs: list[str]) -> list[str]:
+    """The *refs* that have a custom look."""
+    return list(
+        db.scalars(
+            select(PortalEntryStyle.target_ref).where(
+                PortalEntryStyle.target_kind == kind, PortalEntryStyle.target_ref.in_(refs)
+            )
+        )
+    )
+
+
 def drop_entry_style(db: Session, kind: str, ref: str) -> None:
     db.execute(
         delete(PortalEntryStyle).where(

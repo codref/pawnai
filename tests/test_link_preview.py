@@ -389,3 +389,97 @@ def test_canonical_url_drops_tracking() -> None:
     assert canonical_url("https://example.com/a?x=1", html) == "https://example.com/b"
     other = '<link rel="canonical" href="https://elsewhere.example/b">'
     assert canonical_url("https://example.com/a", other) == "https://example.com/a"
+
+
+# ── reddit posts ─────────────────────────────────────────────────────────────
+
+POST_URL = "https://www.reddit.com/r/netsec/comments/abc123/a_post/"
+POST_HTML = """<html><body><shreddit-post id="t3_abc123" post-title="A   post" author="ada"
+ created-timestamp="2026-12-28T04:26:21.812000+0000" subreddit-prefixed-name="r/netsec"
+ comment-count="9" content-href="%s">
+<div id="t3_abc123-post-rtjson-content"><p>Hello <strong>all</strong>, see
+<a href="https://x.example/1">this</a>.</p><ul><li><p>one</p></li><li>two</li></ul>
+<pre><code>a  b
+c</code></pre></div></shreddit-post>
+<shreddit-comment thingid="t1_a" depth="0" author="bob" score="5">
+<div id="t1_a-comment-rtjson-content"><div id="t1_a-post-rtjson-content"><p>First</p></div></div>
+<shreddit-comment thingid="t1_b" depth="1" author="eve" score="2">
+<div id="t1_b-post-rtjson-content"><p>Reply</p><p>more</p></div></shreddit-comment>
+</shreddit-comment><shreddit-comment thingid="t1_c" depth="0"></shreddit-comment>
+<p>More posts you may like</p></body></html>"""
+
+
+@pytest.mark.parametrize(
+    "url, path",
+    [
+        (POST_URL + "?utm_source=share", "/r/netsec/comments/abc123/a_post/"),
+        ("https://old.reddit.com/r/netsec/comments/abc123", "/r/netsec/comments/abc123/"),
+        (POST_URL + "c0mment/", "/r/netsec/comments/abc123/a_post/"),
+        ("https://www.reddit.com/r/netsec/", ""),
+        ("https://reddit.com.evil.example/r/netsec/comments/abc123/", ""),
+        ("https://notreddit.com/r/netsec/comments/abc123/", ""),
+    ],
+)
+def test_reddit_post_path(url: str, path: str) -> None:
+    from pawn_server.core import reddit
+
+    assert reddit.post_path(url) == path
+    assert reddit.embed_url(url).startswith("https://embed.reddit.com/") is bool(path)
+
+
+def _browser(html: str) -> Any:
+    def run(_dsn: str, _tool: str, args: dict, **_kw: Any) -> dict:
+        return {"status": "ok", "result": {"url": POST_URL, "title": "Reddit", "html": html}}
+
+    return run
+
+
+def test_reddit_post_is_read_with_its_comments(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(lp, "READ_CACHE", lp.PreviewCache())
+    monkeypatch.setattr(lp, "_resolve", PUBLIC)
+    run = _browser(POST_HTML % "https://news.example/story")
+    out = lp.read_page(POST_URL, cfg=_read_cfg(), run=run)
+    assert out["url"] == out["canonical"] == POST_URL and out["site"] == "r/netsec"
+    assert (out["title"], out["byline"], out["published"]) == ("A post", "u/ada", "2026-12-28")
+    assert out["markdown"].split("\n\n") == [
+        "Links to [news.example](https://news.example/story)",
+        "Hello **all**, see [this](https://x.example/1).",
+        "- one\n- two",
+        "```\na  b\nc\n```",
+        "## Comments (2 of 9)",
+        "**u/bob** · 5 points",
+        "First",
+        "> **u/eve** · 2 points\n>\n> Reply\n>\n> more",
+    ]
+
+
+def test_reddit_bot_check_is_an_error_and_not_cached(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(lp, "READ_CACHE", lp.PreviewCache())
+    monkeypatch.setattr(lp, "_resolve", PUBLIC)
+    with pytest.raises(lp.PreviewError, match="bot check"):
+        lp.read_page(POST_URL, cfg=_read_cfg(), run=_browser("<p>Prove your humanity</p>"))
+    good = _browser(POST_HTML % "https://i.redd.it/x.png")
+    out = lp.read_page(POST_URL, cfg=_read_cfg(), run=good)
+    assert out["image"] == "https://i.redd.it/x.png"
+    assert out["markdown"].startswith("![](https://i.redd.it/x.png)")
+
+
+@pytest.mark.parametrize("status, title", [(200, "A post"), (500, ""), (404, None)])
+def test_reddit_preview_frames_the_embed(
+    monkeypatch: pytest.MonkeyPatch, status: int, title: str | None
+) -> None:
+    from pawn_server.core import reddit
+
+    monkeypatch.setattr(lp, "CACHE", lp.PreviewCache())
+    resp = requests.Response()
+    resp.status_code = status
+    resp._content = b'{"title": "A post"}'
+    monkeypatch.setattr(reddit.requests, "get", lambda *_a, **_kw: resp)
+    plain = {"url": POST_URL, "framable": False}
+    monkeypatch.setattr(lp, "fetch_preview", lambda *_a, **_kw: plain)
+    info = lp.preview(POST_URL + "?utm_source=x", portal_origin=PORTAL, cfg=_read_cfg())
+    if title is None:  # no such post: treated like any page
+        assert info is plain
+        return
+    assert info["url"] == POST_URL and info["title"] == title and info["framable"]
+    assert info["frame_url"].startswith("https://embed.reddit.com/r/netsec/comments/abc123/")

@@ -48,7 +48,6 @@ def vault_setup(monkeypatch):
     vault.s3.verify_ssl = True
     vault.bucket = "b"  # property-compatible shortcut used by helpers
     vault.agent_root = "Pawn"
-    vault.obsidian_vault_name = "TestVault"
 
     watcher = MagicMock()
     watcher.max_claims_per_tick = 3
@@ -123,7 +122,6 @@ def test_watcher_tick_dismisses_done_review(monkeypatch):
     )
     vault.bucket = "b"
     vault.agent_root = "Pawn"
-    vault.obsidian_vault_name = "TestVault"
     watcher = MagicMock(max_claims_per_tick=3, matrix_target="matrix")
     cfg = _Cfg(vault=vault, vault_watcher=watcher)
 

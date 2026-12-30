@@ -70,6 +70,12 @@ Golden: `contracts/voice/fallback.sse`.
 
 Ignore unknown controls and unknown fields; the server may add new ones.
 
+The stream sends `X-Accel-Buffering: no`, so nginx passes progress and
+keep-alives on at once. A client's read timeout therefore only has to outlast
+the keep-alive interval (`api.stream_keepalive_seconds`), not the whole turn.
+When the client hangs up, the turn still runs to its end and is recorded: its
+answer is in the portal chat and in the conversation's next turn.
+
 ### Quick drops by voice
 
 A message that starts with `nota:`, `nota,`, `note:`, `drop:`, `appunta:`,

@@ -146,7 +146,7 @@ class ProviderModelConfig(BaseModel):
     vision: bool = False
     # Offer the model sallm's native ``run`` function (provider-side tool calling) instead of
     # describing tools only as text. Turn on for models trained on their own call format
-    # (Qwen / Bonsai on Ollama) that otherwise mix ``<tool_call>`` markup into ```run blocks.
+    # (Qwen / Bonsai / Neutrino) that otherwise mix ``<tool_call>`` markup into ```run blocks.
     # None keeps the profile's ``budgets.native_run_tool``.
     native_tools: Optional[bool] = None
     # Optional price per 1M tokens (any currency) for the Usage & analytics page.
@@ -248,6 +248,9 @@ class AgentSection(BaseModel):
     providers: dict[str, LlmProviderConfig] = Field(default_factory=dict)
     # Catalog ids left out of the model pickers. They still run when named.
     hidden_models: list[str] = Field(default_factory=list)
+    # One-shot model calls a turn starts (chat naming, tool summaries) run on that
+    # turn's model instead of the background one, so a local server keeps one loaded.
+    side_tasks_use_chat_model: bool = False
     openai: Optional[AgentProviderConfig] = None
     anthropic: Optional[AgentProviderConfig] = None
     google: Optional[AgentProviderConfig] = None
@@ -553,8 +556,14 @@ class SharingConfig(BaseModel):
 
     # Off: no links can be created and every public route answers 404.
     enabled: bool = False
-    # Base URL recipients use (https://host:4000). Empty: the portal's own origin.
+    # Pawn's public address (https://host:4000), used by share links and by the
+    # links in notifications. Empty: share links use the portal's own origin and
+    # notifications have no links.
     public_url: str = ""
+    # Give Matrix notifications a dead drop without a password (inbox items,
+    # morning and weekly notes, pulses, vault results), living this long.
+    notify_drops: bool = False
+    notify_ttl: str = "30d"
     # Lifetimes like ``1h``, ``7d``.
     default_ttl: str = "7d"
     max_ttl: str = "90d"
@@ -689,6 +698,9 @@ class PortalConfig(BaseModel):
     index_images: bool = True
     # Skip extraction for files larger than this (bytes).
     index_max_bytes: int = 25_000_000
+    # Extracting zip archives into the vault: most files, and most MB unpacked.
+    unzip_max_files: int = 2000
+    unzip_max_mb: int = 500
     # Let the background model name and tag chats (until the user edits them).
     auto_name: bool = True
     # Re-run auto-naming after this many new messages (0: first answer only).

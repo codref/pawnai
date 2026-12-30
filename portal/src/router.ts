@@ -55,6 +55,9 @@ export const browserRoute = reactive<{ url: string; seq: number }>({ url: "", se
 /** Selected pulse inside the Pulses tool tab (`?id=`). */
 export const pulsesRoute = reactive<{ id: string }>({ id: "" });
 
+/** Item shown on top of the Inbox (`?item=`, links in notifications). */
+export const inboxRoute = reactive<{ item: string }>({ item: "" });
+
 export type SessionSection = "transcript" | "summary" | "items";
 
 /** Which section the active session tab is showing. `?section=` mirrors items and summary. */
@@ -98,7 +101,7 @@ export type OpenOptions = OpenOpts;
 function locationFor(kind: string, ref: string): RouteLocationRaw {
   if (kind === "chat") return { name: "chat", params: { id: ref } };
   if (kind === "clip") return { name: "clip", params: { id: ref } };
-  if (kind === "inbox") return { name: "inbox" };
+  if (kind === "inbox") return { name: "inbox", query: inboxRoute.item ? { item: inboxRoute.item } : {} };
   if (kind === "settings") return { name: "settings" };
   if (kind === "sessions") return { name: "sessions" };
   if (kind === "session") {
@@ -203,6 +206,8 @@ router.afterEach((to) => {
       speakersRoute.id = queryString(to.query.id);
     } else if (to.name === "pulses") {
       pulsesRoute.id = queryString(to.query.id);
+    } else if (to.name === "inbox") {
+      inboxRoute.item = queryString(to.query.item);
     } else if (to.name === "drops") {
       dropsRoute.date = queryString(to.query.date);
     } else if (to.name === "browser") {
@@ -240,8 +245,9 @@ export function openClip(id: string, opts: OpenOptions = {}): void {
   void router.push(routeFor(tab));
 }
 
-/** The Inbox tool tab (always kept open, never a preview). */
-export function openInbox(opts: OpenOptions = {}): void {
+/** The Inbox tool tab (always kept open, never a preview). *item* shows that item on top. */
+export function openInbox(opts: OpenOptions = {}, item?: string): void {
+  if (item !== undefined) inboxRoute.item = item;
   const tab = useTabsStore().open("inbox", TOOL_REF, { ...opts, pin: true });
   void router.push(routeFor(tab));
 }

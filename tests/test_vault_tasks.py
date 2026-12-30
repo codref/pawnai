@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from pawn_server.core.vault_protocol import (
-    build_obsidian_open_url,
     conversation_id_for_note,
     extract_wiki_links,
     get_section,
@@ -79,9 +78,3 @@ Quarterly planning.
     roundtrip = parse_task_note(rendered)
     assert roundtrip["status"] == "review"
     assert "summary" in roundtrip["result"]
-
-
-def test_build_obsidian_open_url():
-    url = build_obsidian_open_url("My Vault", "Pawn/Tasks/t1.md")
-    assert url.startswith("obsidian://open?vault=")
-    assert "Pawn%2FTasks%2Ft1.md" in url

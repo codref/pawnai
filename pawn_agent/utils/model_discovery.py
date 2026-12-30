@@ -184,11 +184,17 @@ def chat_models(rec: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+#: Family prefixes trained on their own call format: Qwen (Bonsai included) and Neutrino. With tools
+#: only described in the prompt they announce a step, or write a call the server drops.
+NATIVE_TOOL_FAMILIES = ("qwen", "neutrino")
+
+
 def native_tools(model: dict[str, Any]) -> Optional[bool]:
-    """True for the Qwen family (Bonsai included), which is trained on its own call format."""
+    """True for a model that reports tools and belongs to :data:`NATIVE_TOOL_FAMILIES`."""
     if "tools" not in (model.get("capabilities") or []):
         return None
-    return True if str(model.get("family") or "").lower().startswith("qwen") else None
+    family = str(model.get("family") or "").lower()
+    return True if family.startswith(NATIVE_TOOL_FAMILIES) else None
 
 
 # ── storage ──────────────────────────────────────────────────────────────────

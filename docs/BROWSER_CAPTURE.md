@@ -64,11 +64,6 @@ before markdown render.
 
 Bearer token (`api.token`), same as the Obsidian plugin.
 
-### `GET /v1/meta`
-
-Returns `{ "obsidian_vault_name": "…" }` from `vault.obsidian_vault_name` so the
-browser panel can build Obsidian open links. Empty string when unset.
-
 ### `GET /v1/sessions?limit=&q=`
 
 Recent diarization sessions from the database, plus `transcript_path` when

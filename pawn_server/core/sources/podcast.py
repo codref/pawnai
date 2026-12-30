@@ -799,6 +799,85 @@ def resolve(
     return _unavailable(url, hint, tried)
 
 
+_LATEST = {"", "latest", "last", "newest", "ultimo", "ultima", "l'ultimo", "l'ultima"}
+_EPISODE_NO = re.compile(r"(?:#|n[.°]?|no\.?|ep\.?|episode|episodio|puntata)?\s*(\d{1,5})", re.I)
+
+
+def _same_show(wanted: str, title: str) -> bool:
+    """Whether a feed found by search is the show that was named: one name's
+    words are all in the other ("Lex Fridman" / "Lex Fridman Podcast")."""
+    a, b = set(norm_show(wanted).split()), set(norm_show(title).split())
+    return bool(a and b) and (a <= b or b <= a)
+
+
+def _feeds_named(show: str, cfg: Any, session: Any) -> Iterator[str]:
+    """Feeds for a show's spoken name, in Apple's order. A copy can carry the
+    exact words ("Lex Fridman") while the real show's title is longer, so the
+    closest title is no guide here; popularity is."""
+    term = quote(show)
+    for r in _itunes(f"search?media=podcast&entity=podcast&limit=10&term={term}", cfg, session):
+        if r.get("feedUrl") and _same_show(show, str(r.get("collectionName") or "")):
+            yield str(r["feedUrl"])
+    yield from _podcast_index(show, cfg, session)
+
+
+def resolve_name(show: str, episode: str, cfg: Any, *, session: Any = None) -> Bundle:
+    """Resolve an episode named in words. Only the first feed that is the
+    named show is asked: the next ones may be copies that borrow its name."""
+    show, episode = show.strip(), episode.strip()
+    if not norm_show(show):
+        raise SourceError("which podcast? give the show's name")
+    hint = Hint(platform="name", show=show, title=episode)
+    feed: Optional[feeds.Feed] = None
+    for candidate in islice(_feeds_named(show, cfg, session), MAX_FEEDS_TRIED):
+        try:
+            found = feeds.fetch_feed(candidate, cfg, session=session)
+        except SourceError as exc:
+            logger.info("sources: feed %s skipped: %s", candidate, exc)
+            continue
+        if _same_show(show, found.title):
+            feed = found
+            break
+    if feed is None:
+        raise SourceError(f"no podcast called {show!r} was found")
+    episodes = [e for e in feed.episodes if e.enclosure_url]
+    episodes.sort(
+        key=lambda e: e.published or datetime.min.replace(tzinfo=timezone.utc), reverse=True
+    )
+    if not episodes:
+        raise SourceError(f"{feed.title} has no episodes with audio in its feed")
+
+    number = _EPISODE_NO.fullmatch(episode)
+    if episode.lower() in _LATEST:
+        picks = episodes[:1]
+    elif number:
+        wanted = int(number.group(1))
+        picks = [e for e in episodes if (episode_number(e.title) or e.episode_no) == wanted]
+    else:
+        best, near = match_episode(hint, feed)
+        words = set(norm_title(episode).split())
+        picks = [best] if best is not None else []
+        if not picks and words:
+            # Part of a title: every word that was said is in it.
+            picks = [e for e in episodes if words <= set(norm_title(e.title).split())]
+        if not picks and near:
+            return _pick_one(feed, [e for e, _score in near])
+    if len(picks) == 1:
+        return episode_bundle(feed, picks[0], source_url=feed.url)
+    return _pick_one(feed, picks or episodes[:3])
+
+
+def _pick_one(feed: feeds.Feed, episodes: list[feeds.Episode]) -> Bundle:
+    return Bundle(
+        resolver=NAME,
+        title=feed.title,
+        source_url=feed.url,
+        meta={"show": feed.title, "feed_url": feed.url, "platform": "name"},
+        destinations=["library_audio"],
+        candidates=[_candidate(e, feed) for e in episodes[:3]],
+    )
+
+
 def _unavailable(url: str, hint: Hint, tried: Optional[list[str]] = None) -> Bundle:
     where = {"spotify": "Spotify", "apple": "Apple Podcasts"}.get(hint.platform, "this app")
     reason = (

@@ -174,7 +174,8 @@ export function rangeFromOffsets(root: Node, start: number, end: number): Range 
   let node = walker.nextNode() as Text | null;
   while (node) {
     const len = node.data.length;
-    if (!started && start <= pos + len && (start < pos + len || len === 0 || end === start)) {
+    // Never start in an empty node: it can sit outside the element with the text.
+    if (!started && start <= pos + len && (start < pos + len || end === start)) {
       range.setStart(node, start - pos);
       started = true;
     }

@@ -31,6 +31,10 @@ A plain click on a web link in the portal opens the link preview
    checks as for previews) and extracted the same way. The response's `via`
    is `browser` or `fetch`.
 
+Reddit posts get their own extraction in step 2 (`reddit.article_from_page`):
+the post plus its loaded comments, replies as nested quotes. A bot check is an
+error, never an article (docs/PORTAL.md#link-preview).
+
 Results are cached 10 minutes. `browse_read`'s device result limit is
 1.6 MB to make room for the HTML; desktops that ignore `html` still follow
 the contract.
@@ -232,6 +236,8 @@ notes (`(1:00:17) - Leaving OpenAI`).
   (`{url, guid?, feed_url?}` → bundle, no download), `POST
   /v1/portal/sources/save` (202 with the job; 409 with candidates to pick).
 - Agent: `library_save --url` routes podcast links here and starts the job;
+  `library_save --podcast 'SHOW' --episode NUMBER|'TITLE'|latest` finds the
+  episode by name in the show's own feed, with no link (`sources.resolve_podcast`);
   with candidates it asks, then calls again with `--guid` and `--feed`.
   `media_play --shelf podcasts`.
 - CLI: `pawn-server sources resolve URL [--json]`, `pawn-server sources save

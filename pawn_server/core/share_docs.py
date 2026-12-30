@@ -25,13 +25,13 @@ from pawn_agent.utils.db import _get_session
 from pawn_core.vault import (
     VaultNotFound,
     is_encrypted_key,
-    is_self_key,
     is_obsidian_meta,
+    is_self_key,
     normalize_vault_key,
     parse_frontmatter,
 )
 
-KINDS = ("chat", "file", "library", "session")
+KINDS = ("chat", "file", "library", "session", "item")
 INLINE_MIME = {
     "image/png",
     "image/jpeg",
@@ -249,6 +249,18 @@ def build_library(cfg: Any, ref: str, options: dict[str, Any]) -> dict[str, Any]
 # ── session transcript ───────────────────────────────────────────────────────
 
 
+def _session_title(cfg: Any, ref: str) -> tuple[str, str]:
+    """Title and date of a session; its id and no date when they are unknown."""
+    from pawn_server.core import sessions_api  # noqa: PLC0415
+
+    try:
+        detail = sessions_api.get_session(cfg, ref)
+    except Exception:  # noqa: BLE001 - the id and no date are good enough
+        return ref, ""
+    when = str(detail.get("created_at") or detail.get("updated_at") or "")[:10]
+    return str(detail.get("title") or ref), when
+
+
 def build_session(cfg: Any, ref: str, options: dict[str, Any]) -> dict[str, Any]:
     from pawn_agent.core import session_lifecycle  # noqa: PLC0415
     from pawn_server.core import sessions_api  # noqa: PLC0415
@@ -261,13 +273,7 @@ def build_session(cfg: Any, ref: str, options: dict[str, Any]) -> dict[str, Any]
         if exc.status_code == 404:
             raise SourceGone(ref) from exc
         raise
-    title, when = ref, ""
-    try:
-        detail = sessions_api.get_session(cfg, ref)
-        title = str(detail.get("title") or ref)
-        when = str(detail.get("created_at") or detail.get("updated_at") or "")[:10]
-    except Exception:  # noqa: BLE001 - the id and no date are good enough
-        pass
+    title, when = _session_title(cfg, ref)
     anonymize = bool(options.get("anonymize"))
     names: dict[str, str] = {}
     for n, speaker in enumerate(transcript.get("speakers") or [], start=1):
@@ -291,11 +297,71 @@ def build_session(cfg: Any, ref: str, options: dict[str, Any]) -> dict[str, Any]
     return doc
 
 
+# ── inbox item ───────────────────────────────────────────────────────────────
+
+
+def _live_item(cfg: Any, ref: str) -> Optional[dict[str, Any]]:
+    """The item, unless it was dismissed or deleted or its session is in the trash."""
+    from pawn_agent.core import session_lifecycle  # noqa: PLC0415
+    from pawn_agent.core.coworker import db as itemdb  # noqa: PLC0415
+
+    item = itemdb.get_item(cfg.db_dsn, ref)
+    if item is None or item["status"] == "dismissed":  # what Delete leaves behind
+        return None
+    if item["source_kind"] == "session" and item["source_ref"] in session_lifecycle.trashed_ids(
+        cfg.db_dsn
+    ):
+        return None
+    return item
+
+
+def build_item(cfg: Any, ref: str, options: dict[str, Any]) -> dict[str, Any]:
+    item = _live_item(cfg, ref)
+    if item is None:
+        raise SourceGone(ref)
+    text = clean_markdown(item["text"])
+    first = text.split("\n", 1)[0].strip()
+    title = first if len(first) <= 120 else first[:119].rstrip() + "…"
+    doc = _doc("item", title or "Inbox item")
+    if item["created_at"]:
+        doc["meta"] = {"published": item["created_at"][:10]}
+    source = ""
+    if item["source_kind"] == "session":
+        source = _session_title(cfg, item["source_ref"])[0]
+    elif item["source_kind"] == "note":
+        source = item["source_ref"].split("/")[-1].removesuffix(".md")
+    details = "\n".join(
+        f"- **{label}:** {clean_markdown(str(value))}"
+        for label, value in (
+            ("Kind", (item["kind"] or "").replace("_", " ")),
+            ("Thread", item["thread"]),
+            ("Owner", item["owner"]),
+            ("Due", item["due"]),
+            ("From", source),
+        )
+        if value
+    )
+    quoted = "\n".join(f"> {line}" for line in clean_markdown(item["quote"] or "").splitlines())
+    # A pulse's reason holds the address it watches, which may be private.
+    reason = "" if item["source_kind"] == "pulse" else clean_markdown(item["reason"] or "")
+    for heading, body in (
+        ("", text if text != title else ""),
+        ("Context", clean_markdown(item["context"] or "")),
+        ("Quote", quoted),
+        ("Why you were notified", reason),
+        ("Details", details),
+    ):
+        if body:
+            doc["sections"].append({"heading": heading, "markdown": body})
+    return doc
+
+
 _BUILDERS = {
     "chat": build_chat,
     "file": build_file,
     "library": build_library,
     "session": build_session,
+    "item": build_item,
 }
 
 
@@ -321,6 +387,8 @@ def source_exists(cfg: Any, kind: str, ref: str) -> bool:
         return ref not in session_lifecycle.trashed_ids(
             cfg.db_dsn
         ) and session_lifecycle.session_exists(cfg.db_dsn, ref)
+    if kind == "item":
+        return _live_item(cfg, ref) is not None
     from pawn_agent.utils.db import LibraryItem  # noqa: PLC0415
     from pawn_server.core.portal_models import PortalChat  # noqa: PLC0415
 

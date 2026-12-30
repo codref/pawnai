@@ -316,6 +316,46 @@ function awaitFollowUp(runId: string): void {
   }, FOLLOW_MS);
 }
 
+// A turn keeps running when its tab is closed. Opened again meanwhile, the chat
+// shows it as pending and looks for the stored answer.
+const ANSWER_MS = 3_000;
+let answerTimer: ReturnType<typeof setTimeout> | null = null;
+let unmounted = false;
+
+function awaitAnswer(): void {
+  if (answerTimer) clearTimeout(answerTimer);
+  answerTimer = null;
+  if (unmounted) return;
+  if (!messages.value.some((m) => m.pending)) {
+    messages.value.push({
+      key: `local-${localSeq++}`,
+      id: null,
+      role: "assistant",
+      content: "",
+      context: {},
+      pending: true,
+      progress: ["Still working on the answer…"],
+    });
+  }
+  answerTimer = setTimeout(async () => {
+    answerTimer = null;
+    if (streaming.value) return;
+    try {
+      const fresh = await api().getChat(props.id, { includeArchived: showArchived.value });
+      if (unmounted || streaming.value) return;
+      if (fresh.answering) return awaitAnswer();
+      const stick = nearBottom();
+      chat.value = fresh;
+      messages.value = fresh.messages.map(toUi);
+      chats.touched();
+      void loadResources();
+      if (stick) void scrollToBottom();
+    } catch {
+      awaitAnswer(); // offline: the next look tries again
+    }
+  }, ANSWER_MS);
+}
+
 function startPulsePoll(): void {
   if (pollTimer || !chat.value?.pulse_count) return;
   pollTimer = setInterval(() => void pollPulseCards(), POLL_MS);
@@ -345,6 +385,7 @@ async function load(): Promise<void> {
     if (chat.value.resource_count || chat.value.messages.some((m) => m.context?.written_files?.length)) {
       void loadResources();
     }
+    if (chat.value.answering) awaitAnswer();
     // The scroller mounts once loading ends; its first resize restores the
     // reading position (first unread, saved anchor, or the bottom).
   } catch (e) {
@@ -480,6 +521,8 @@ async function send(attached: File[] = []): Promise<void> {
       [user.key]: images.map((i) => `data:${i.media_type};base64,${i.data_base64}`),
     };
   }
+  // A new turn takes over from a pending bubble left by an earlier one.
+  messages.value = messages.value.filter((m) => !m.pending);
   const reply: UiMessage = {
     key: `local-${localSeq++}`,
     id: null,
@@ -598,7 +641,7 @@ async function send(attached: File[] = []): Promise<void> {
     );
   } catch (e) {
     if (!released) {
-      if (isAbort(e)) r.note = "Stopped.";
+      if (isAbort(e)) r.note = "Stopped waiting. If Pawn finishes the answer, it is saved in this chat.";
       else r.error = errorText(e);
     }
   } finally {
@@ -845,6 +888,8 @@ async function boardFromChat(): Promise<void> {
   if (b) openBrainmap(b.name);
 }
 onBeforeUnmount(() => {
+  unmounted = true;
+  if (answerTimer) clearTimeout(answerTimer);
   abort?.abort();
   if (pollTimer) clearInterval(pollTimer);
   clearInterval(nowTimer);

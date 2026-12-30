@@ -18,7 +18,12 @@ from pawn_agent.tools.cli._boot import fail, load_agent_config, print_out
 
 def main(argv: list[str] | None = None) -> int:
     from pawn_server.core import device_commands  # noqa: PLC0415
-    from pawn_server.core.browser.routing import browser_line, pick_browser  # noqa: PLC0415
+    from pawn_server.core.browser.routing import (  # noqa: PLC0415
+        browser_line,
+        pick_browser,
+        remember_open,
+        resolve_tab,
+    )
 
     parser = argparse.ArgumentParser(prog="browser_read", description="Read a web page.")
     parser.add_argument("op", choices=["open", "text", "close"])
@@ -32,7 +37,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="open: a tab that accepts clicks and typing (browser_act); returns the outline",
     )
-    parser.add_argument("--tab", default=None, help="text/close: tab id from browser_open")
+    parser.add_argument(
+        "--tab",
+        default=None,
+        help="text/close: tab id from browser_open; default: the last tab this turn opened",
+    )
     parser.add_argument(
         "--snapshot", action="store_true", help="text: the page outline (links, buttons, refs)"
     )
@@ -43,6 +52,7 @@ def main(argv: list[str] | None = None) -> int:
         help="open: server (default), my-browser (the user's desktop browser), any, or a "
         "device name; later calls go to the tab's own browser",
     )
+    parser.add_argument("--conversation", default="", help=argparse.SUPPRESS)
     parser.add_argument("--config", default=None)
     args = parser.parse_args(argv)
     try:
@@ -60,9 +70,10 @@ def main(argv: list[str] | None = None) -> int:
             if args.no_text:
                 tool_args["text"] = False
         else:
-            if not args.tab:
+            tab = resolve_tab(cfg, args.tab, args.conversation)
+            if not tab:
                 return fail(f"browser_{args.op if args.op != 'text' else 'read'} needs --tab")
-            tool_args["tab"] = args.tab
+            tool_args["tab"] = tab
         if args.max_chars and op != "close":
             tool_args["max_chars"] = args.max_chars
         tool = "browse_read"
@@ -80,6 +91,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         text = device_commands.describe(view)
         if op == "open" and view["status"] == "ok":
+            remember_open(cfg, view, args.conversation)
             text = f"{browser_line(cfg, view, tool)}\n{text}"
         print_out(text)
         return 0 if view["status"] == "ok" else 1

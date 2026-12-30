@@ -28,6 +28,10 @@ from urllib.parse import urlparse
 from pawn_agent.tools.cli._boot import fail, load_agent_config, print_out
 
 
+#: A list dry run below this gets a hint about feeds that load on scroll.
+_FEW_ENTRIES = 8
+
+
 def _dry_run(cfg: Any, recipe: Any, device: str) -> dict[str, Any]:
     from pawn_server.core import device_commands  # noqa: PLC0415
     from pawn_server.core.browser.routing import resolve_browser  # noqa: PLC0415
@@ -99,6 +103,12 @@ def _propose(cfg: Any, ns: argparse.Namespace) -> int:
         # Not part of the hash: saving it keeps the dry run's approval-free hash.
         recipes.save_recipe(cfg, store, recipe)
         out.append(f"Output schema saved: {_schema_line(recipe.schema)}.")
+    if isinstance(output, list) and len(output) < _FEW_ENTRIES:
+        out.append(
+            f"Only {len(output)} entries. If the page is a feed that loads more on scroll, "
+            "make the script scroll (window.scrollTo + page.waitForTimeout in a loop, "
+            "collecting entries by id) and propose again; otherwise the pulse misses most of it."
+        )
     out.append(
         f"Dry run OK. To watch it, call pulse_propose --recipe {recipe.slug} with "
         "--every or --cron and a condition; the user approves it before it runs."

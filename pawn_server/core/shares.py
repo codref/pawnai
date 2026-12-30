@@ -234,9 +234,15 @@ def _password_for(cfg: Any, mode: Optional[str], password: Optional[str]) -> Opt
     raise ShareError(f"Unknown password mode: {mode!r}")
 
 
+def public_base(cfg: Any) -> str:
+    """Pawn's public address, whether or not it was entered with ``/portal``."""
+    url = getattr(getattr(cfg, "sharing", None), "public_url", "") or ""
+    return url.strip().rstrip("/").removesuffix("/portal").rstrip("/")
+
+
 def link_of(cfg: Any, token: str) -> dict[str, str]:
     path = f"/s#{token}"
-    base = (cfg.sharing.public_url or "").rstrip("/")
+    base = public_base(cfg)
     return {"path": path, "link": base + path if base else ""}
 
 
@@ -406,6 +412,17 @@ def revoke_source(cfg: Any, kind: str, ref: str, *, reason: str = "source remove
         return _revoke_where(cfg, reason, PortalShare.kind == kind, PortalShare.ref == ref)
     except Exception:  # noqa: BLE001
         logger.warning("could not revoke shares of %s %s", kind, ref, exc_info=True)
+        return 0
+
+
+def revoke_sources(cfg: Any, kind: str, refs: list[str]) -> int:
+    """:func:`revoke_source` for many things at once (a folder)."""
+    try:
+        return _revoke_where(
+            cfg, "source removed", PortalShare.kind == kind, PortalShare.ref.in_(refs)
+        )
+    except Exception:  # noqa: BLE001
+        logger.warning("could not revoke shares of %d %ss", len(refs), kind, exc_info=True)
         return 0
 
 

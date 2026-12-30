@@ -41,6 +41,9 @@ matrix_bot:
   notify_room_id: "!room:matrix.example.com"
 ```
 
+Alerts link to the portal at `sharing.public_url`, and to a dead drop with
+`sharing.notify_drops`: see [SHARING.md](SHARING.md#notifications).
+
 ## Run
 
 ```bash

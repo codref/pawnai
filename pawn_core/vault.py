@@ -8,6 +8,9 @@ Write guards (enforced here, not left to the model):
 - Never touch ``.obsidian/``.
 - Free write under ``agent_root`` (default ``Pawn/``).
 - Outside the agent root, require frontmatter ``pawn: editable``.
+
+Those two root rules bind the agent. Actions the user takes in the portal run
+inside :func:`user_writes` and may touch the whole vault.
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ import re
 import threading
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Optional
@@ -28,7 +32,7 @@ import boto3
 import yaml
 from botocore.client import BaseClient
 from botocore.config import Config as BotoConfig
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 
 logger = logging.getLogger(__name__)
 
@@ -147,6 +151,26 @@ def owner_writes() -> Iterator[None]:
         yield
     finally:
         _owner.reset(token)
+
+
+# The user's own actions (portal uploads, edits, folder operations).
+_user: contextvars.ContextVar[bool] = contextvars.ContextVar("vault_user_writes", default=False)
+
+
+@contextlib.contextmanager
+def user_writes() -> Iterator[None]:
+    """Writes inside come from the user, who is not limited to the agent root.
+
+    Only for code that runs a direct user action (a portal route). Never open
+    it around an agent turn or a background job. Worker threads need the
+    context copied (``asyncio.to_thread`` does; a plain executor does not).
+    ``.obsidian/`` and the agent's own space stay closed.
+    """
+    token = _user.set(True)
+    try:
+        yield
+    finally:
+        _user.reset(token)
 
 
 def protect_key(relative: str) -> None:
@@ -302,7 +326,7 @@ class VaultStore:
         _assert_owner(k, self.agent_root)
         if is_obsidian_meta(k):
             raise VaultWriteDenied("writes under .obsidian/ are forbidden")
-        if is_under_agent_root(k, self.agent_root):
+        if _user.get() or is_under_agent_root(k, self.agent_root):
             return
         body = existing_body
         if body is None and new_body is not None:
@@ -319,6 +343,16 @@ class VaultStore:
         if pawn == "editable" or pawn is True:
             return
         raise VaultWriteDenied(f"{k!r} is outside {self.agent_root}/ and lacks pawn: editable")
+
+    def assert_tree(self, key: str, action: str = "writes") -> None:
+        """Raise unless the caller may change *key* whatever its content is:
+        the agent under its root, the user anywhere but ``.obsidian/``."""
+        k = normalize_vault_key(key)
+        _assert_owner(k, self.agent_root)
+        if not k or is_obsidian_meta(k):
+            raise VaultWriteDenied(f"{action} are not allowed here: {k!r}")
+        if not _user.get() and not is_under_agent_root(k, self.agent_root):
+            raise VaultWriteDenied(f"{action} are only allowed under {self.agent_root}/: {k!r}")
 
     def read(self, key: str) -> str:
         """Return object body as UTF-8 text."""
@@ -490,11 +524,9 @@ class VaultStore:
         *,
         content_type: str = "application/octet-stream",
     ) -> VaultStat:
-        """Put binary *data* at *key* (attachments). Only allowed under the agent root."""
+        """Put binary *data* at *key* (attachments). See :meth:`assert_tree`."""
         k = normalize_vault_key(key)
-        _assert_owner(k, self.agent_root)
-        if not k or is_obsidian_meta(k) or not is_under_agent_root(k, self.agent_root):
-            raise VaultWriteDenied(f"binary writes are only allowed under {self.agent_root}/")
+        self.assert_tree(k, "binary writes")
         if is_encrypted_key(k) and not is_encrypted_envelope(data.decode("utf-8", "replace")):
             raise VaultWriteDenied(f"{k!r} is an encrypted note: only the portal can write it")
         self._assert_plain_layout()
@@ -519,13 +551,11 @@ class VaultStore:
         content_type: str = "application/octet-stream",
     ) -> VaultStat:
         """Upload the local file at *path* to *key* (multipart for large files,
-        never held in memory). Only allowed under the agent root."""
+        never held in memory). See :meth:`assert_tree`."""
         import os  # noqa: PLC0415
 
         k = normalize_vault_key(key)
-        _assert_owner(k, self.agent_root)
-        if not k or is_obsidian_meta(k) or not is_under_agent_root(k, self.agent_root):
-            raise VaultWriteDenied(f"binary writes are only allowed under {self.agent_root}/")
+        self.assert_tree(k, "binary writes")
         if is_encrypted_key(k):
             raise VaultWriteDenied(f"{k!r} is an encrypted note: only the portal can write it")
         self._assert_plain_layout()
@@ -579,12 +609,18 @@ class VaultStore:
 
         Unlike :meth:`list`, *suffix* defaults to no filter.
         """
+        return self.list_tree(prefix, suffix=suffix)[0]
+
+    def list_tree(self, prefix: str = "", *, suffix: str = "") -> tuple[list[VaultStat], list[str]]:
+        """``(files, folder markers)`` under *prefix*. Markers are the
+        ``folder/`` objects, so folders without files are listed too."""
         rel_prefix = normalize_vault_key(prefix)
         full_prefix = self._full_key(rel_prefix)
         if rel_prefix and not full_prefix.endswith("/"):
             # Allow listing a folder by path without trailing slash.
             full_prefix = full_prefix + "/"
         stats: list[VaultStat] = []
+        folders: list[str] = []
         token: Optional[str] = None
         vault_prefix = self.prefix.rstrip("/")
         while True:
@@ -601,6 +637,9 @@ class VaultStore:
             for item in resp.get("Contents") or []:
                 full = item.get("Key") or ""
                 if full.endswith("/"):
+                    folder = full[len(vault_prefix) + 1 :] if vault_prefix else full
+                    if folder.rstrip("/"):
+                        folders.append(folder.rstrip("/"))
                     continue
                 if vault_prefix and full.startswith(vault_prefix + "/"):
                     rel = full[len(vault_prefix) + 1 :]
@@ -621,14 +660,13 @@ class VaultStore:
             if not resp.get("IsTruncated"):
                 break
             token = resp.get("NextContinuationToken")
-        return sorted(stats, key=lambda st: st.key)
+        return sorted(stats, key=lambda st: st.key), sorted(folders)
 
     def move(self, src: str, dst: str, *, overwrite: bool = False) -> VaultStat:
         """Move *src* to *dst* (copy then delete). Both keys must be writable.
 
-        Deletes are only allowed under the agent root, so *src* must live
-        there; *dst* follows the normal write guards (Markdown) or the
-        binary-under-agent-root rule (everything else).
+        *src* follows :meth:`assert_tree` (the agent moves only its own files);
+        *dst* follows the normal write guards.
         """
         s = normalize_vault_key(src)
         d = normalize_vault_key(dst)
@@ -636,8 +674,7 @@ class VaultStore:
             raise VaultWriteDenied("empty vault key")
         if s == d:
             raise VaultError("source and destination are the same")
-        if not is_under_agent_root(s, self.agent_root) or is_obsidian_meta(s):
-            raise VaultWriteDenied(f"move denied outside {self.agent_root}/: {s!r}")
+        self.assert_tree(s, "moves")
         if not overwrite and self.exists(d):
             raise VaultConflict(f"{d!r} already exists")
         if is_encrypted_key(s) and not is_encrypted_key(d):
@@ -656,19 +693,131 @@ class VaultStore:
         return stat
 
     def delete(self, key: str) -> None:
-        """Delete a key (agent_root only)."""
+        """Delete one key. See :meth:`assert_tree`."""
         k = normalize_vault_key(key)
-        _assert_owner(k, self.agent_root)
-        if not is_under_agent_root(k, self.agent_root):
-            raise VaultWriteDenied(f"delete denied outside {self.agent_root}/: {k!r}")
-        if is_obsidian_meta(k):
-            raise VaultWriteDenied("deletes under .obsidian/ are forbidden")
+        self.assert_tree(k, "deletes")
         full = self._full_key(k)
         try:
             self._client.delete_object(Bucket=self.bucket, Key=full)
         except ClientError as exc:
             raise VaultError(f"delete failed for {k!r}: {exc}") from exc
         _emit_write("delete", k)
+
+    # ── folders ──────────────────────────────────────────────────────────────
+    # S3 has no folders: one is a set of keys plus a zero-byte ``folder/`` marker.
+
+    def _folder_objects(self, folder: str) -> list[str]:
+        """Every key under *folder*, markers (trailing ``/``) included."""
+        stats, markers = self.list_tree(folder)
+        return [s.key for s in stats] + [m + "/" for m in markers]
+
+    def _assert_folder(self, folder: str, action: str) -> None:
+        if any(p in ("", ".", "..") or p != p.strip() for p in folder.split("/")):
+            raise VaultWriteDenied(f"not a valid folder path: {folder!r}")
+        # A path inside, so the closed folders themselves are covered too.
+        self.assert_tree(f"{folder}/x", action)
+        # Self.md and Self/ live in the agent root, so the root cannot go either.
+        if folder.lower() == self.agent_root.lower() and action != "new folders":
+            raise VaultWriteDenied(f"{self.agent_root}/ is Pawn's own folder and must stay")
+
+    def _forget_markers(self, folder: str) -> None:
+        gone = folder + "/"
+        self._folder_markers = {m for m in self._folder_markers if not m.startswith(gone)}
+
+    def make_folder(self, path: str) -> str:
+        """Create an empty folder (and its parents). Returns its key."""
+        folder = normalize_vault_key(path).rstrip("/")
+        self._assert_folder(folder, "new folders")
+        if self._folder_objects(folder) or self.exists(folder):
+            raise VaultConflict(f"{folder!r} already exists")
+        self._assert_plain_layout()
+        self._forget_markers(folder)
+        self._ensure_folder_markers(folder + "/x")
+        if folder + "/" not in self._folder_markers:
+            raise VaultError(f"could not create folder {folder!r}")
+        return folder
+
+    def move_folder(self, src: str, dst: str) -> list[tuple[str, str, str]]:
+        """Rename or move a folder with everything in it.
+
+        Returns ``(old key, new key, etag)`` per file. Nothing is deleted until
+        every object is copied; a failed copy removes the copies.
+        """
+        s = normalize_vault_key(src).rstrip("/")
+        d = normalize_vault_key(dst).rstrip("/")
+        self._assert_folder(s, "folder moves")
+        self._assert_folder(d, "folder moves")
+        if d == s or d.startswith(s + "/"):
+            raise VaultWriteDenied("a folder cannot be moved into itself")
+        keys = self._folder_objects(s)
+        if not keys:
+            raise VaultNotFound(s)
+        if self._folder_objects(d) or self.exists(d):
+            raise VaultConflict(f"{d!r} already exists")
+        self._assert_plain_layout()
+
+        def _copy(key: str) -> tuple[str, str, str]:
+            new = d + key[len(s) :]
+            resp = self._client.copy_object(
+                Bucket=self.bucket,
+                Key=self._raw_key(new),
+                CopySource={"Bucket": self.bucket, "Key": self._raw_key(key)},
+            )
+            return key, new, _strip_etag((resp.get("CopyObjectResult") or {}).get("ETag"))
+
+        copied, error = self._each(_copy, keys)
+        if error is not None:
+            self._each(self._delete_raw, [new for _, new, _ in copied])
+            raise VaultError(f"moving {s!r} failed, nothing was changed: {error}") from error
+        _, error = self._each(self._delete_raw, keys)
+        self._forget_markers(s)
+        self._ensure_folder_markers(d + "/x")
+        files = [row for row in copied if not row[0].endswith("/")]
+        for old, new, _ in files:
+            _emit_write("move", old, new)
+        if error is not None:
+            raise VaultError(f"{s!r} was copied to {d!r} but not fully removed: {error}")
+        return files
+
+    def delete_folder(self, path: str, *, recursive: bool = False) -> list[str]:
+        """Delete a folder. One that holds files needs *recursive*. Returns the files."""
+        folder = normalize_vault_key(path).rstrip("/")
+        self._assert_folder(folder, "deletes")
+        keys = self._folder_objects(folder)
+        files = [k for k in keys if not k.endswith("/")]
+        if files and not recursive:
+            raise VaultConflict(f"{folder!r} holds {len(files)} file(s)")
+        if not keys:
+            raise VaultNotFound(folder)
+        done, error = self._each(self._delete_raw, keys)
+        self._forget_markers(folder)
+        for key in done:
+            if not key.endswith("/"):
+                _emit_write("delete", key)
+        if error is not None:
+            raise VaultError(f"{folder!r} was only partly deleted: {error}") from error
+        return files
+
+    def _raw_key(self, key: str) -> str:
+        """Full S3 key; unlike :meth:`_full_key` input is used as is."""
+        prefix = self.prefix.rstrip("/")
+        return f"{prefix}/{key}" if prefix else key
+
+    def _delete_raw(self, key: str) -> str:
+        self._client.delete_object(Bucket=self.bucket, Key=self._raw_key(key))
+        return key
+
+    @staticmethod
+    def _each(fn: Callable[[str], Any], keys: Any) -> tuple[Any, Optional[Exception]]:
+        """Run *fn* over *keys* in parallel: ``(results, first error)``."""
+        done, error = [], None
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for future in [pool.submit(fn, k) for k in keys]:
+                try:
+                    done.append(future.result())
+                except (ClientError, BotoCoreError) as exc:
+                    error = error or exc
+        return done, error
 
 
 def resolve_path_template(

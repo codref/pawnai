@@ -37,6 +37,44 @@ export function confirmAction(title: string, message: string, ok = "Delete"): Pr
   });
 }
 
+/** Pick a vault folder ("" = the vault root) or type a new one. Null on cancel. */
+export async function promptFolder(
+  title: string,
+  opts: { value?: string; message?: string; ok?: string; exclude?: string } = {},
+): Promise<string | null> {
+  // Loaded on use: this module is also imported by code without components.
+  const { default: FolderPicker } = await import("@/components/FolderPicker.vue");
+  return new Promise((resolve) => {
+    Dialog.create({ component: FolderPicker, componentProps: { title, ...opts } })
+      .onOk((v: string) => resolve(v))
+      .onCancel(() => resolve(null))
+      .onDismiss(() => resolve(null));
+  });
+}
+
+/** A zip is about to be uploaded: unpack it or keep it? Null on cancel. */
+export function promptZipUpload(name: string, folder: string): Promise<"extract" | "keep" | null> {
+  return new Promise((resolve) => {
+    Dialog.create({
+      title: "Upload archive",
+      message: name,
+      options: {
+        type: "radio",
+        model: "extract",
+        items: [
+          { label: `Extract into a new folder in ${folder || "the vault root"}`, value: "extract" },
+          { label: "Keep as a zip file", value: "keep" },
+        ],
+      },
+      cancel: true,
+      ok: { label: "Upload", color: "primary", flat: true },
+    })
+      .onOk((v: "extract" | "keep") => resolve(v))
+      .onCancel(() => resolve(null))
+      .onDismiss(() => resolve(null));
+  });
+}
+
 /** Comma-separated tag editor; tags are hierarchical with "/". */
 export async function promptTags(current: string[]): Promise<string[] | null> {
   const raw = await promptText("Tags", current.join(", "), {

@@ -485,6 +485,38 @@ def test_library_cli_search_and_read(env: SimpleNamespace, monkeypatch: pytest.M
     assert "Article:" in text and "[… cut" in text
 
 
+@pytest.mark.parametrize(
+    ("title", "text", "status", "missing"),
+    [
+        ("Page not found", "This page does not exist.", None, True),
+        ("404 Not Found", "nginx", None, True),
+        ("Error 404", "Sorry.", None, True),
+        ("Gone", "x", 410, True),
+        ("404: the story of an error code", "word " * 400, None, False),
+        ("PQC now", "Short note.", None, False),
+        ("Lost and not found", "Short note.", None, False),
+    ],
+)
+def test_library_cli_recognises_error_pages(
+    title: str, text: str, status: int | None, missing: bool
+) -> None:
+    from pawn_agent.tools.cli import library as cli
+
+    assert cli.is_error_page({"title": title, "text": text, "status": status}) is missing
+
+
+def test_library_cli_does_not_save_an_error_page(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pawn_agent.tools.cli import library as cli
+
+    page = {**_read(), "title": "Page not found", "markdown": "Gone.", "word_count": 1}
+    monkeypatch.setattr(lp, "read_page", lambda url, cfg, **k: page)
+    with pytest.raises(ValueError, match="nothing was saved"):
+        cli.save(env.cfg, page["url"], tags=[], collection="")
+    assert library.list_items(env.cfg)["items"] == []
+
+
 def test_api_save_with_page_html(env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
     """The browser companion sends the rendered page: no fetch, same save."""
 

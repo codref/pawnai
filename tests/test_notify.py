@@ -18,7 +18,6 @@ def test_notify_skips_matrix_when_unconfigured(monkeypatch):
     monkeypatch.setattr("pawn_agent.core.coworker.db.record_decision", _record)
     cfg = SimpleNamespace(
         db_dsn="postgresql://unused",
-        vault=SimpleNamespace(obsidian_vault_name=""),
         coworker=SimpleNamespace(
             matrix_target="matrix", notify=SimpleNamespace(ntfy_url="", topic="", token="")
         ),

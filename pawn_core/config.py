@@ -185,7 +185,6 @@ class VaultConfig(BaseModel):
     # screenshot changes. Set false (PAWN_VAULT__SCREENSHOT_VISION=false) to
     # keep the files and summarize later with session_screenshots --summarize.
     screenshot_vision: bool = True
-    obsidian_vault_name: str = ""
 
     @property
     def bucket(self) -> str:
