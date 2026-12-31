@@ -11,7 +11,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { Notify } from "quasar";
 import type { Annotation, AnnotationKind } from "@/api";
 import { useAnnotationsStore } from "@/stores/annotations";
-import { anchorRootOf, isTextAnchor, resolveAnchor } from "@/lib/anchoring";
+import { anchorRootOf, isTextAnchor, resolveAnchor, type TextAnchor } from "@/lib/anchoring";
 import { colorOf, hitTest, register, setActive, unregister, type HighlightEntry } from "@/lib/highlights";
 import { anchorFor } from "@/lib/targets";
 import AnnotationPopover from "./AnnotationPopover.vue";
@@ -23,10 +23,12 @@ const props = withDefaults(
     /** The v-target element of *ref*, or null when it isn't rendered. */
     rootFor: (ref: string) => HTMLElement | null;
     mode?: "gutter" | "inline";
+    /** Only the marks of this part of a book (each part is a text of its own). */
+    part?: number;
     /** Chat of message annotations (side chats nest under it). */
     chatId?: string;
   }>(),
-  { mode: "gutter", chatId: undefined },
+  { mode: "gutter", chatId: undefined, part: undefined },
 );
 
 interface Placed {
@@ -43,7 +45,15 @@ const layer = ref<HTMLElement | null>(null);
 const placed = ref<Placed[]>([]);
 const showOrphans = ref(false);
 
-const anns = computed(() => store.forTargets(props.kind, props.refs));
+const anns = computed(() => {
+  const all = store.forTargets(props.kind, props.refs);
+  if (props.part === undefined) return all;
+  return all.filter((a) => {
+    const at = a.anchor as Partial<TextAnchor> | null;
+    // Ink on a printed page has no passage to be shown at.
+    return !!at?.exact && (at.part ?? 0) === props.part && at.pdf_page === undefined;
+  });
+});
 const located = computed(() => placed.value.filter((p) => !p.orphan));
 const orphans = computed(() => placed.value.filter((p) => p.orphan));
 
@@ -207,7 +217,7 @@ async function reattach(id: string): Promise<void> {
   if (!anchor) return;
   popOpen.value = false;
   sel?.removeAllRanges();
-  await store.patch(id, { anchor });
+  await store.patch(id, { anchor: props.part === undefined ? anchor : { ...anchor, part: props.part } });
 }
 
 // ── focus / edit requests (search hits, Annotate, side chat back-links) ──

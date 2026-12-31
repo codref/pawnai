@@ -87,6 +87,50 @@ summary, key points, named entities, and a "why it matters" line with a
 frontmatter and the `## Summary` block, the file index, and the knowledge
 index (`source_kind: library`).
 
+## Books
+
+EPUB and PDF files that live on the e-reader ([READER.md](READER.md)). The
+file never comes to Pawn. Once the user marks something in a book, or presses
+**Discuss**, the reader sends a card (title, author, contents), the marks, and
+then the text, one part at a time.
+
+- **Row**: `library_items`, `kind: book`, `url: book:{sha256[:32]}` of the
+  file, so the same file is the same book wherever it lies. `media_meta.book`
+  has format, pages, and how many parts exist and have arrived.
+- **Text**: `library_parts` (migration 0068), a row per chapter (a PDF without
+  an outline: per 20 pages) with its Markdown, hash, pages and summary.
+- **Note**: a card in the vault with the summary, the contents and a
+  `<!-- pawn:marks -->` section: quotes, notes and answers by chapter. The
+  book's text is never in it.
+
+A book is hundreds of times longer than a prompt should be. These rules
+(`pawn_server/core/books.py`, limits as constants there) keep it out of
+conversations that are not about it, and small in those that are:
+
+| Rule | Limit |
+|---|---|
+| Chunks have `source_kind: book`, which `search_chunks` leaves out unless that kind is asked for. Marks and the card are found as usual | none by default |
+| A chat starts from the card, the chapter's summary, the passage and the marks nearby | 5 500 characters |
+| `library_read --id` gives the card and contents; `--part N --from OFFSET` a stretch | 6 000 characters |
+| `library_read --find WORDS` gives passages of that book only | 6 of 500 characters |
+| A `?` note gets the passage and the chapter's summary, not the book | as a chat |
+| Book text is passed as untrusted, fenced | |
+
+Chapters are summarised when the user marks or discusses them; the others at
+night, up to 20 a night. The book's summary is made from those. The loop that
+indexes and summarises is `run_book_loop` in `pawn-server serve`.
+
+Books are left out of what only fits web pages: link checks, re-read,
+narration, duplicates. Deleting one removes its parts and chunks; on the
+reader it goes back to being an unlinked file and keeps its marks.
+
+In the console: shelf **Books**, or `kind:book`. INFO shows the marks by
+chapter and the contents, READ one chapter with the marks painted on it.
+Pictures stay on the reader (their caption is shown). `book:` addresses in
+Web notes, search and chats open the book here (`portal/src/lib/books.ts`).
+Handwriting on a printed PDF page has no passage in the text, so it is listed
+but not painted.
+
 ## Ask
 
 **Ask** in the reader toolbar, or *Ask about this* on a selection, opens the
@@ -95,6 +139,8 @@ popup it overlays the reader. The chat has origin `{kind: "web", ref: URL,
 library_id?, quote?}`, and reopening the page reopens the same chat. Its
 first turn is grounded in `_web_origin` (`portal_api.py`):
 
+- when it is a [book](#books), a short start goes in and the agent looks up
+  the rest. A book has one chat of its own, plus one per discussed mark;
 - when the page is saved, the library note goes in inline;
 - when it is not, the reader's article goes in, up to 24 000 characters;
 - when the origin carries the page itself (`html` or `page_text`, sent by the
@@ -426,6 +472,7 @@ counts Intake) is an operator's workbench, not a feed:
   - Dead / changed: from link checks;
   - Stale: unread for more than `library.stale_days`;
   - Listen queue;
+  - Books;
   - Archived.
   Below the shelves are **Collections** (user-ordered; drag one to reorder,
   drop rows on one to file them, right-click to rename or remove) and
@@ -443,7 +490,7 @@ counts Intake) is an operator's workbench, not a feed:
     points, your notes, Re-read / Re-tag / Narrate, and the terminal log;
   - READ: the saved article in the reader slate.
 - **Command bar**: `tag:pqc site:schneier status:unread col:Crypto lang:en
-  is:audio before:2026-11 after:… words`.
+  is:audio kind:book before:2026-11 after:… words`.
 - **Bulk bar** (on a selection): Tag, Untag, Collection, Read, Unread,
   Archive, Re-tag, Narrate, Delete. Every edit shows a toast with **Undo**
   (`POST /undo`, 15 minutes). Delete removes the note and audio and asks
@@ -473,6 +520,8 @@ API (`pawn_server/core/library_api.py`, `/v1/portal/library`):
   `offset`), `GET /counts`, `GET /lookup?url=`;
 - `POST ""`, `GET|PATCH|DELETE /{id}` (delete needs `?confirm=true`),
   `POST /{id}/enrich|reread|narrate`, `GET /{id}/audio`;
+- `GET /{id}/parts` (a book's contents and marks, no text),
+  `GET /{id}/parts/{part}` (one chapter);
 - `POST /bulk {ids, op, args}`, `POST /undo {token}`;
 - `GET /duplicates`, `POST /merge {keep, ids}`;
 - `GET /tags?suggest=`, `POST /tags/rename {from, to}`;
@@ -485,7 +534,7 @@ The agent has three CliTools (`pawn_agent/tools/cli/library.py`), used by
 skill `library` (and `library_save` in `browse`):
 
 - `library_search`: by meaning and by the console's query words;
-- `library_read`;
+- `library_read`: an article, or a [book](#books) by part or by words;
 - `library_save`.
 
 Playback tools (`pawn_agent/tools/cli/media.py`, also in skill `library`):
@@ -506,7 +555,8 @@ manages [playlists](#playlists).
     (`origin.subjects`) and in its log;
   - with `library.auto_narrate_relevant`, the two most relevant unread
     entries are narrated;
-  - links older than `library.check_interval_days` are checked.
+  - links older than `library.check_interval_days` are checked;
+  - up to 20 chapters of [books](#books) are summarised, within the budget.
 - Morning note: a **From your library** section lists the unread articles
   that bear on your goals or open subjects (with the relation) and the
   listen-queue minutes.
@@ -554,6 +604,8 @@ Models.
   bulk + undo, the query language, duplicates and merge, tags and
   collections, link checks, the API, web-origin grounding, the night job,
   the brief and the CLI;
+- `tests/test_books.py`: parts and card, the search exclusion, the limits of
+  chats and tools, marks, summaries, deletion;
 - `tests/test_narration.py`;
 - `tests/test_media.py`: audio uploads, signed URLs and Range, the
   resolver, narrate-then-play, device routes (resolve, progress, library
@@ -566,5 +618,5 @@ Models.
   Spotify-only shows), transcripts and chapters, saving into the library,
   the download cap, backups, the API and the job;
 - reader and fallback cases in `tests/test_link_preview.py`;
-- portal: `src/lib/library.test.ts`, `src/lib/reader.test.ts`,
+- portal: `src/lib/library.test.ts`, `src/lib/books.test.ts`, `src/lib/reader.test.ts`,
   `src/lib/sources.test.ts` (save progress), `src/lib/queue.test.ts`.

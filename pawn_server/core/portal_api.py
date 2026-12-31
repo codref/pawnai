@@ -1340,6 +1340,25 @@ def _web_origin(cfg: Any, origin: dict[str, Any]) -> tuple[Optional[str], list[d
         item = item or library.find_by_url(cfg.db_dsn, url)
     except Exception as exc:  # noqa: BLE001 — no library table yet: read the page
         logger.debug("web origin: library lookup failed: %s", exc)
+    if item and item["kind"] == "book":
+        from pawn_server.core import books  # noqa: PLC0415
+
+        # A card, the chapter and the passage; the text itself is looked up.
+        quote = str(origin.get("quote") or "")
+        room = max(2_500, books.CONTEXT_CHARS - len(quote))
+        part = origin.get("part")
+        books.attend(cfg, item["id"], part if isinstance(part, int) else None)
+        return (
+            books.context_for(
+                cfg,
+                item["id"],
+                part=part if isinstance(part, int) else None,
+                quote=quote,
+                start=int(origin.get("start") or 0),
+                limit=room,
+            ),
+            [],
+        )
     if item:
         return (
             f"The user is asking about a saved web article: {item['title']} ({item['url']}). "

@@ -60,6 +60,10 @@
       "markdown": "Perché l’università è così “bella” — 日本語 🙂 fine.",
       "text": "Perché l’università è così “bella” — 日本語 🙂 fine."
     },
+    "book": {
+      "markdown": "# One \\& only\n\nThe <em>first</em>line of\\*stars\\* and \\_lines\\_, 1 \\< 2 metres.\\\n\\- not a list\n\n1\\. Not a list either<sup>[1](epub:OEBPS/text/notes.xhtml#n1)</sup>. See \\[⁠\\[brackets\\]\\] at https\\://e.example/a\\_b?c=%C3%A9.\n\n![The \\[old\\] map](epub:OEBPS/img/a%20map.png)\n\n- alpha\n- beta\n\n  more beta\n\n  3. nested\n\n| Name | Size |  |\n| --- | --- | --- |\n| Tide \\| low | 2 m | odd |\n\n```\nif (a < b) {\n  go();\n}\n```\n\n> Quoted.\n>\n> Twice.\n\nAfter an empty anchor. Softly.",
+      "text": "One & only The firstline of*stars* and _lines_, 1 < 2 metres. - not a list 1. Not a list either1. See [⁠[brackets]] at https://e.example/a_b?c=%C3%A9. alpha beta more beta nested Name Size Tide | low 2 m odd if (a < b) { go(); } Quoted. Twice. After an empty anchor. Softly."
+    },
     "footnote": {
       "markdown": "A claim[1] and [undefined ref] stay.\n\n[1]: https://e.example/one\n\nNext",
       "text": "A claim1 and [undefined ref] stay. Next"
@@ -134,6 +138,26 @@
         "suffix": " fine.",
         "start": 27,
         "end": 43
+      }
+    },
+    {
+      "case": "book",
+      "anchor": {
+        "exact": "Not a list either1. See",
+        "prefix": ", 1 < 2 metres. - not a list 1. ",
+        "suffix": " [⁠[brackets]] at https://e.exam",
+        "start": 78,
+        "end": 101
+      }
+    },
+    {
+      "case": "book",
+      "anchor": {
+        "exact": "Tide | low 2 m odd",
+        "prefix": "beta more beta nested Name Size ",
+        "suffix": " if (a < b) { go(); } Quoted. Tw",
+        "start": 189,
+        "end": 207
       }
     }
   ],

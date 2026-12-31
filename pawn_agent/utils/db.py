@@ -828,8 +828,9 @@ class LibraryItem(_Base):
     narration_status: Mapped[str] = mapped_column(String, nullable=False, default="none")
     audio_path: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     audio_seconds: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
-    # ``article`` (a saved web page, audio is its narration) or ``audio`` (an
-    # uploaded track: music, a podcast; ``audio_path`` is the file itself).
+    # ``article`` (a saved web page, audio is its narration), ``audio`` (an
+    # uploaded track: music, a podcast; ``audio_path`` is the file itself) or
+    # ``book`` (an EPUB or PDF read on the e-reader; text in ``library_parts``).
     kind: Mapped[str] = mapped_column(String, nullable=False, default="article", index=True)
     # Audio items: artist, album, track, mime, original filename. Also holds
     # ``pending_play`` ({device_id, mode}) while a narration waits to be played.
@@ -844,6 +845,35 @@ class LibraryItem(_Base):
     updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     read_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     triaged_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
+class LibraryPart(_Base):
+    """The text of one chapter (or page range) of a ``kind: book`` item.
+
+    It lives here and never in the vault note, so nothing that reads notes can
+    pull a whole book into a prompt (docs/LIBRARY.md#books). ``markdown`` is
+    empty until the reader has sent it; ``summary_state`` is
+    none | wanted | done | failed.
+    """
+
+    __tablename__ = "library_parts"
+
+    item_id: Mapped[str] = mapped_column(String, primary_key=True)
+    idx: Mapped[int] = mapped_column(Integer, primary_key=True)
+    title: Mapped[str] = mapped_column(String, nullable=False, default="")
+    level: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    page_from: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    page_to: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # Where each page of the part starts in its text (PDF), for "p. 123".
+    page_starts: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    chars: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    hash: Mapped[str] = mapped_column(String, nullable=False, default="")
+    # The hash whose text is in the knowledge index.
+    indexed: Mapped[str] = mapped_column(String, nullable=False, default="")
+    markdown: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    summary: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    summary_state: Mapped[str] = mapped_column(String, nullable=False, default="none")
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
 
 class LibraryCollection(_Base):

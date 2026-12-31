@@ -8,12 +8,12 @@ import type { LibraryShelf } from "@/api";
 export const DRAG_TYPE = "application/x-pawn-library";
 
 export interface QueryToken {
-  key: "" | "tag" | "site" | "status" | "before" | "after" | "col" | "lang" | "is";
+  key: "" | "tag" | "site" | "status" | "before" | "after" | "col" | "lang" | "is" | "kind";
   value: string;
   raw: string;
 }
 
-const KEYS = new Set(["tag", "site", "status", "before", "after", "col", "lang", "is"]);
+const KEYS = new Set(["tag", "site", "status", "before", "after", "col", "lang", "is", "kind"]);
 
 /** Split the command bar into tokens: `tag:pqc site:"schneier.com" words`. */
 export function parseQuery(q: string): QueryToken[] {
@@ -131,6 +131,7 @@ export const SHELF_LABELS: Record<LibraryShelf, string> = {
   listen: "Listen queue",
   music: "Music",
   podcasts: "Podcasts",
+  books: "Books",
   archived: "Archived",
 };
 

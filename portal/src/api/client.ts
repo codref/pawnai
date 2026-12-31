@@ -121,6 +121,8 @@ import {
   type SourceSaveResult,
   type LibraryListParams,
   type LibraryLanguages,
+  type BookOutline,
+  type BookPartText,
   type LibraryNote,
   type LibraryPatch,
   type LibraryTagMerge,
@@ -518,6 +520,14 @@ export class HttpApi implements PortalApi {
 
   libraryGet(id: string): Promise<LibraryNote> {
     return this.json<LibraryNote>("GET", `/v1/portal/library/${encodeURIComponent(id)}`);
+  }
+
+  bookOutline(id: string): Promise<BookOutline> {
+    return this.json<BookOutline>("GET", `/v1/portal/library/${encodeURIComponent(id)}/parts`);
+  }
+
+  bookPart(id: string, part: number): Promise<BookPartText> {
+    return this.json<BookPartText>("GET", `/v1/portal/library/${encodeURIComponent(id)}/parts/${part}`);
   }
 
   libraryPatch(id: string, body: LibraryPatch): Promise<LibraryItem> {

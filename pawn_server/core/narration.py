@@ -478,7 +478,10 @@ def narrate_item(
     ``lang`` and ``voice`` (``engine:name``) pick the language and voice for
     this run (see :func:`plan_voice`)."""
     store = store or library._store(cfg)
-    if library.get_item(cfg.db_dsn, item_id).get("kind") == "audio":
+    kind = library.get_item(cfg.db_dsn, item_id).get("kind")
+    if kind == "book":
+        raise NarrationError("a whole book is not narrated")
+    if kind == "audio":
         raise NarrationError("audio items are played as they are; there is nothing to narrate")
     library.set_narration_status(cfg, item_id, "writing", log="[listen] writing the script")
     try:

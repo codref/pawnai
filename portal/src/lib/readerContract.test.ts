@@ -28,6 +28,8 @@ const MARKDOWN: Record<string, string> = {
   html: "Water is H<sub>2</sub>O<br>and <em>so on</em>.\n\n<div>A block</div>\n\nend <!-- hidden --> here",
   scripts: "Safe<script>alert(1)</script> text<style>p{}</style>.",
   unicode: "Perché l’università è così “bella” — 日本語 🙂 fine.",
+  // A chapter of a book, as the reader makes it from XHTML (reader-core Html.kt).
+  book: "# One \\& only\n\nThe <em>first</em>line of\\*stars\\* and \\_lines\\_, 1 \\< 2\u00a0metres.\\\n\\- not a list\n\n1\\. Not a list either<sup>[1](epub:OEBPS/text/notes.xhtml#n1)</sup>. See \\[\u2060\\[brackets\\]\\] at https\\://e.example/a\\_b?c=%C3%A9.\n\n![The \\[old\\] map](epub:OEBPS/img/a%20map.png)\n\n- alpha\n- beta\n\n  more beta\n\n  3. nested\n\n| Name | Size |  |\n| --- | --- | --- |\n| Tide \\| low | 2 m | odd |\n\n```\nif (a < b) {\n  go();\n}\n```\n\n> Quoted.\n>\n> Twice.\n\nAfter an empty anchor. Softly.",
   footnote: "A claim[1] and [undefined ref] stay.\n\n[1]: https://e.example/one\n\nNext",
 };
 
@@ -40,6 +42,8 @@ const QUOTES: [string, string][] = [
   ["code", "a < b"],
   ["entities", "Tom & Jerry"],
   ["unicode", "“bella” — 日本語 🙂"],
+  ["book", "Not a list either1. See"],
+  ["book", "Tide | low 2 m odd"],
 ];
 
 function textOf(markdown: string): string {

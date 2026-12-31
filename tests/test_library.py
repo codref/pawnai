@@ -22,6 +22,7 @@ from pawn_agent.utils.config import (
 from pawn_agent.utils.db import (
     LibraryCollection,
     LibraryItem,
+    LibraryPart,
     LibraryPlaylist,
     LibraryPlaylistEntry,
     PlayerQueue,
@@ -68,6 +69,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         engine,
         tables=[
             LibraryItem.__table__,
+            LibraryPart.__table__,
             LibraryCollection.__table__,
             LibraryPlaylist.__table__,
             LibraryPlaylistEntry.__table__,

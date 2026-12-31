@@ -803,7 +803,7 @@ def build_pawn_clitools() -> dict[str, CliTool]:
             name="library_search",
             argv=[*_cli_argv("library.py"), "search"],
             summary=(
-                "Find articles the user saved to their library (docs/LIBRARY.md), by "
+                "Find articles and books the user has in their library (docs/LIBRARY.md), by "
                 "meaning and by words. --query TEXT, which may include tag:X site:Y "
                 "status:unread|read|archived col:NAME before:/after:YYYY-MM-DD; --limit N. "
                 "Prints [id], title, site, URL, tags and summary."
@@ -815,7 +815,9 @@ def build_pawn_clitools() -> dict[str, CliTool]:
             summary=(
                 "Read one saved article: --id ID (from library_search). Prints the "
                 "summary, key points, the user's own notes and the article text "
-                "(--max-chars N for more)."
+                "(--max-chars N for more). For a book --id prints a card and the contents; "
+                "--find WORDS a few passages, --part N [--from OFFSET] a stretch of a "
+                "chapter. Take only what the question needs."
             ),
         ),
         "annotations_search": CliTool(

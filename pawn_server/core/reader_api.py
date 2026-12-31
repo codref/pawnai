@@ -16,7 +16,7 @@ from fastapi.responses import Response, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
 
-from pawn_server.core import devices, library, reader_sync
+from pawn_server.core import books, devices, library, reader_sync
 
 _bearer = HTTPBearer(auto_error=False)
 
@@ -46,6 +46,13 @@ class NarrateRequest(BaseModel):
 
 class BoardRequest(BaseModel):
     annotation_id: str = Field(min_length=1, max_length=64)
+
+
+class PartRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    markdown: str = Field(max_length=books.MAX_PART_CHARS)
+    page_starts: Optional[list[int]] = Field(default=None, max_length=2000)
 
 
 async def _call(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
@@ -154,6 +161,17 @@ def build_router(get_cfg: Callable[..., Any], require_token: Callable[..., None]
 
         await _call(annotation_flow.send_to_board, cfg, board, body.annotation_id)
         return {"sent": body.annotation_id}
+
+    @router.get(base + "/books/{ref}/parts", dependencies=[Depends(reader)])
+    async def book_parts(ref: str, cfg: Any = Depends(get_cfg)) -> dict:
+        """The parts Pawn has, by hash: the reader sends the others."""
+        return {"parts": await _call(books.held, cfg, ref)}
+
+    @router.put(base + "/books/{ref}/parts/{part}", dependencies=[Depends(reader)])
+    async def book_part(
+        ref: str, part: int, body: PartRequest, cfg: Any = Depends(get_cfg)
+    ) -> dict:
+        return await _call(books.put_part, cfg, ref, part, body.model_dump())
 
     @router.get(base + "/items/{item_id}", dependencies=[Depends(reader)])
     async def article(item_id: str, cfg: Any = Depends(get_cfg)) -> dict:

@@ -14,6 +14,8 @@ from pawn_agent.tools.cli._boot import fail, load_agent_config, print_out
 
 def _line(note: dict[str, Any]) -> str:
     out = f"- [{note['id']}] {(note['created_at'] or '')[:10]} · {note['title'] or note['url']}"
+    if note.get("where"):
+        out += f", {note['where']}"
     out += f"\n  {note['url']}"
     if note["quote"]:
         quote = " ".join(note["quote"].split())

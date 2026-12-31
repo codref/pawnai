@@ -23,7 +23,7 @@ from typing import Any, Awaitable, Callable, Optional
 from sqlalchemy import select
 
 from pawn_agent.utils.db import KnowledgeChunk, _get_session
-from pawn_server.core import reader_sync
+from pawn_server.core import books, reader_sync
 from pawn_server.core.portal_models import (
     AnnotationInk,
     PortalAnnotation,
@@ -59,6 +59,10 @@ def _view(ann: PortalAnnotation) -> dict[str, Any]:
         "url": ann.target_ref,
         "title": str((anchor.get("page") or {}).get("title") or ""),
         "quote": str(anchor.get("exact") or ""),
+        "part": anchor.get("part"),
+        "start": anchor.get("start") or 0,
+        # The chapter or page, for a book.
+        "where": str(anchor.get("label") or ""),
         "body_md": ann.body_md or "",
         "tags": list(ann.tags or []),
         "created_at": reader_sync._iso(ann.created_at),
@@ -163,7 +167,7 @@ def _claim_question(cfg: Any) -> Optional[dict[str, Any]]:
             ink.answer_state = "failed"
             return None
         view = _view(ann)
-        item_id = reader_sync._refs(reader_sync._articles(db)).get(ann.target_ref, "")
+        item_id = reader_sync._refs(reader_sync._readables(db)).get(ann.target_ref, "")
         question = (ink.asked or "").lstrip("? \n").strip()
         chat = db.get(PortalChat, ann.side_chat_id) if ann.side_chat_id else None
         if chat is None:
@@ -176,6 +180,7 @@ def _claim_question(cfg: Any) -> Optional[dict[str, Any]]:
                     "library_id": item_id,
                     "quote": view["quote"],
                     "annotation_id": ann.id,
+                    **({"part": view["part"], "start": view["start"]} if view["where"] else {}),
                 },
             )
             ann.side_chat_id = chat.id
@@ -191,16 +196,21 @@ def _claim_question(cfg: Any) -> Optional[dict[str, Any]]:
         }
 
 
-def question_prompt(q: dict[str, Any], article: str) -> str:
+def question_prompt(q: dict[str, Any], article: str, book: str = "") -> str:
+    """*book* is ``books.context_for``, instead of the beginning of an article."""
+
     # The fence cannot be closed from inside the page's own text.
     def fenced(text: str) -> str:
         return text.replace("<<<", "‹‹‹").replace(">>>", "›››")
 
-    lines = [f"I wrote this question in the margin of the article “{fenced(q['title'])}”:", ""]
+    what = "book" if book else "article"
+    lines = [f"I wrote this question in the margin of the {what} “{fenced(q['title'])}”:", ""]
     lines += [q["question"], ""]
     if q["quote"]:
-        lines += ["The passage I marked (from the article):", "<<<", fenced(q["quote"]), ">>>", ""]
-    if article:
+        lines += [f"The passage I marked (from the {what}):", "<<<", fenced(q["quote"]), ">>>", ""]
+    if book:
+        lines += [book]
+    elif article:
         cut = article[:MAX_ARTICLE_CHARS]
         note = " (beginning only)" if len(article) > len(cut) else ""
         lines += [
@@ -251,12 +261,23 @@ async def answer_next(cfg: Any, *, turn: Callable[..., Awaitable[Any]] = _turn) 
         return None
     result, answer = None, ""
     try:
-        article = ""
-        if q["item_id"]:
+        article = book = ""
+        if books.is_ref(q["url"]) and q["item_id"]:
+            book = await asyncio.to_thread(
+                books.context_for,
+                cfg,
+                q["item_id"],
+                part=q["part"],
+                quote=q["quote"],
+                start=q["start"],
+                around=2_500,
+                limit=9_000,
+            )
+        elif q["item_id"]:
             article = (await asyncio.to_thread(library.read_note, cfg, q["item_id"]))["markdown"]
         result = await turn(
             cfg,
-            prompt=question_prompt(q, article),
+            prompt=question_prompt(q, article, book),
             session_id=q["conversation"],
             source="reader",
             command="margin_question",
@@ -293,7 +314,8 @@ def requeue_interrupted(cfg: Any) -> None:
 
 
 def index_body(note: dict[str, Any]) -> str:
-    parts = [f"On: {note['title'] or note['url']}"]
+    where = f", {note['where']}" if note.get("where") else ""
+    parts = [f"On: {note['title'] or note['url']}{where}"]
     if note["quote"]:
         parts.append(f"Marked: {note['quote']}")
     if note["body_md"]:

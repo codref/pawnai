@@ -23,6 +23,9 @@ from pawn_core.database import get_engine
 
 logger = logging.getLogger(__name__)
 
+#: Searched only when asked for by kind (docs/LIBRARY.md#books).
+ASK_ONLY_KINDS = ("book",)
+
 _HEADING_RE = re.compile(r"^(#{1,3})\s+(.+)$", re.MULTILINE)
 
 
@@ -169,8 +172,13 @@ def search_chunks(
     kind: str = "",
     max_distance: float | None = None,
     fetch_multiplier: int = 1,
+    ref_prefix: str = "",
 ) -> list[dict[str, Any]]:
     """Nearest chunks for *query*.
+
+    Without *kind* the :data:`ASK_ONLY_KINDS` are left out: one book has more
+    chunks than a year of notes and would crowd everything else out of the
+    result. *ref_prefix* keeps to the sources whose ref starts with it.
 
     Query text is instruct-composed (sallm). Each hit includes ``distance``
     (pgvector cosine distance: 0 identical, 2 opposite). When *max_distance*
@@ -188,6 +196,10 @@ def search_chunks(
         stmt = select(KnowledgeChunk, distance.label("distance")).order_by(distance)
         if kind:
             stmt = stmt.where(KnowledgeChunk.source_kind == kind)
+        else:
+            stmt = stmt.where(KnowledgeChunk.source_kind.notin_(ASK_ONLY_KINDS))
+        if ref_prefix:
+            stmt = stmt.where(KnowledgeChunk.source_ref.startswith(ref_prefix, autoescape=True))
         if max_distance is not None:
             stmt = stmt.where(distance <= float(max_distance))
         rows = db.execute(stmt.limit(fetch)).all()

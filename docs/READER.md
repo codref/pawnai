@@ -2,7 +2,8 @@
 
 An Android app for a 10" BOOX e-reader: an encrypted copy of the
 [Library](LIBRARY.md) that works offline, is marked up with the pen, and sends
-every mark back to Pawn as material to think with.
+every mark back to Pawn as material to think with. It also reads the EPUB and
+PDF files on the device; see [Books](#books).
 
 The app is the `:reader` module of `../pawnai-assistant-android` (its design,
 build and device notes are in that repository's `docs/READER.md`). This page
@@ -13,6 +14,7 @@ covers the server side.
 | Pairing, routes | `pawn_server/core/reader_api.py` |
 | Manifest, offline edits, images, ink | `pawn_server/core/reader_sync.py` |
 | What marks feed (reading ink, "?" answers, search, boards) | `pawn_server/core/annotation_flow.py` |
+| Books from the device | `pawn_server/core/books.py`, table `library_parts`, migration 0068 |
 | Profile of a "?" turn | `pawn_agent/core/margin_profile.py` |
 | Night links | `pawn_agent/core/emergence/library_night.py` (`link_annotations`) |
 | Table | `annotation_ink`, migration 0067 |
@@ -50,6 +52,8 @@ All under `/v1/devices/{id}/reader/`:
 | `GET items/{id}/audio` | The narration, with ranges |
 | `POST items/{id}/narrate`, `GET voices` | Ask for a narration |
 | `POST changes` | Offline edits, in order |
+| `GET books/{ref}/parts` | Hashes of the parts of a book that Pawn has |
+| `PUT books/{ref}/parts/{n}` | One part: Markdown, and on a PDF where each page starts |
 | `GET search?q=` | Library search, ids only |
 | `GET boards`, `POST boards/{board}` | Send a mark to a board |
 | `POST unpair` | The reader deletes itself |
@@ -96,6 +100,24 @@ The night job links fresh notes to open threads and questions (provocation kind
 mark can be sent to a board from the reader or from the portal's popover: card
 `ann:{id}`.
 
+## Books
+
+What Pawn does with a book is in [LIBRARY.md](LIBRARY.md#books). On the wire:
+
+- `manifest` says `capabilities: ["books"]` and lists `books`. Until the
+  reader has seen that, it holds its book edits back, so an older server never
+  refuses them.
+- `changes` takes `book.put` (the card, always before the marks on it) and
+  `chat.open` (**Discuss**, for books and articles). `chat.open` returns the
+  chat that is there already, so it can be sent twice.
+- Text goes up after the edits, only the parts whose hash Pawn does not have:
+  an upload that was cut continues where it stopped.
+- A book is named by `book:{hash}` everywhere, never by a path. Folders of the
+  device are not sent; a file's name only when it has no title of its own.
+- A mark on a book has more in its anchor: `part` (the offsets count from the
+  start of that part), `label` (the chapter) and, for ink on a printed PDF
+  page, `pdf_page` and `pdf_at`.
+
 ## Anchors
 
 The reader and the portal must agree on where a mark sits. `lib/anchoring.ts`
@@ -108,5 +130,5 @@ readerContract`), and the app's `ContractTest` must reproduce it. Run
 
 `tests/test_reader_api.py` (pairing, token scope, manifest, repeated and
 conflicting edits, pictures), `tests/test_annotation_flow.py` (ink states,
-questions, index, night links, boards), the ink case in `tests/test_shares.py`,
+questions, index, night links, boards), `tests/test_books.py`, the ink case in `tests/test_shares.py`,
 `portal/src/lib/readerContract.test.ts`.

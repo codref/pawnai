@@ -7,7 +7,7 @@ import { useSharesStore } from "@/stores/shares";
 // and enrich's terminal log. READ shows the saved article in the reader slate.
 import { computed, nextTick, ref, watch } from "vue";
 import { Notify } from "quasar";
-import { api, type LibraryNote, type LibraryPatch } from "@/api";
+import { api, type BookOutline, type LibraryNote, type LibraryPatch } from "@/api";
 import { errorText } from "@/lib/errors";
 import { ageLabel } from "@/lib/library";
 import { stamp } from "@/lib/sources";
@@ -16,6 +16,9 @@ import { askAboutPage } from "@/lib/pageChat";
 import { openFile } from "@/router";
 import { useLibraryStore } from "@/stores/library";
 import ReaderView from "@/components/ReaderView.vue";
+import { useAnnotationsStore } from "@/stores/annotations";
+import BookInfo from "./BookInfo.vue";
+import BookRead from "./BookRead.vue";
 import AudioDeck from "./AudioDeck.vue";
 import ListenButton from "@/components/library/ListenButton.vue";
 import SegmentedControl from "@/components/SegmentedControl.vue";
@@ -24,6 +27,7 @@ import type { SegmentOption } from "@/lib/segment";
 const shares = useSharesStore();
 const lib = useLibraryStore();
 const note = ref<LibraryNote | null>(null);
+const outline = ref<BookOutline | null>(null);
 const loadingNote = ref(false);
 const title = ref("");
 const artist = ref("");
@@ -50,14 +54,41 @@ const vocab = computed(() => (lib.counts?.tags ?? []).map((t) => t.tag));
 const collections = computed(() => (lib.counts?.collections ?? []).map((c) => c.name));
 const tagOptions = ref<string[]>([]);
 
+const isBook = computed(() => item.value?.kind === "book");
+
+async function loadOutline(id: string, mine = ticket): Promise<void> {
+  try {
+    const got = await api().bookOutline(id);
+    if (mine === ticket) outline.value = got;
+  } catch (e) {
+    if (mine === ticket) Notify.create({ type: "negative", message: errorText(e), position: "bottom-right" });
+  }
+}
+
+// More chapters or a summary arrived while the book is open.
+watch(
+  () => [item.value?.updated_at, item.value?.book?.held],
+  () => {
+    if (isBook.value && outline.value && item.value?.id === outline.value.id) void loadOutline(item.value.id);
+  },
+);
+
+function readPart(part: number, mark?: string): void {
+  lib.bookPart = part;
+  tab.value = "read";
+  if (mark) useAnnotationsStore().requestFocus(mark);
+}
+
 watch(
   () => item.value?.id,
   async (id) => {
     title.value = item.value?.title ?? "";
     editing.value = false;
     note.value = null;
-    if (!id) return;
+    outline.value = null;
     const mine = ++ticket;
+    if (!id) return;
+    if (isBook.value) void loadOutline(id, mine);
     loadingNote.value = true;
     try {
       const got = await api().libraryGet(id);
@@ -197,9 +228,9 @@ async function run(what: "reread" | "enrich" | "narrate", lang = "", voice = "")
   }
 }
 
-function ask(): void {
+function ask(part?: number): void {
   const it = item.value;
-  if (it) void askAboutPage({ url: it.url, title: it.title, libraryId: it.id });
+  if (it) void askAboutPage({ url: it.url, title: it.title, libraryId: it.id, part });
 }
 </script>
 
@@ -211,8 +242,8 @@ function ask(): void {
         <button type="button" class="seg-btn insp__tab" :class="{ 'insp__tab--on': tab === 'info' }" @click="tab = 'info'">Info</button>
         <button type="button" class="seg-btn insp__tab" :class="{ 'insp__tab--on': tab === 'read' }" @click="tab = 'read'">Read</button>
         <div class="col" />
-        <q-btn flat dense round size="sm" icon="forum" @click="ask"><q-tooltip>Ask Pawn about it</q-tooltip></q-btn>
-        <q-btn flat dense round size="sm" icon="chrome_reader_mode" @click="openPreview(item.url)">
+        <q-btn flat dense round size="sm" icon="forum" @click="ask(isBook && tab === 'read' ? (lib.bookPart ?? undefined) : undefined)"><q-tooltip>Ask Pawn about it</q-tooltip></q-btn>
+        <q-btn v-if="!isBook" flat dense round size="sm" icon="chrome_reader_mode" @click="openPreview(item.url)">
           <q-tooltip>Open the live page in the reader</q-tooltip>
         </q-btn>
         <q-btn v-if="shares.enabled" flat dense round size="sm" :class="{ 'insp__shared': shares.activeFor('library', item.id).length }" icon="vpn_key" aria-label="Share" @click="openShare('library', item.id, item.title)">
@@ -244,6 +275,13 @@ function ask(): void {
           <span v-if="item.audio_seconds"> · {{ duration(item.audio_seconds) }}</span>
           <span> · added {{ ageLabel(item.saved_at) }} ago</span>
           <div class="insp__file ellipsis">{{ fileName }}</div>
+        </div>
+        <div v-else-if="isBook" class="insp__meta age">
+          <span v-if="item.author">{{ item.author }} · </span>
+          <span>{{ (item.book?.format ?? "book").toUpperCase() }}</span>
+          <span v-if="item.book?.pages"> · {{ item.book.pages }} pages</span>
+          <span> · linked {{ ageLabel(item.saved_at) }} ago</span>
+          <div class="insp__file">The file is on the e-reader. Pawn has its text.</div>
         </div>
         <template v-else>
           <div class="insp__meta age">
@@ -350,8 +388,11 @@ function ask(): void {
           @update:model-value="setCollection"
         />
 
-        <div class="sub-label insp__label">Listen</div>
+        <BookInfo v-if="isBook && outline" :outline="outline" @read="readPart" @ask="ask" />
+
+        <div v-if="!isBook" class="sub-label insp__label">Listen</div>
         <AudioDeck
+          v-if="!isBook"
           ref="deck"
           :item-id="item.id"
           :has-audio="!!item.audio_path"
@@ -401,12 +442,12 @@ function ask(): void {
         </template>
 
         <div class="insp__actions">
-          <q-btn v-if="!podcast" flat dense no-caps size="sm" icon="refresh" label="Re-read" :loading="busy === 'reread'" @click="run('reread')">
+          <q-btn v-if="!podcast && !isBook" flat dense no-caps size="sm" icon="refresh" label="Re-read" :loading="busy === 'reread'" @click="run('reread')">
             <q-tooltip>Read the page again and refresh the article (tags and notes stay)</q-tooltip>
           </q-btn>
           <q-btn flat dense no-caps size="sm" icon="sell" label="Re-tag" :loading="busy === 'enrich'" @click="run('enrich')" />
           <ListenButton
-            v-if="!podcast"
+            v-if="!podcast && !isBook"
             icon="graphic_eq"
             :label="item.audio_path ? 'Re-narrate' : 'Narrate'"
             :loading="busy === 'narrate'"
@@ -425,6 +466,7 @@ function ask(): void {
         </div>
       </div>
 
+      <BookRead v-else-if="isBook && outline" :item="item" :outline="outline" />
       <ReaderView
         v-else
         class="insp__reader"

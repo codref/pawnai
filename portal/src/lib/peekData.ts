@@ -2,6 +2,7 @@
 import type { Board, Chat, FolderNode } from "@/api";
 import type { PeekData, PeekFact } from "@/lib/peek";
 import { fullTime, relativeTime } from "@/lib/time";
+import { isBook } from "@/lib/bookRef";
 
 function when(label: string, iso: string | null | undefined, icon: string): PeekFact | null {
   const rel = relativeTime(iso);
@@ -53,7 +54,7 @@ export function chatPeek(
   const kind = (origin && ORIGIN_LABEL[origin.kind]) || (opts.side ? "side chat" : "chat");
   const from =
     opts.parentTitle ??
-    (origin?.kind === "file" || origin?.kind === "web" ? basename(origin.ref) : null);
+    (origin?.kind === "file" || origin?.kind === "web" ? (isBook(origin.ref) ? origin.title || "book on the e-reader" : basename(origin.ref)) : null);
   return {
     kind,
     title: chat.title || "Untitled chat",

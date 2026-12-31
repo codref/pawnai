@@ -28,6 +28,8 @@ def _line(item: dict[str, Any]) -> str:
         bits.append(f"collection {item['collection']}")
     if item.get("audio_path"):
         bits.append("narrated")
+    if item.get("kind") == "book":
+        bits.insert(1, f"book by {item['author']}" if item.get("author") else "book")
     head = " · ".join(b for b in bits if b)
     out = f"- {head}\n  {item['url']}"
     if tags:
@@ -68,10 +70,25 @@ def search(cfg: Any, query: str, *, limit: int) -> str:
     return f"{len(items)} saved article(s):\n" + "\n".join(_line(i) for i in items)
 
 
-def read(cfg: Any, item_id: str, *, max_chars: int) -> str:
-    from pawn_server.core import library  # noqa: PLC0415
+def read(
+    cfg: Any,
+    item_id: str,
+    *,
+    max_chars: int,
+    part: int | None = None,
+    start: int = 0,
+    find: str = "",
+) -> str:
+    from pawn_server.core import books, library  # noqa: PLC0415
 
     note = library.read_note(cfg, item_id)
+    if note["kind"] == "book":
+        # Never the whole text: a card, a stretch of a part, or a few passages.
+        if find:
+            return books.find_text(cfg, item_id, find)
+        if part is not None:
+            return books.read(cfg, item_id, part, start=start, limit=max_chars)
+        return books.card(cfg, item_id)
     parts = [_line(note), f"Vault note: {note['note_path']}"]
     if note.get("why"):
         parts.append(f"Why it matters: {note['why']}")
@@ -198,6 +215,9 @@ def main(argv: list[str] | None = None) -> int:
     p_read = sub.add_parser("read", help="Read one saved article")
     p_read.add_argument("--id", required=True)
     p_read.add_argument("--max-chars", type=int, default=12000)
+    p_read.add_argument("--part", type=int, default=None, help="A book's part, from its contents")
+    p_read.add_argument("--from", dest="start", type=int, default=0, help="Offset in the part")
+    p_read.add_argument("--find", default="", help="Passages of a book about these words")
     p_save = sub.add_parser("save", help="Save a web page to the library")
     p_save.add_argument("--url", default="")
     p_save.add_argument("--podcast", default="", help="Podcast: the show's name (no link needed)")
@@ -212,7 +232,16 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "search":
             print_out(search(cfg, args.query, limit=args.limit))
         elif args.cmd == "read":
-            print_out(read(cfg, args.id, max_chars=args.max_chars))
+            print_out(
+                read(
+                    cfg,
+                    args.id,
+                    max_chars=args.max_chars,
+                    part=args.part,
+                    start=args.start,
+                    find=args.find,
+                )
+            )
         else:
             from pawn_server.core import sources  # noqa: PLC0415
 

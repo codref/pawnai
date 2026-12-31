@@ -40,6 +40,8 @@ export const useLibraryStore = defineStore("library", () => {
   const view = ref<View>({ ...DEFAULT_VIEW, ...loadJson<Partial<View>>("library.view", {}) });
   const mode = ref<LibraryMode>("table");
   const inspectorTab = ref<"info" | "read">("info");
+  /** Where a book is open on the READ tab. */
+  const bookAt = ref<{ id: string; part: number | null }>({ id: "", part: null });
   const items = ref<LibraryItem[]>([]);
   const total = ref(0);
   const counts = ref<LibraryCounts | null>(null);
@@ -57,6 +59,11 @@ export const useLibraryStore = defineStore("library", () => {
   const ids = computed(() => items.value.map((i) => i.id));
   const focused = computed(() => items.value.find((i) => i.id === focusId.value) ?? null);
   const selection = computed(() => items.value.filter((i) => selected.value.has(i.id)));
+  /** The chapter of the focused book; null picks one. Another book starts at its own. */
+  const bookPart = computed({
+    get: () => (bookAt.value.id === focusId.value ? bookAt.value.part : null),
+    set: (part: number | null) => (bookAt.value = { id: focusId.value, part }),
+  });
   const badge = computed(() => counts.value?.shelves.intake ?? 0);
   /** Music, Podcasts, a playlist or a collection of tracks: covers and track
    *  lists instead of the article table. */
@@ -80,7 +87,7 @@ export const useLibraryStore = defineStore("library", () => {
         sort: v.collection && v.sort === "saved" ? "position" : v.sort,
         desc: v.desc,
         // The listening view groups every track, so it takes them all.
-        limit: v.shelf === "music" || v.shelf === "podcasts" || v.collection ? 2000 : undefined,
+        limit: v.shelf === "music" || v.shelf === "podcasts" || v.shelf === "books" || v.collection ? 2000 : undefined,
       });
       if (mine !== ticket) return;
       items.value = got.items;
@@ -136,6 +143,23 @@ export const useLibraryStore = defineStore("library", () => {
     selected.value = new Set();
     anchor.value = -1;
     void refresh();
+  }
+
+  /** Bring one item on screen, whatever the view was (a book opened from a note or a chat). */
+  async function show(item: LibraryItem, part: number | null = null): Promise<void> {
+    bookAt.value = { id: item.id, part };
+    if (!items.value.some((i) => i.id === item.id)) {
+      const shelf = item.status === "archived" ? "archived" : item.kind === "book" ? "books" : "all";
+      view.value = { ...view.value, shelf, collection: "", playlist: "", table: false, q: "" };
+      selected.value = new Set();
+      anchor.value = -1;
+    }
+    mode.value = "table";
+    focusId.value = item.id;
+    await refresh();
+    // Past the end of a long list: it still opens.
+    if (!items.value.some((i) => i.id === item.id)) items.value = [item, ...items.value];
+    focusId.value = item.id;
   }
 
   function click(id: string, mods: { shift?: boolean; toggle?: boolean } = {}): void {
@@ -227,6 +251,7 @@ export const useLibraryStore = defineStore("library", () => {
     view,
     mode,
     inspectorTab,
+    bookPart,
     items,
     total,
     counts,
@@ -243,6 +268,7 @@ export const useLibraryStore = defineStore("library", () => {
     refresh,
     refreshCounts,
     setView,
+    show,
     click,
     toggle,
     move,

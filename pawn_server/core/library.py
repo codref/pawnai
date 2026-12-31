@@ -29,7 +29,7 @@ from pawn_core.vault import VaultNotFound, dump_frontmatter, normalize_vault_key
 logger = logging.getLogger(__name__)
 
 STATUSES = ("unread", "read", "archived")
-SECTIONS = ("summary", "listen", "article", "shownotes", "transcript")
+SECTIONS = ("summary", "listen", "article", "shownotes", "transcript", "contents", "marks")
 SHELVES = (
     "all",
     "intake",
@@ -40,9 +40,10 @@ SHELVES = (
     "listen",
     "music",
     "podcasts",
+    "books",
     "archived",
 )
-KINDS = ("article", "audio")
+KINDS = ("article", "audio", "book")
 #: Audio uploads the library takes (file extension → MIME type).
 AUDIO_TYPES = {
     "mp3": "audio/mpeg",
@@ -214,6 +215,14 @@ def render_new_note(item: LibraryItem, article_md: str) -> str:
     if item.kind == "audio":
         body = _audio_header(item) + "\n\n## Notes\n\n\n"
         return dump_frontmatter(_frontmatter(item), body)
+    if item.kind == "book":
+        from pawn_server.core import books  # noqa: PLC0415
+
+        # A card, never the text (docs/LIBRARY.md#books). The user's marks come
+        # before the contents: they are what the note is for.
+        managed = "\n\n".join("\n".join(_marker(s)) for s in ("summary", "marks", "contents"))
+        body = f"{books.header(item)}\n\n{managed}\n\n## Notes\n\n\n"
+        return dump_frontmatter(_frontmatter(item), body)
     body = (
         f"# {item.title or item.url}\n\n"
         + f"{_marker('summary')[0]}\n{_marker('summary')[1]}\n\n"
@@ -241,6 +250,9 @@ def _frontmatter(item: LibraryItem, base: Optional[dict[str, Any]] = None) -> di
             "tags": list(item.tags or []),
         }
     )
+    if item.kind == "book":
+        meta["kind"] = "book"
+        meta["format"] = ((item.media_meta or {}).get("book") or {}).get("format") or ""
     if item.kind == "audio":
         meta["kind"] = "audio"
         pod = (item.media_meta or {}).get("podcast") or {}
@@ -366,6 +378,12 @@ def item_view(row: LibraryItem) -> dict[str, Any]:
         "album": str((row.media_meta or {}).get("album") or ""),
         "track": (row.media_meta or {}).get("track"),
         "podcast": (row.media_meta or {}).get("podcast") or None,
+        "book": {
+            k: v
+            for k, v in ((row.media_meta or {}).get("book") or {}).items()
+            if k in ("format", "pages", "parts", "held")
+        }
+        or None,
         "cover": bool((row.media_meta or {}).get("cover")),
         "play_position_s": row.play_position_s,
         "played_at": iso(row.played_at),
@@ -533,6 +551,8 @@ def _duplicate_ids(rows: list[LibraryItem]) -> dict[str, str]:
     """``{item_id: group_key}`` for items that look like the same article."""
     groups: dict[str, list[str]] = {}
     for r in rows:
+        if r.kind == "book":
+            continue  # the same file is the same book already
         keys = []
         if r.content_hash:
             keys.append("h:" + r.content_hash)
@@ -574,6 +594,8 @@ def _in_shelf(r: LibraryItem, shelf: str, dupes: dict[str, str], stale_before: d
         return r.status != "archived" and r.kind == "audio" and not _is_podcast(r)
     if shelf == "podcasts":
         return r.status != "archived" and _is_podcast(r)
+    if shelf == "books":
+        return r.status != "archived" and r.kind == "book"
     if shelf == "archived":
         return r.status == "archived"
     return True
@@ -1044,6 +1066,10 @@ def delete(cfg: Any, ids: list[str], *, confirm: bool) -> int:
                         store.delete(key)
                     except Exception as exc:  # noqa: BLE001 — already gone is fine
                         logger.debug("library: delete %s: %s", key, exc)
+            if row.kind == "book":
+                from pawn_server.core import books  # noqa: PLC0415
+
+                books.forget(cfg, db, row)
             _drop_index(cfg, row.note_path)
             _forget_in_playlists(db, row.id)
             db.delete(row)
@@ -1214,6 +1240,8 @@ def merge(cfg: Any, keep_id: str, ids: list[str]) -> dict[str, Any]:
     store = _store(cfg)
     with _get_session(cfg.db_dsn) as db:
         keep = _get(db, keep_id)
+        if any(_get(db, i).kind == "book" for i in ids):
+            raise LibraryError("books cannot be merged")
         aliases = list((keep.origin or {}).get("aliases") or [])
         notes: list[str] = []
         tags = list(keep.tags or [])
@@ -1416,9 +1444,14 @@ def enrich(
             row = _get(db, item_id)
             row.enrich_status = "done"
             return item_view(row)
+    article = note["markdown"]
+    if note.get("kind") == "book":
+        from pawn_server.core import books  # noqa: PLC0415
+
+        article = books.digest_for_enrich(cfg, item_id)
     prompt = build_enrich_prompt(
         note,
-        note["markdown"],
+        article,
         vocabulary=tag_vocabulary(cfg),
         rejected=rejected_tags(cfg),
         goals=_goals_excerpt(cfg, store),
@@ -1466,7 +1499,12 @@ def enrich(
         db.flush()
         write_note(cfg, row, store=store)
         view = item_view(row)
-    _index(cfg, view["note_path"], store)
+    if view["kind"] == "book":
+        # Marks have their own index entries; the card is found by what it is about.
+        about = [view["title"], view["author"], view["summary"], *view["key_points"]]
+        _index(cfg, view["note_path"], store, text="\n".join(t for t in about if t))
+    else:
+        _index(cfg, view["note_path"], store)
     return view
 
 
@@ -1505,12 +1543,17 @@ def _library_complete(cfg: Any, default: Callable[..., str]) -> Callable[..., st
     return run
 
 
-def _index(cfg: Any, key: str, store: Any) -> None:
+def _index(cfg: Any, key: str, store: Any, *, text: Optional[str] = None) -> None:
     """Embed the note for retrieval (knowledge index)."""
     try:
         from pawn_core.knowledge_index import index_text  # noqa: PLC0415
 
-        index_text(cfg, source_kind="library", source_ref=key, text=store.read(key))
+        index_text(
+            cfg,
+            source_kind="library",
+            source_ref=key,
+            text=store.read(key) if text is None else text,
+        )
     except Exception as exc:  # noqa: BLE001 — Ollama down: the reconcile retries
         logger.debug("library: knowledge index of %s skipped: %s", key, exc)
 
@@ -1601,7 +1644,9 @@ def check_links(
     fetch = fetch or lp.fetch_preview
     with _get_session(cfg.db_dsn) as db:
         q = db.query(LibraryItem)
-        rows = [r for r in q.all() if (ids is None or r.id in ids) and r.kind != "audio"]
+        rows = [
+            r for r in q.all() if (ids is None or r.id in ids) and r.kind not in ("audio", "book")
+        ]
         targets = [(r.id, r.source_url or r.url, r.content_hash, r.url) for r in rows]
     tally: Counter[str] = Counter()
     for item_id, url, old_hash, canon in targets:

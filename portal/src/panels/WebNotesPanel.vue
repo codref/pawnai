@@ -8,6 +8,7 @@ import MarkdownView from "@/components/MarkdownView.vue";
 import { confirmAction, promptTags } from "@/lib/dialogs";
 import { notifyError } from "@/lib/errors";
 import { ANNOTATION_COLORS, colorOf } from "@/lib/highlights";
+import { isBook, openBook } from "@/lib/books";
 import { openPreview } from "@/lib/linkPreview";
 import { fullTime, relativeTime } from "@/lib/time";
 import { groupByPage, hasTag, tagCounts } from "@/lib/webNotes";
@@ -63,6 +64,7 @@ function toggle(url: string): void {
 
 /** Open the page in the reader and scroll to the note's highlight. */
 function jump(n: WebNote): void {
+  if (isBook(n.url)) return void openBook(n.url, { part: n.anchor?.part ?? null, mark: n.id });
   openPreview(n.page_url || n.url);
   if (n.quote) annotations.requestFocus(n.id);
 }
@@ -214,13 +216,13 @@ onMounted(() => {
             <span class="wn-host q-ml-sm">{{ p.host }}</span>
           </div>
           <span class="wn-n q-mr-xs">{{ p.notes.length }}</span>
-          <q-btn flat dense round size="sm" icon="visibility" aria-label="Preview page" @click="openPreview(p.openUrl)">
-            <q-tooltip>Preview (reader)</q-tooltip>
+          <q-btn flat dense round size="sm" icon="visibility" :aria-label="isBook(p.url) ? 'Open in the Library' : 'Preview page'" @click="openPreview(p.openUrl)">
+            <q-tooltip>{{ isBook(p.url) ? "Open in the Library" : "Preview (reader)" }}</q-tooltip>
           </q-btn>
-          <q-btn flat dense round size="sm" icon="tab" aria-label="Open in a tab" @click="openWeb(p.openUrl, { pin: true })">
+          <q-btn v-if="!isBook(p.url)" flat dense round size="sm" icon="tab" aria-label="Open in a tab" @click="openWeb(p.openUrl, { pin: true })">
             <q-tooltip>Open in a tab</q-tooltip>
           </q-btn>
-          <q-btn flat dense round size="sm" icon="open_in_new" aria-label="Open in browser" :href="p.openUrl" target="_blank" rel="noopener">
+          <q-btn v-if="!isBook(p.url)" flat dense round size="sm" icon="open_in_new" aria-label="Open in browser" :href="p.openUrl" target="_blank" rel="noopener">
             <q-tooltip>Open in your browser (notes are painted there)</q-tooltip>
           </q-btn>
         </div>

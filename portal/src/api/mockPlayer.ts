@@ -18,7 +18,7 @@ export class MockPlayer {
     const i = this.item(itemId);
     return {
       key: `k${++this.seq}`, item_id: i.id, title: i.title, artist: i.artist || i.author, album: i.album ?? "",
-      collection: i.collection, kind: i.kind ?? "article", podcast: !!i.podcast, chapters: i.podcast?.chapters ?? [],
+      collection: i.collection, kind: i.kind === "audio" ? "audio" : "article", podcast: !!i.podcast, chapters: i.podcast?.chapters ?? [],
       seconds: i.audio_seconds, audio: !!i.audio_path, narration_status: i.narration_status,
       resume_s: i.play_position_s ?? 0, cover_url: i.cover_url ?? "",
     };

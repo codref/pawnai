@@ -1660,6 +1660,10 @@ def serve(
         from pawn_server.core.annotation_flow import run_annotation_loop  # noqa: PLC0415
 
         background.append(asyncio.create_task(run_annotation_loop(cfg)))
+        # Books from the e-reader: note cards, index, summaries (docs/LIBRARY.md#books).
+        from pawn_server.core.books import run_book_loop  # noqa: PLC0415
+
+        background.append(asyncio.create_task(run_book_loop(cfg)))
         # Share links: forget the content of expired and burnt ones.
         from pawn_server.core.shares import run_share_loop  # noqa: PLC0415
 

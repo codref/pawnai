@@ -193,7 +193,7 @@ function showHelp(): void {
     html: true,
     message: `<pre style="font-family:var(--pawn-mono);font-size:12px;margin:0">j / k        move          J / K   extend selection
 x            select        ⌘/ctrl a  select all
-space        read it       enter     open the live page
+space        read it       enter     open the live page (or the book)
 t / T        add / remove tags
 c            move to collection
 e            archive       r         read / unread
@@ -238,7 +238,10 @@ function onKey(ev: KeyboardEvent): void {
     case " ":
       return handled(() => (lib.inspectorTab = lib.inspectorTab === "read" ? "info" : "read"));
     case "Enter":
-      return handled(() => lib.focused && openPreview(lib.focused.url));
+      return handled(() => {
+        if (lib.focused?.kind === "book") lib.inspectorTab = "read";
+        else if (lib.focused) openPreview(lib.focused.url);
+      });
     case "t":
       return handled(() => promptTags(false));
     case "T":

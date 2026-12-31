@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from pawn_server.core import library, playlists
+from pawn_server.core import books, library, playlists
 
 logger = logging.getLogger(__name__)
 
@@ -477,6 +477,15 @@ def build_router(get_cfg: Callable[..., Any], require_token: Callable[..., Any])
     async def get_item(item_id: str, cfg: Any = Depends(cfg_dep)) -> dict:
         return await _call(library.read_note, cfg, item_id)
 
+    @router.get("/{item_id}/parts")
+    async def book_parts(item_id: str, cfg: Any = Depends(cfg_dep)) -> dict:
+        """A book's contents and the user's marks, without its text."""
+        return await _call(books.outline, cfg, item_id)
+
+    @router.get("/{item_id}/parts/{part}")
+    async def book_part(item_id: str, part: int, cfg: Any = Depends(cfg_dep)) -> dict:
+        return await _call(books.part_text, cfg, item_id, part)
+
     @router.patch("/{item_id}")
     async def patch_item(item_id: str, body: PatchRequest, cfg: Any = Depends(cfg_dep)) -> dict:
         return await _call(library.patch, cfg, item_id, body.model_dump(exclude_unset=True))
@@ -497,6 +506,8 @@ def build_router(get_cfg: Callable[..., Any], require_token: Callable[..., Any])
         from pawn_server.core import link_preview as lp  # noqa: PLC0415
 
         item = await _call(library.get_item, cfg.db_dsn, item_id)
+        if item["kind"] == "book":
+            raise HTTPException(422, "a book is read from the e-reader's file")
         url = item["source_url"] or item["url"]
         try:
             read = await asyncio.to_thread(lp.read_page, url, cfg=cfg, fresh=True)
@@ -512,7 +523,8 @@ def build_router(get_cfg: Callable[..., Any], require_token: Callable[..., Any])
         """Narrate one item; ``{"lang": "it", "voice": "xtts:davide"}`` pick the
         language and voice for this run."""
         lang, voice = _narrate_args(cfg, body.lang if body else "", body.voice if body else "")
-        await _call(library.get_item, cfg.db_dsn, item_id)
+        if (await _call(library.get_item, cfg.db_dsn, item_id))["kind"] == "book":
+            raise HTTPException(422, "a whole book is not narrated")
         await _call(library.set_narration_status, cfg, item_id, "queued")
         spawn(_narrate, cfg, item_id, lang, voice)
         return {"queued": True, "lang": lang, "voice": voice}

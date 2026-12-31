@@ -26,6 +26,8 @@ export interface ChatOrigin {
   library_id?: string;
   /** Web page side chats: the page title (browser companion Ask). */
   title?: string;
+  /** Side chats about a book: the chapter. */
+  part?: number;
 }
 
 export interface Chat {
@@ -3264,6 +3266,7 @@ export type LibraryShelf =
   | "listen"
   | "music"
   | "podcasts"
+  | "books"
   | "archived";
 
 /** A narration voice: `engine:name` (`kokoro:if_sara`, `xtts:davide`, `xtts:@Ana Florence`). */
@@ -3317,8 +3320,10 @@ export interface LibraryItem {
   narration_status: string;
   audio_path: string;
   audio_seconds: number | null;
-  /** `article` (saved page; audio = its narration) or `audio` (uploaded track). */
-  kind?: "article" | "audio";
+  /** `article` (saved page; audio = its narration), `audio` (uploaded track)
+   * or `book` (file on the e-reader; its text is served by chapter). */
+  kind?: "article" | "audio" | "book";
+  book?: { format?: string; pages?: number; parts?: number; held?: number } | null;
   artist?: string;
   album?: string;
   track?: number | null;
@@ -3338,6 +3343,55 @@ export interface LibraryItem {
   read_at: string | null;
   triaged_at: string | null;
   duplicate_of?: string;
+}
+
+export interface BookPart {
+  part: number;
+  title: string;
+  level: number;
+  /** "p. 12-31" on a PDF, "" otherwise. */
+  pages: string;
+  chars: number;
+  /** Whether the reader has sent its text. */
+  here: boolean;
+  summary: string;
+  marks: number;
+}
+
+/** A mark made on the e-reader (an annotation of kind `web` on the book's address). */
+export interface BookMark {
+  id: string;
+  part: number;
+  start: number;
+  end: number;
+  label: string;
+  quote: string;
+  body_md: string;
+  color: string;
+  /** Pawn's answer to a `?` note. */
+  answer: string;
+  /** Handwriting that has not been read yet. */
+  unread_ink: boolean;
+  side_chat_id: string;
+  /** Set for ink on a printed PDF page. */
+  pdf_page: number | null;
+}
+
+/** GET /v1/portal/library/{id}/parts: contents and marks, no text. */
+export interface BookOutline {
+  id: string;
+  toc: { part: number; level: number; title: string }[];
+  parts: BookPart[];
+  marks: BookMark[];
+}
+
+export interface BookPartText {
+  part: number;
+  title: string;
+  pages: string;
+  markdown: string;
+  here: boolean;
+  url: string;
 }
 
 export interface LibraryChapter {
@@ -3631,6 +3685,8 @@ export interface PortalApi {
     voice?: string;
   }): Promise<{ item: LibraryItem; created: boolean }>;
   libraryGet(id: string): Promise<LibraryNote>;
+  bookOutline(id: string): Promise<BookOutline>;
+  bookPart(id: string, part: number): Promise<BookPartText>;
   libraryPatch(id: string, body: LibraryPatch): Promise<LibraryItem>;
   libraryDelete(id: string): Promise<void>;
   libraryBulk(ids: string[], op: LibraryBulkOp, args?: Record<string, unknown>): Promise<LibraryBulkResult>;

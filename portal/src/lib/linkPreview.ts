@@ -5,6 +5,7 @@
 import { ref } from "vue";
 import type { Chat } from "@/api";
 import type { ReaderMode } from "@/lib/reader";
+import { isBook } from "@/lib/bookRef";
 
 /** A preview window. At most one is open; the others wait as chips. */
 export interface PreviewWin {
@@ -23,6 +24,8 @@ export function frontPreview(): PreviewWin | null {
 
 /** Show *url*: in its own chip's window, else in the open window, else in a new one. */
 export function openPreview(url: string): void {
+  // A book has no page to preview: it opens in the Library.
+  if (isBook(url)) return void import("@/lib/books").then((b) => b.openBook(url));
   const same = previews.value.find((w) => w.url === url);
   if (same) return restorePreview(same.id);
   const front = frontPreview();

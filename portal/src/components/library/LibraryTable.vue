@@ -168,6 +168,7 @@ function relWidth(r: number | null): string {
         <span class="c-led"><span class="led" :class="`led--${ledOf(row.item)}`" /></span>
         <span class="c-title">
           <span class="lt__title ellipsis" :class="{ 'lt__title--unread': row.item.status === 'unread' }">{{ row.item.title }}</span>
+          <span v-if="row.item.kind === 'book'" class="lt__flag">{{ (row.item.book?.format || "book").toUpperCase() }}</span>
           <span v-if="row.item.duplicate_of" class="lt__flag">DUP</span>
           <span v-if="row.item.check_status && row.item.check_status !== 'ok'" class="lt__flag lt__flag--hot">{{ row.item.check_status.toUpperCase() }}</span>
         </span>

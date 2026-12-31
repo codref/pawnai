@@ -34,6 +34,16 @@ describe("groupByPage", () => {
   });
 });
 
+describe("books", () => {
+  it("orders a book's notes by chapter first and names the source", () => {
+    const at = (part: number, start: number) => ({ exact: "x", prefix: "", suffix: "", start, end: start + 1, part });
+    const url = "book:0123456789abcdef0123456789abcdef";
+    const [page] = groupByPage([note({ id: "late", url, anchor: at(3, 5) }), note({ id: "early", url, anchor: at(1, 900) })]);
+    expect(page.notes.map((n) => n.id)).toEqual(["early", "late"]);
+    expect(page.host).toBe("book on the e-reader");
+  });
+});
+
 describe("tags", () => {
   it("counts and matches parents", () => {
     const notes = [note({ tags: ["work/acme"] }), note({ tags: ["work/acme", "read"] })];

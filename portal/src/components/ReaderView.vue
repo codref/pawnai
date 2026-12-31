@@ -29,6 +29,8 @@ const props = defineProps<{
   fromKey?: string;
   /** Page refs (canonical URL first) whose browser companion notes are painted on the text. */
   webRefs?: string[];
+  /** The part of a book this text is; only its marks are painted. */
+  part?: number;
 }>();
 
 const bodyWrap = ref<HTMLElement | null>(null);
@@ -96,7 +98,7 @@ function onLinkClick(ev: MouseEvent, url: string): void {
       <template v-else>
         <div v-if="markdown" ref="bodyWrap" class="reader__annot">
           <MarkdownView class="reader__body" :source="markdown" :from-key="fromKey" />
-          <AnnotationLayer v-if="webRefs.length" kind="web" :refs="webRefs" :root-for="bodyRoot" mode="inline" />
+          <AnnotationLayer v-if="webRefs.length" kind="web" :refs="webRefs" :root-for="bodyRoot" :part="part" mode="inline" />
         </div>
         <div v-else class="reader__term">&gt; no article text found<span class="reader__caret">_</span></div>
         <div v-if="truncated" class="reader__note">[… cut; open the page for the rest]</div>
@@ -180,6 +182,15 @@ function onLinkClick(ev: MouseEvent, url: string): void {
   max-width: 100%;
   height: auto;
   border-radius: 4px;
+}
+/* A picture that stayed on the e-reader: its caption. */
+.reader__body :deep(img:not([src])) {
+  display: inline-block;
+  padding: 2px 10px;
+  border: 1px dashed var(--pawn-border);
+  font-family: var(--pawn-mono);
+  font-size: 12px;
+  color: var(--pawn-muted);
 }
 .reader__body :deep(blockquote) {
   margin: 0 0 1em;

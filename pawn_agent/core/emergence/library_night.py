@@ -10,6 +10,8 @@ Saved articles become material for the night shift:
   kept on the item (``origin.subjects``) and in its log;
 * what the user marked and wrote while reading (docs/READER.md) is compared the
   same way, as their own thinking rather than the article's;
+* chapters of books the user is reading (docs/LIBRARY.md#books) get their
+  summaries, a few each night;
 * the most relevant unread articles get a narration overnight when
   ``library.auto_narrate_relevant`` is on;
 * saved links due for a check (``library.check_interval_days``) are re-fetched.
@@ -189,6 +191,7 @@ def narrate_relevant(
                 LibraryItem.audio_path.is_(None),
                 LibraryItem.narration_status.in_(("none", "failed")),
                 LibraryItem.relevance >= 0.5,
+                LibraryItem.kind == "article",
             )
             .order_by(LibraryItem.relevance.desc())
             .limit(limit)
@@ -354,6 +357,9 @@ async def work_library(cfg: Any, store: Any = None, *, budget: Budget) -> dict[s
         return {"skipped": "library off"}
     out: dict[str, Any] = {"linked": await link_items(cfg, budget=budget)}
     out["annotations"] = await link_annotations(cfg, budget=budget)
+    from pawn_server.core.books import summarise_night  # noqa: PLC0415
+
+    out["chapters"] = await summarise_night(cfg, budget=budget)
     out["narrated"] = await asyncio.to_thread(narrate_relevant, cfg)
     out["checked"] = await asyncio.to_thread(due_checks, cfg)
     return out

@@ -2,6 +2,8 @@
 // (components/SearchResults.vue) and the chat sidebar's tag view.
 import { api, type Annotation, type Clip, type FileHit } from "@/api";
 import { closeRef, openChat, openClip, openFile } from "@/router";
+import { isTextAnchor } from "./anchoring";
+import { isBook, openBook } from "./books";
 import { confirmAction } from "./dialogs";
 import { notifyError } from "./errors";
 import { ICONS } from "./icons";
@@ -41,6 +43,7 @@ export function openAnnotation(a: Annotation): void {
   else if (a.target_kind === "web") {
     // A note dropped from the browser companion: open the page in the reader,
     // which paints its notes; the focus request below scrolls to this one.
+    if (isBook(a.target_ref)) return void openBook(a.target_ref, { part: isTextAnchor(a.anchor) ? (a.anchor.part ?? null) : null, mark: a.id });
     openPreview(a.target_ref);
   } else if (a.target_kind === "message" && a.context?.chat_id) {
     openChat(a.context.chat_id);

@@ -25,10 +25,12 @@ from typing import Any, Iterable, Optional
 from sqlalchemy import select
 
 from pawn_agent.utils.db import LibraryItem, _get_session
-from pawn_server.core import library
+from pawn_server.core import books, library
 from pawn_server.core.portal_models import AnnotationInk, PortalAnnotation
 
 MAX_OPS = 200
+#: What a reader may send beyond articles and their marks.
+CAPABILITIES = ["books", "discuss"]
 MAX_POINTS = 60_000
 MAX_BODY = 20_000
 MAX_IMAGE_BYTES = 12 * 1024 * 1024
@@ -163,6 +165,25 @@ def _articles(db: Any) -> list[LibraryItem]:
     return db.query(LibraryItem).filter(LibraryItem.kind == "article").all()
 
 
+def _readables(db: Any) -> list[LibraryItem]:
+    """What can be marked: articles, and books from the reader's own files."""
+    return db.query(LibraryItem).filter(LibraryItem.kind.in_(("article", "book"))).all()
+
+
+def _reader_refs(rows: list[LibraryItem]) -> dict[str, str]:
+    """``target_ref`` → the reader's own id: a book has one before Pawn knows it."""
+    books_ = {r.url: r.url for r in rows if r.kind == "book"}
+    return {**_refs(rows), **books_}
+
+
+def _resolve(db: Any, item_id: str) -> str:
+    """The library id behind the reader's id of an article or a book."""
+    if not books.is_ref(item_id):
+        return item_id
+    row = db.query(LibraryItem).filter(LibraryItem.url == item_id).one_or_none()
+    return row.id if row is not None else ""
+
+
 def ann_rev(ann: PortalAnnotation, ink: Optional[AnnotationInk]) -> str:
     return _digest(
         ann.anchor, ann.body_md, ann.tags, ann.color, ann.side_chat_id,
@@ -193,15 +214,21 @@ def _annotations(db: Any, refs: Iterable[str]) -> list[PortalAnnotation]:
 
 def manifest(cfg: Any) -> dict[str, Any]:
     with _get_session(cfg.db_dsn) as db:
-        rows = _articles(db)
-        refs = _refs(rows)
-        anns = _annotations(db, refs)
+        rows = _readables(db)
+        anns = _annotations(db, _reader_refs(rows))
         inks = _inks(db, (a.id for a in anns))
-        items = {r.id: item_rev(r) for r in rows}
+        items = {r.id: item_rev(r) for r in rows if r.kind == "article"}
+        shelf = {
+            r.url: _digest(r.status, (r.origin or {}).get("read_pos"))
+            for r in rows
+            if r.kind == "book"
+        }
         notes = {a.id: ann_rev(a, inks.get(a.id)) for a in anns}
     return {
         "items": items,
         "annotations": notes,
+        "books": shelf,
+        "capabilities": CAPABILITIES,
         "collections": library.counts(cfg)["collections"],
         "server_time": _iso(_now()),
     }
@@ -219,7 +246,7 @@ def ann_out(ann: PortalAnnotation, ink: Optional[AnnotationInk], item_id: str) -
     return {
         "id": ann.id,
         "item_id": item_id,
-        "anchor": anchor if anchor.get("exact") else None,
+        "anchor": anchor if anchor.get("exact") or "pdf_page" in anchor else None,
         "body_md": ann.body_md or "",
         "tags": list(ann.tags or []),
         "color": ann.color or "",
@@ -236,7 +263,7 @@ def ann_out(ann: PortalAnnotation, ink: Optional[AnnotationInk], item_id: str) -
 
 def annotations(cfg: Any, ids: list[str]) -> list[dict[str, Any]]:
     with _get_session(cfg.db_dsn) as db:
-        refs = _refs(_articles(db))
+        refs = _reader_refs(_readables(db))
         rows = db.scalars(select(PortalAnnotation).where(PortalAnnotation.id.in_(ids[:500]))).all()
         inks = _inks(db, (a.id for a in rows))
         return [
@@ -408,7 +435,7 @@ def _put(db: Any, device_id: str, op: dict[str, Any]) -> tuple[PortalAnnotation,
     ann_id = str(op.get("id") or "").lower()
     if not _ID.match(ann_id):
         raise ReaderError("id must be a UUID")
-    item = db.get(LibraryItem, str(op.get("item_id") or ""))
+    item = db.get(LibraryItem, _resolve(db, str(op.get("item_id") or "")))
     if item is None:
         raise ReaderError("the article is no longer in the library", 410)
     try:
@@ -461,6 +488,8 @@ def _put(db: Any, device_id: str, op: dict[str, Any]) -> tuple[PortalAnnotation,
         ink.state = "done"  # the user typed what it says
     ask_if_question(ann, ink)
     ink.updated_at = now
+    if item.kind == "book":
+        books.want_summary(db, item.id, anchor.get("part"))
     db.flush()
     return ann, ink
 
@@ -489,7 +518,7 @@ def _delete(db: Any, op: dict[str, Any]) -> bool:
 
 
 def _read_pos(db: Any, op: dict[str, Any]) -> None:
-    row = db.get(LibraryItem, str(op.get("item_id") or ""))
+    row = db.get(LibraryItem, _resolve(db, str(op.get("item_id") or "")))
     if row is None:
         raise ReaderError("the article is no longer in the library", 410)
     try:
@@ -503,6 +532,51 @@ def _read_pos(db: Any, op: dict[str, Any]) -> None:
             **(row.origin or {}),
             "read_pos": {"offset": offset, "total": total, "at": at},
         }
+
+
+def _discuss(cfg: Any, op: dict[str, Any]) -> dict[str, Any]:
+    """The chat about an article, a book or a mark, ready in the portal. The
+    one there is comes back, so sending this twice opens nothing new."""
+    from pawn_server.core.portal_api import new_chat  # noqa: PLC0415
+    from pawn_server.core.portal_models import PortalChat  # noqa: PLC0415
+
+    with _get_session(cfg.db_dsn) as db:
+        item = db.get(LibraryItem, _resolve(db, str(op.get("item_id") or "")))
+        if item is None:
+            raise ReaderError("that is no longer in the library", 410)
+        ann = db.get(PortalAnnotation, str(op.get("annotation_id") or "").lower())
+        if ann is not None and ann.target_ref not in _refs([item]):
+            raise ReaderError("that id belongs to another annotation", 409)
+        part = op.get("part") if isinstance(op.get("part"), int) else None
+        origin: dict[str, Any] = {"kind": "web", "ref": item.url, "library_id": item.id}
+        chat = None
+        if ann is not None:
+            anchor = ann.anchor or {}
+            part = anchor.get("part", part)
+            origin.update(
+                quote=str(anchor.get("exact") or ""),
+                annotation_id=ann.id,
+                start=anchor.get("start") or 0,
+            )
+            chat = db.get(PortalChat, ann.side_chat_id) if ann.side_chat_id else None
+        else:
+            for row in db.scalars(select(PortalChat).order_by(PortalChat.updated_at.desc())):
+                o = row.origin or {}
+                if o.get("ref") == item.url and not o.get("annotation_id") and not o.get("quote"):
+                    chat = row
+                    break
+        if part is not None:
+            origin["part"] = part
+        if item.kind == "book":
+            books.want_summary(db, item.id, part)
+        if chat is None:
+            title = item.title if ann is None else (ann.body_md or origin["quote"] or item.title)
+            chat = new_chat(db, title=" ".join(title.split())[:80], origin=origin)
+            if ann is not None:
+                ann.side_chat_id = chat.id
+        else:
+            chat.updated_at = _now()  # on top of the list again
+        return {"chat_id": chat.id}
 
 
 def apply_changes(cfg: Any, device_id: str, ops: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -522,8 +596,15 @@ def apply_changes(cfg: Any, device_id: str, ops: list[dict[str, Any]]) -> list[d
             elif kind == "annotation.delete":
                 with _get_session(cfg.db_dsn) as db:
                     res["deleted"] = _delete(db, op)
+            elif kind == "book.put":
+                card = op.get("card") if isinstance(op.get("card"), dict) else {}
+                books.put_card(cfg, str(op.get("item_id") or ""), card, device_id=device_id)
+            elif kind == "chat.open":
+                res.update(_discuss(cfg, op))
             elif kind == "item.status":
-                library.patch(cfg, str(op.get("item_id") or ""), {"status": op.get("status")})
+                with _get_session(cfg.db_dsn) as db:
+                    item_id = _resolve(db, str(op.get("item_id") or ""))
+                library.patch(cfg, item_id, {"status": op.get("status")})
             elif kind == "item.read_pos":
                 with _get_session(cfg.db_dsn) as db:
                     _read_pos(db, op)

@@ -89,8 +89,27 @@ def clean_anchor(raw: Optional[dict[str, Any]], *, url: str, title: str) -> dict
             "start": max(0, int(raw.get("start") or 0)),
             "end": max(0, int(raw.get("end") or 0)),
         }
+    anchor.update(_place(raw))
     anchor["page"] = {"url": url, "title": (title or "").strip()[:300]}
     return anchor
+
+
+def _place(raw: Any) -> dict[str, Any]:
+    """Where in a book: the part the offsets count from, its name, and for ink
+    on a printed page that page and the spot it is measured from."""
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, Any] = {}
+    if raw.get("part") is not None:
+        out["part"] = max(0, int(raw["part"]))
+    if raw.get("label"):
+        out["label"] = " ".join(str(raw["label"]).split())[:200]
+    if raw.get("pdf_page") is not None:
+        out["pdf_page"] = max(0, int(raw["pdf_page"]))
+        at = [round(float(v), 2) for v in raw.get("pdf_at") or []]
+        if len(at) == 2 and all(abs(v) <= 100_000 for v in at):  # also refuses NaN
+            out["pdf_at"] = at
+    return out
 
 
 def note_view(ann: PortalAnnotation) -> dict[str, Any]:

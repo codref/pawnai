@@ -2,6 +2,7 @@
 // State lives in memory only; a reload starts from the seed data again.
 
 import { MockQuality } from "./mockQuality";
+import { MOCK_BOOK, mockOutline, mockPart } from "./mockBooks";
 import { applyByteRange, silentWav, wavBlob } from "@/lib/wav";
 import { frontFromYaml, frontYaml, noteName, splitHead } from "@/lib/noteText";
 import { MockBrainmap, mockObservationId } from "./mockBrainmap";
@@ -150,6 +151,8 @@ import {
   type SourceSaveResult,
   type LibraryListParams,
   type LibraryLanguages,
+  type BookOutline,
+  type BookPartText,
   type LibraryNote,
   type LibraryPatch,
   type LibraryTagMerge,
@@ -963,6 +966,23 @@ export class MockApi implements PortalApi {
       tags: ["work/acme"],
       color: "pink",
     });
+    const book = { page: { url: MOCK_BOOK, title: "The Tide Tables" } };
+    ann({
+      target_kind: "web",
+      target_ref: MOCK_BOOK,
+      anchor: { exact: "The keeper wrote down every tide", prefix: "Low water ", suffix: ", even those", start: 10, end: 42, part: 0, ...book },
+      body_md: "Compare with the log.",
+      tags: [],
+      color: "yellow",
+    });
+    ann({
+      target_kind: "web",
+      target_ref: MOCK_BOOK,
+      anchor: { exact: "A gauge that is never wrong is a gauge that nobody checks.", prefix: "another matter. ", suffix: "", start: 95, end: 153, part: 1, ...book },
+      body_md: "Why is this a problem?",
+      tags: [],
+      color: "blue",
+    });
     this.publish(["Pawn/Today.md"], "coworker");
     this.seedFoundations();
   }
@@ -1715,6 +1735,13 @@ export class MockApi implements PortalApi {
       mockLibraryItem("lib3", "Why elliptic curves are suddenly in trouble", "Filippo Valsorda", "https://words.filippo.io/nsa-advisory/", [], "unread", { enrich: "failed" }),
       mockLibraryItem("lib4", "Growing tomatoes on a balcony", "Garden Weekly", "https://garden.example/tomatoes", ["gardening"], "unread", { dead: true, days: 45 }),
       mockLibraryItem("lib5", "NSA Urging Rapid Transition to Post-Quantum Cryptography", "Mirror", "https://mirror.example/nsa-pqc", ["pqc"], "unread", {}),
+      {
+        ...mockLibraryItem("lib6", "The Tide Tables", "Harbour Press", MOCK_BOOK, ["fiction"], "unread", {}),
+        kind: "book" as const,
+        author: "Mara Quill",
+        book: { format: "epub", pages: 0, parts: 3, held: 2 },
+        markdown: "",
+      },
       ...mockTracks(),
     ].map((i) => [i.id, i]),
   );
@@ -1813,6 +1840,8 @@ export class MockApi implements PortalApi {
         return i.status !== "archived" && i.kind === "audio" && !i.podcast;
       case "podcasts":
         return i.status !== "archived" && !!i.podcast;
+      case "books":
+        return i.status !== "archived" && i.kind === "book";
       case "archived":
         return i.status === "archived";
       default:
@@ -1845,7 +1874,7 @@ export class MockApi implements PortalApi {
     await sleep(40);
     const all = [...this.library.values()];
     const shelves = Object.fromEntries(
-      ["all", "intake", "untagged", "duplicates", "dead", "stale", "listen", "music", "podcasts", "archived"].map((s) => [s, all.filter((i) => this.libShelf(i, s)).length]),
+      ["all", "intake", "untagged", "duplicates", "dead", "stale", "listen", "music", "podcasts", "books", "archived"].map((s) => [s, all.filter((i) => this.libShelf(i, s)).length]),
     ) as LibraryCounts["shelves"];
     const tags = new Map<string, number>();
     for (const i of all) if (i.status !== "archived") for (const t of i.tags) tags.set(t, (tags.get(t) ?? 0) + 1);
@@ -1890,6 +1919,16 @@ export class MockApi implements PortalApi {
     const item = this.library.get(id);
     if (!item) throw new HttpError(404, "no library item");
     return { ...item };
+  }
+
+  async bookOutline(id: string): Promise<BookOutline> {
+    await sleep(60);
+    return mockOutline(id, this.annotations);
+  }
+
+  async bookPart(_id: string, part: number): Promise<BookPartText> {
+    await sleep(60);
+    return mockPart(part);
   }
 
   async libraryPatch(id: string, body: LibraryPatch): Promise<LibraryItem> {

@@ -32,6 +32,8 @@ import { useBoardsStore } from "@/stores/boards";
 import { openBrainmap } from "@/router";
 import { TASK_PROMPT } from "@/lib/actions";
 import { webQuoteDraft } from "@/lib/quoteDraft";
+import { isBook, openBook } from "@/lib/books";
+import { openPreview } from "@/lib/linkPreview";
 import { parseArchiveCommand } from "@/lib/archive";
 import { parseFlagCommand, systemIssueId } from "@/lib/flag";
 import FaultCard from "@/components/FaultCard.vue";
@@ -781,6 +783,8 @@ function openOrigin(): void {
   } else if (o.kind === "file") openFile(o.ref);
   else if (o.kind === "clip") openClip(o.ref);
   else if (o.kind === "chat") openChat(o.ref);
+  else if (isBook(o.ref)) return void openBook(o.ref, { part: o.part, mark: o.annotation_id });
+  else if (o.kind === "web") openPreview(o.ref);
   else if (o.kind === "item" || o.kind === "item_task") openBrainmap("items", `item:${o.ref}`);
   // Asked from an annotation: jump to its highlight too.
   if (o.annotation_id) annotations.requestFocus(o.annotation_id);
@@ -973,7 +977,7 @@ onBeforeUnmount(() => {
           {{ origin.promoted ? "From" : origin.kind === "item_task" ? "Task from" : "Asked about" }}
         </span>
         <span class="col ellipsis-1 text-caption origin-quote cursor-pointer" @click="openOrigin">
-          {{ origin.quote ? `“${origin.quote}”` : origin.ref }}
+          {{ origin.quote ? `“${origin.quote}”` : isBook(origin.ref) ? origin.title || chat?.title || "a book" : origin.ref }}
           <q-tooltip>Open the source</q-tooltip>
         </span>
         <q-btn v-if="!origin.promoted" flat dense no-caps size="sm" icon="upgrade" label="Promote" @click="promote">

@@ -10,6 +10,10 @@ export interface TextAnchor {
   suffix: string;
   start: number;
   end: number;
+  /** In a book: the part the offsets count from (docs/READER.md). */
+  part?: number;
+  /** In a book: ink on this printed page, not on a passage. */
+  pdf_page?: number;
 }
 
 export type LocateHow = "exact" | "normalized" | "context" | "hint";

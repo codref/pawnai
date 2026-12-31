@@ -3,6 +3,7 @@
 
 import type { WebNote } from "@/api/types";
 import { parseIso } from "@/lib/time";
+import { isBook } from "@/lib/bookRef";
 
 export interface WebNotePage {
   /** Canonical URL: the group key. */
@@ -17,6 +18,7 @@ export interface WebNotePage {
 }
 
 export function hostOf(url: string): string {
+  if (isBook(url)) return "book on the e-reader";
   try {
     return new URL(url).host.replace(/^www\./, "");
   } catch {
@@ -49,7 +51,8 @@ export function groupByPage(notes: WebNote[]): WebNotePage[] {
   const out = [...pages.values()];
   for (const p of out) {
     if (!p.title) p.title = p.host;
-    p.notes.sort((a, b) => (a.anchor?.start ?? 0) - (b.anchor?.start ?? 0) || time(a) - time(b));
+    // In a book the offsets count from the start of each part.
+    p.notes.sort((a, b) => (a.anchor?.part ?? 0) - (b.anchor?.part ?? 0) || (a.anchor?.start ?? 0) - (b.anchor?.start ?? 0) || time(a) - time(b));
   }
   return out.sort((a, b) => b.latest - a.latest);
 }
