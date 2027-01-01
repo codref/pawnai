@@ -59,7 +59,11 @@ def build_args(ns: argparse.Namespace) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     from pawn_server.core import device_commands  # noqa: PLC0415
-    from pawn_server.core.browser.routing import pick_browser, resolve_tab  # noqa: PLC0415
+    from pawn_server.core.browser.routing import (  # noqa: PLC0415
+        command_timeout_s,
+        pick_browser,
+        resolve_tab,
+    )
 
     parser = argparse.ArgumentParser(prog="browser_act", description="Act in a browser tab.")
     parser.add_argument(
@@ -97,12 +101,13 @@ def main(argv: list[str] | None = None) -> int:
         tool_args["tab"] = resolve_tab(cfg, ns.tab, ns.conversation)
         if not tool_args["tab"]:
             return fail("browser_act needs --tab")
+        device = pick_browser(cfg, ns.device or "", "browse_act", tool_args.get("tab"))
         view = device_commands.run_command(
             cfg.db_dsn,
             "browse_act",
             tool_args,
-            device=pick_browser(cfg, ns.device or "", "browse_act", tool_args.get("tab")),
-            timeout_s=float(cfg.browse.command_timeout_s),
+            device=device,
+            timeout_s=command_timeout_s(cfg, device),
             fresh_s=float(cfg.devices.presence_fresh_s),
         )
         print_out(device_commands.describe(view))

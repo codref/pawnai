@@ -2,6 +2,9 @@ import { reactive } from "vue";
 import { createRouter, createWebHashHistory, type RouteLocationRaw } from "vue-router";
 import { useTabsStore, tabId, TOOL_REF, type OpenOpts, type Tab, type TabKind } from "@/stores/tabs";
 import { useComposerStore } from "@/stores/composer";
+import type { BrowserProfile } from "@/api/types";
+import { loginUrl } from "@/lib/browserLive";
+import { isOnion } from "@/lib/onion";
 
 // Hash history: pawn-server serves dist/ with StaticFiles, which has no SPA
 // fallback for deep paths. The center area is a tab strip (stores/tabs.ts);
@@ -49,8 +52,24 @@ export const dropsRoute = reactive<{ date: string }>({ date: "" });
 
 /** Selected speaker inside the Speakers tool tab (`?id=`). */
 export const speakersRoute = reactive<{ id: string }>({ id: "" });
-/** Browser tool tab: a page to open (`?url=`); `seq` changes on every request. */
-export const browserRoute = reactive<{ url: string; seq: number }>({ url: "", seq: 0 });
+/** Browser tool tab: a page to open (`?url=`) and in which browser
+ * (`?profile=tor`; onion sites always go to Tor, "" keeps the one shown);
+ * `shared` asks for the profile Pawn uses, so a login made there is kept;
+ * `seq` changes on every request. */
+export const browserRoute = reactive<{ url: string; profile: BrowserProfile | ""; shared: boolean; seq: number }>({
+  url: "",
+  profile: "",
+  shared: false,
+  seq: 0,
+});
+
+function requestBrowser(url: string, profile: string, shared = false): void {
+  if (!url && !profile) return;
+  browserRoute.url = url;
+  browserRoute.profile = isOnion(url) ? "tor" : profile === "tor" ? "tor" : url || profile ? "server" : "";
+  browserRoute.shared = shared;
+  browserRoute.seq += 1;
+}
 
 /** Selected pulse inside the Pulses tool tab (`?id=`). */
 export const pulsesRoute = reactive<{ id: string }>({ id: "" });
@@ -211,11 +230,9 @@ router.afterEach((to) => {
     } else if (to.name === "drops") {
       dropsRoute.date = queryString(to.query.date);
     } else if (to.name === "browser") {
-      const url = queryString(to.query.url);
-      if (url) {
-        browserRoute.url = url;
-        browserRoute.seq += 1;
-      }
+      requestBrowser(queryString(to.query.url), queryString(to.query.profile));
+      // Used once; an onion address should not stay in your browser's history.
+      if (to.query.url) void router.replace({ name: "browser" });
     }
     const kind = to.name as TabKind;
     if (tabs.activeId !== tabId(kind, TOOL_REF)) tabs.open(kind, TOOL_REF, { pin: true });
@@ -333,12 +350,17 @@ export function openAssistants(opts: OpenOptions = {}): void {
   void router.push(routeFor(tab));
 }
 
-/** Browser tool tab: the server browser live (log it into sites). *url* opens that page. */
-export function openBrowser(url = "", opts: OpenOptions = {}): void {
-  if (url) {
-    browserRoute.url = url;
-    browserRoute.seq += 1;
-  }
+/** An Item that needs you to sign in: in the profile Pawn uses, or the login is lost. */
+export function openLogin(item: { payload?: Record<string, unknown> | null }): void {
+  const url = loginUrl(item);
+  const tor = isOnion(url) || isOnion(String(item.payload?.url ?? ""));
+  openBrowser(url, { profile: tor ? "tor" : "server", shared: true });
+}
+
+/** Browser tool tab: the server's browsers live. *url* opens that page, an
+ * onion one in the Tor browser. */
+export function openBrowser(url = "", { profile = "", shared = false, ...opts }: OpenOptions & { profile?: BrowserProfile | ""; shared?: boolean } = {}): void {
+  requestBrowser(url, profile, shared);
   const tab = useTabsStore().open("browser", TOOL_REF, { ...opts, pin: true });
   void router.push(routeFor(tab));
 }

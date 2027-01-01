@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import os
 import re
 import uuid
 from typing import Any, Callable, Optional
@@ -187,6 +188,87 @@ def put_card(
         _tally(db, row)
         _write_card(cfg, db, row, store)
         return library.item_view(row)
+
+
+MIME = {"epub": "application/epub+zip", "pdf": "application/pdf"}
+
+
+def file_folder(cfg: Any) -> str:
+    """Where book files saved from the Browser tab live. No index reads it."""
+    return f"{library.library_dir(cfg)}/books/"
+
+
+def file_key(row: LibraryItem) -> str:
+    return str(((row.media_meta or {}).get("book") or {}).get("file") or "")
+
+
+def add_file(
+    cfg: Any,
+    path: str,
+    *,
+    fmt: str,
+    digest: str,
+    filename: str,
+    meta: Optional[dict[str, Any]] = None,
+    origin: Optional[dict[str, Any]] = None,
+    store: Any = None,
+) -> tuple[dict[str, Any], bool]:
+    """Keep a book *file* in the Library: ``(item, created)``.
+
+    The id is the file's hash, the same the e-reader uses, so a book that is
+    already on the reader gets its file instead of a second entry. The text is
+    not read: chapters still come from the reader.
+    """
+    if fmt not in FORMATS:
+        raise LibraryError(f"format must be one of {', '.join(FORMATS)}")
+    ref = f"book:{digest[:32]}"
+    if not is_ref(ref):
+        raise LibraryError("not a file hash")
+    meta = meta or {}
+    size = os.path.getsize(path)
+    store = store or library._store(cfg)
+    now = library._now()
+    with _get_session(cfg.db_dsn) as db:
+        row = db.query(LibraryItem).filter(LibraryItem.url == ref).with_for_update().one_or_none()
+        created = row is None
+        if row is None:
+            stem = filename.rsplit(".", 1)[0].replace("_", " ")
+            title = _text(meta.get("title"), 300) or _text(stem, 300) or "Untitled book"
+            row = LibraryItem(
+                id=uuid.uuid4().hex[:12],
+                url=ref,
+                source_url=ref,
+                kind=KIND,
+                title=title,
+                author=_text(meta.get("author"), 300) or None,
+                site=_text(meta.get("publisher"), 300) or None,
+                published=_text(meta.get("published"), 40) or None,
+                lang=_text(meta.get("lang"), 16) or None,
+                note_path=library._note_key(cfg, title, now, store),
+                status="unread",
+                tags=[],
+                saved_at=now,
+                triaged_at=now,
+                origin=dict(origin or {}),
+                # There is no text to summarise until the e-reader sends it.
+                enrich_status="done",
+                narration_status="none",
+                position=0.0,
+                word_count=0,
+                media_meta={"book": {"format": fmt, "pages": _int(meta.get("pages")) or 0}},
+            )
+            db.add(row)
+        book = dict((row.media_meta or {}).get("book") or {})
+        if not book.get("file"):
+            key = f"{file_folder(cfg)}{row.id}.{fmt}"
+            store.write_file(key, path, content_type=MIME[fmt])
+            book.update(file=key, filename=filename, bytes=size)
+            row.media_meta = {**(row.media_meta or {}), "book": book}
+            library._log(row, f"[download] {filename} · {size // 1024} kB")
+        row.updated_at = now
+        db.flush()
+        _write_card(cfg, db, row, store)
+        return library.item_view(row), created
 
 
 def _tally(db: Any, row: LibraryItem) -> bool:
@@ -456,7 +538,12 @@ def header(row: LibraryItem) -> str:
         lines.append(f"- Publisher: {row.site}")
     kind = str(book.get("format") or "").upper()
     lines.append(f"- Format: {kind}" + (f", {book['pages']} pages" if book.get("pages") else ""))
-    lines.append("- The file is on the e-reader. Pawn has the text and reads it when asked.")
+    if key := file_key(row):
+        lines.append(f"- File: [[{key}]]")
+    if book.get("parts"):
+        lines.append("- The book is on the e-reader. Pawn has the text and reads it when asked.")
+    else:
+        lines.append("- Pawn has not read the text: that comes from the e-reader.")
     return "\n".join(lines)
 
 
@@ -786,6 +873,8 @@ def digest_for_enrich(cfg: Any, item_id: str) -> str:
     """What tags and the summary of the whole book are made from."""
     with _get_session(cfg.db_dsn) as db:
         row, parts = _load(db, item_id)
+        if not parts:
+            raise LibraryError("Pawn has not read this book: its text comes from the e-reader")
         lines = ["This is a book. Its contents:", _contents_text(row, parts, 3_000), ""]
         told = [f"{_name(p)}: {p.summary}" for p in parts if p.summary]
         if told:

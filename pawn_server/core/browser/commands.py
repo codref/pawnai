@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from typing import Any, Callable, Protocol
 
 #: Tab group shown in the browser for Pawn's tabs.
@@ -164,6 +165,21 @@ def clean_links(raw: Any, limit: int = MAX_LINKS) -> list[list[str]]:
 def _open_tab(
     browser: Caller, args: dict[str, Any], *, read_only: bool, timeout: float
 ) -> dict[str, Any]:
+    """Open a tab. Over Tor (``retry_open``) a load that fails early gets a second
+    try: the first contact with an onion site often breaks on a stale circuit."""
+    started = time.monotonic()
+    try:
+        return _open_tab_once(browser, args, read_only=read_only, timeout=timeout)
+    except Exception:
+        left = timeout - (time.monotonic() - started)
+        if not getattr(browser, "retry_open", False) or left < timeout / 2:
+            raise
+        return _open_tab_once(browser, args, read_only=read_only, timeout=left)
+
+
+def _open_tab_once(
+    browser: Caller, args: dict[str, Any], *, read_only: bool, timeout: float
+) -> dict[str, Any]:
     try:
         nav = browser.call(
             "navigate",
@@ -173,7 +189,7 @@ def _open_tab(
                 "allowedOrigins": list(args.get("allowed_origins") or []),
                 "group": TAB_GROUP,
                 "waitUntil": "load",
-                "timeout": int(min(timeout, 30.0) * 1000),
+                "timeout": int(max(timeout - 1.0, 1.0) * 1000),
             },
             timeout=timeout,
         )
@@ -217,6 +233,26 @@ def _snapshot(
     return {"outline": True, **_clip(out if isinstance(out, str) else str(out), limit)}
 
 
+#: How long a freshly opened page over Tor may stay blank before it is read as is.
+SETTLE_S = 10.0
+_BLANK = ("", "(the page has nothing to show)")
+
+
+def _when_drawn(browser: Caller, read: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+    """Read a page that was just opened. Over Tor many pages draw themselves
+    with scripts that arrive after ``load``: read again while it is blank."""
+    result = read()
+    deadline = time.monotonic() + SETTLE_S
+    while (
+        getattr(browser, "retry_open", False)
+        and str(result.get("text") or "").strip() in _BLANK
+        and time.monotonic() < deadline
+    ):
+        time.sleep(0.5)
+        result = read()
+    return result
+
+
 def run_browse_read(
     browser: Caller, args: dict[str, Any], *, max_chars: int = 12000, timeout: float = 35.0
 ) -> dict[str, Any]:
@@ -233,8 +269,12 @@ def run_browse_read(
             **_nav_fields(nav),
         }
         if args.get("text", True):
+            html = bool(args.get("html"))
             result.update(
-                _page_text(browser, nav["tab"], limit, timeout, html=bool(args.get("html")))
+                _when_drawn(
+                    browser,
+                    lambda: _page_text(browser, nav["tab"], limit, timeout, html=html),
+                )
             )
         return result
     if op == "text":
@@ -319,7 +359,11 @@ def run_browse_act(
         result["done"] = _short(out)
     after = args.get("after", "snapshot")
     if after == "snapshot":
-        result.update(_snapshot(browser, tab, limit, timeout, controls=True))
+
+        def outline() -> dict[str, Any]:
+            return _snapshot(browser, tab, limit, timeout, controls=True)
+
+        result.update(_when_drawn(browser, outline) if op == "open" else outline())
     elif after == "text":
         result.update(_page_text(browser, tab, limit, timeout))
     return result
@@ -397,7 +441,7 @@ def run_browse_run(
         browser,
         {"url": recipe.start_url, "allowed_origins": origins},
         read_only=recipe.read_only,
-        timeout=min(budget, 30.0),
+        timeout=min(budget, max(timeout, 30.0)),
     )
     tab = nav["tab"]
     wall = login_wall(recipe.start_url, nav)

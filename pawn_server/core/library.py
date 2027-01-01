@@ -381,7 +381,7 @@ def item_view(row: LibraryItem) -> dict[str, Any]:
         "book": {
             k: v
             for k, v in ((row.media_meta or {}).get("book") or {}).items()
-            if k in ("format", "pages", "parts", "held")
+            if k in ("format", "pages", "parts", "held", "file", "bytes")
         }
         or None,
         "cover": bool((row.media_meta or {}).get("cover")),
@@ -1060,7 +1060,9 @@ def delete(cfg: Any, ids: list[str], *, confirm: bool) -> int:
             row = db.get(LibraryItem, item_id)
             if row is None:
                 continue
-            for key in (row.note_path, row.audio_path, (row.media_meta or {}).get("cover")):
+            meta = row.media_meta or {}
+            held = (meta.get("book") or {}).get("file")
+            for key in (row.note_path, row.audio_path, meta.get("cover"), held):
                 if key:
                     try:
                         store.delete(key)
@@ -1638,6 +1640,7 @@ def check_links(
     """Re-fetch saved URLs: ``dead`` (4xx/5xx or unreachable), ``moved``
     (redirects to another page), ``changed`` (the article text changed a
     lot), else ``ok``."""
+    from pawn_core.onion import is_onion_url  # noqa: PLC0415
     from pawn_server.core import link_preview as lp  # noqa: PLC0415
     from pawn_server.core.reader import canonical_url, extract_article  # noqa: PLC0415
 
@@ -1645,7 +1648,13 @@ def check_links(
     with _get_session(cfg.db_dsn) as db:
         q = db.query(LibraryItem)
         rows = [
-            r for r in q.all() if (ids is None or r.id in ids) and r.kind not in ("audio", "book")
+            r
+            for r in q.all()
+            if (ids is None or r.id in ids) and r.kind not in ("audio", "book")
+            # Onion sites are only reachable over Tor, and come and go.
+            and not is_onion_url(r.source_url or r.url)
+            # Read over Tor: asking the site from here would give the user away.
+            and (r.origin or {}).get("via") != "tor"
         ]
         targets = [(r.id, r.source_url or r.url, r.content_hash, r.url) for r in rows]
     tally: Counter[str] = Counter()

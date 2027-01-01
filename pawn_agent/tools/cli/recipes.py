@@ -27,15 +27,19 @@ from urllib.parse import urlparse
 
 from pawn_agent.tools.cli._boot import fail, load_agent_config, print_out
 
-
 #: A list dry run below this gets a hint about feeds that load on scroll.
 _FEW_ENTRIES = 8
 
 
 def _dry_run(cfg: Any, recipe: Any, device: str) -> dict[str, Any]:
     from pawn_server.core import device_commands  # noqa: PLC0415
-    from pawn_server.core.browser.routing import resolve_browser  # noqa: PLC0415
+    from pawn_server.core.browser.routing import (  # noqa: PLC0415
+        command_timeout_s,
+        resolve_browser,
+    )
 
+    target = resolve_browser(cfg, device, "browse_run", recipe.start_url)
+    budget = command_timeout_s(cfg, target)
     return device_commands.run_command(
         cfg.db_dsn,
         "browse_run",
@@ -43,16 +47,17 @@ def _dry_run(cfg: Any, recipe: Any, device: str) -> dict[str, Any]:
             "recipe": recipe.slug,
             "sha256": recipe.sha256,
             "dry_run": True,
-            "timeout_s": int(cfg.browse.command_timeout_s) - 5,
+            "timeout_s": int(budget) - 5,
         },
-        device=resolve_browser(cfg, device, "browse_run"),
-        timeout_s=float(cfg.browse.command_timeout_s) + 10,
+        device=target,
+        timeout_s=budget + 10,
         fresh_s=float(cfg.devices.presence_fresh_s),
     )
 
 
 def _propose(cfg: Any, ns: argparse.Namespace) -> int:
     from pawn_agent.tools.cli._content import read_content_file  # noqa: PLC0415
+    from pawn_core.onion import with_scheme  # noqa: PLC0415
     from pawn_core.vault_config import vault_store_from_config  # noqa: PLC0415
     from pawn_server.core import device_commands  # noqa: PLC0415
     from pawn_server.core.browser import recipes  # noqa: PLC0415
@@ -60,7 +65,7 @@ def _propose(cfg: Any, ns: argparse.Namespace) -> int:
     if not ns.name or not ns.start_url:
         return fail("recipe_propose needs --name and --start-url")
     script = read_content_file(ns.script_file) if ns.script_file else (ns.script or "")
-    start_url = ns.start_url if "://" in ns.start_url else "https://" + ns.start_url
+    start_url = with_scheme(ns.start_url)
     host = urlparse(start_url).hostname or ""
     if not host or not start_url.startswith(("http://", "https://")):
         return fail("--start-url must be an http(s) URL")
@@ -198,11 +203,7 @@ def _pulse(cfg: Any, ns: argparse.Namespace) -> int:
         f"{'read-only' if recipe.read_only else 'can click and type'}).",
     )
     where = f"approve {item['short_id']} in the inbox, or " if item else ""
-    verb = (
-        "Updated the waiting proposal (no new pulse) for"
-        if view.get("replaced")
-        else "Proposed"
-    )
+    verb = "Updated the waiting proposal (no new pulse) for" if view.get("replaced") else "Proposed"
     print_out(
         f"{verb} pulse {view['id']} ({view['name']}): {view['schedule']}, alert on {cond}. "
         f"It does not run until the user approves it: {where}"

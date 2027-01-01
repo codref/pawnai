@@ -41,6 +41,13 @@ class FakeCdp:
 
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
+        self.contexts = 0
+        self.html = "<html><body><p>hello</p></body></html>"
+        self.mime = "text/html"
+        self.frame: dict[str, str] = {}
+        #: What the site answers when a file shown in the tab is fetched again.
+        self.answers: list[dict[str, Any]] = []
+        self.file_headers: list[dict[str, str]] = []
         self.targets: dict[str, dict[str, Any]] = {
             "T1": {"targetId": "T1", "type": "page", "url": "https://a.example/", "title": "A"},
             "X": {
@@ -112,9 +119,37 @@ class FakeCdp:
                 },
             }
             return {}, [frame]
+        if method == "Target.getTargetInfo":
+            return {"targetInfo": self.targets.get(params["targetId"], {})}, []
+        if method == "Page.getResourceTree":
+            return {"frameTree": {"frame": {"mimeType": self.mime, **self.frame}}}, []
+        if method == "Page.navigate" and self.mime != "text/html":
+            tid = str(session)[2:]
+            answer = {"frameId": tid, "responseHeaders": self.file_headers}
+            return {}, [
+                {
+                    "method": "Fetch.requestPaused",
+                    "sessionId": session,
+                    "params": {**answer, **step},
+                }
+                for step in self.answers
+            ]
+        if method == "Target.createBrowserContext":
+            self.contexts += 1
+            return {"browserContextId": f"C{self.contexts}"}, []
+        if method == "DOM.getDocument":
+            return {"root": {"nodeId": 1}}, []
+        if method == "DOM.getOuterHTML":
+            return {"outerHTML": self.html}, []
         if method == "Target.createTarget":
             tid = f"T{len(self.targets) + 1}"
-            info = {"targetId": tid, "type": "page", "url": params["url"], "title": ""}
+            info = {
+                "targetId": tid,
+                "type": "page",
+                "url": params["url"],
+                "title": "",
+                "browserContextId": params.get("browserContextId") or "default",
+            }
             self.targets[tid] = info
             return {"targetId": tid}, [
                 {"method": "Target.targetCreated", "params": {"targetInfo": info}}
@@ -128,6 +163,16 @@ class FakeCdp:
 
     def methods(self, name: str) -> list[dict[str, Any]]:
         return [c for c in self.calls if c["method"] == name]
+
+    def push(self, method: str, params: dict[str, Any], session: str = "") -> None:
+        """Send an event to the viewer, as Chromium would."""
+        msg = {"method": method, "params": params, **({"sessionId": session} if session else {})}
+
+        async def out() -> None:
+            for ws in list(self.conns):
+                await ws.send(json.dumps(msg))
+
+        asyncio.run_coroutine_threadsafe(out(), self.loop).result(5)
 
     def drop_connections(self) -> None:
         async def close_all() -> None:
@@ -319,6 +364,21 @@ def test_start_url_opens_a_tab_there(tmp_path: Path, cdp: FakeCdp) -> None:
         _until(ws, "frame")
         created = cdp.methods("Target.createTarget")
         assert created[0]["params"]["url"] == "https://teams.example/"
+        ws.send_json({"type": "bye"})
+        _until(ws, "ended")
+
+
+def test_title_that_comes_late_reaches_the_tab(tmp_path: Path, cdp: FakeCdp) -> None:
+    cfg = _cfg(tmp_path)
+    live.write_port(_ready(cfg), port=cdp.port, ws_url=cdp.url, pid=1)
+    with TestClient(_app(cfg)).websocket_connect("/v1/portal/browser/live") as ws:
+        ws.send_json({"type": "auth", "token": TOKEN})
+        _until(ws, "frame")
+        tid = next(iter(cdp.targets))
+        cdp.targets[tid] = {**cdp.targets[tid], "title": "Drawn by a script"}
+        cdp.push("Page.frameStoppedLoading", {"frameId": tid}, session=f"S-{tid}")
+        assert _until(ws, "loading")["on"] is False
+        assert "Drawn by a script" in [t["title"] for t in _until(ws, "tabs")["tabs"]]
         ws.send_json({"type": "bye"})
         _until(ws, "ended")
 

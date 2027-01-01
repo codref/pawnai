@@ -11,6 +11,7 @@ import { computed, ref, watch } from "vue";
 import { api, type Chat, type LibraryItem, type LinkPreview, type LinkRead } from "@/api";
 import { errorText } from "@/lib/errors";
 import { hostOf, takeCarried, type PreviewCarry } from "@/lib/linkPreview";
+import { isOnion } from "@/lib/onion";
 import { initialMode, readerPrefs, stepSize, type ReaderMode } from "@/lib/reader";
 import { pageChat } from "@/lib/pageChat";
 import ReaderView from "./ReaderView.vue";
@@ -257,6 +258,7 @@ defineExpose({ setMode, retry, ask, carry });
           :links="reader?.links"
           :web-refs="webRefs"
           :loading="reading"
+          :loading-text="isOnion(url) ? 'Opening over Tor. This can take a minute…' : undefined"
           :error="readError"
           @navigate="(u) => emit('navigate', u)"
           @retry="retry"
@@ -304,12 +306,12 @@ defineExpose({ setMode, retry, ask, carry });
               <div v-if="info?.description" class="q-mt-sm">{{ info.description }}</div>
               <div class="q-mt-md text-caption text-muted">
                 <q-icon name="info" size="14px" />
-                {{ failed || info?.error || (info?.reason ? `Can't show it here: ${info.reason}.` : "Can't show it here.") }}
+                {{ failed || info?.error || (info?.onion ? "An onion site: your own browser cannot open it, Pawn's Tor browser can." : "") || (info?.reason ? `Can't show it here: ${info.reason}.` : "Can't show it here.") }}
               </div>
             </q-card-section>
             <q-card-actions align="right">
               <q-btn flat no-caps icon="chrome_reader_mode" label="Reader" @click="setMode('reader')" />
-              <q-btn unelevated color="primary" no-caps icon="open_in_new" label="Open in browser" @click="emit('open-in-browser')" />
+              <q-btn unelevated color="primary" no-caps icon="open_in_new" :label="info?.onion ? 'Open in the Tor browser' : 'Open in browser'" @click="emit('open-in-browser')" />
             </q-card-actions>
           </q-card>
         </div>

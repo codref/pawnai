@@ -1,4 +1,9 @@
-"""Filesystem layout of the server browser (``browse.server.dir``)."""
+"""Filesystem layout of the server browsers (``browse.server.dir``, ``browse.tor.dir``).
+
+There are two *profiles*: ``server`` (the clear web) and ``tor``. The Tor one
+has its own Chromium profile, relay pairing and logs, and uses the Browse,
+Chromium and extension installed for the first (``shared``).
+"""
 
 from __future__ import annotations
 
@@ -14,23 +19,46 @@ EXTENSION_ID = "mfnicocicmmlkpjnaffgihfjhdgjkdjg"
 BROWSE_PACKAGE = "@opencode/browse"
 
 
+SERVER = "server"
+TOR = "tor"
+PROFILES = (SERVER, TOR)
+
+
+def profile_settings(cfg: Any, profile: str = SERVER) -> Any:
+    """``browse.server`` or ``browse.tor``."""
+    return cfg.browse.tor if profile == TOR else cfg.browse.server
+
+
+def _root(cfg: Any, profile: str) -> Path:
+    raw = str(getattr(profile_settings(cfg, profile), "dir", "") or "").strip()
+    if raw:
+        return Path(raw).expanduser().resolve()
+    from pawn_agent.utils.config import state_dir_of  # noqa: PLC0415
+
+    return state_dir_of(cfg) / ("browser-tor" if profile == TOR else "browser")
+
+
 @dataclass(frozen=True)
 class BrowserPaths:
     root: Path
+    profile_name: str = SERVER
+    #: Where Browse, Chromium and the extension are installed; None → *root*.
+    shared: Optional[Path] = None
 
     @classmethod
-    def from_cfg(cls, cfg: Any) -> "BrowserPaths":
-        raw = str(getattr(cfg.browse.server, "dir", "") or "").strip()
-        if raw:
-            return cls(Path(raw).expanduser().resolve())
-        from pawn_agent.utils.config import state_dir_of  # noqa: PLC0415
+    def from_cfg(cls, cfg: Any, profile: str = SERVER) -> "BrowserPaths":
+        if profile == TOR:
+            return cls(_root(cfg, TOR), TOR, _root(cfg, SERVER))
+        return cls(_root(cfg, SERVER))
 
-        return cls(state_dir_of(cfg) / "browser")
+    @property
+    def install_root(self) -> Path:
+        return self.shared or self.root
 
     # ── Browse ────────────────────────────────────────────────────────────
     @property
     def npm_dir(self) -> Path:
-        return self.root / "browse-npm"
+        return self.install_root / "browse-npm"
 
     @property
     def browse_bin(self) -> Path:
@@ -44,7 +72,7 @@ class BrowserPaths:
     # ── Chromium ──────────────────────────────────────────────────────────
     @property
     def chrome_dir(self) -> Path:
-        return self.root / "chrome"
+        return self.install_root / "chrome"
 
     @property
     def chrome_bin(self) -> Path:
@@ -57,11 +85,26 @@ class BrowserPaths:
     # ── Extension ─────────────────────────────────────────────────────────
     @property
     def crx(self) -> Path:
-        return self.root / "extension.crx"
+        return self.install_root / "extension.crx"
 
     @property
     def extension(self) -> Path:
-        return self.root / "extension"
+        return self.install_root / "extension"
+
+    # ── Tor (profile ``tor`` only) ────────────────────────────────────────
+    @property
+    def tor_dir(self) -> Path:
+        """The unpacked Tor Expert Bundle."""
+        return self.root / "tor"
+
+    @property
+    def tor_bin(self) -> Path:
+        return self.tor_dir / "tor" / "tor"
+
+    @property
+    def tor_data(self) -> Path:
+        """Tor's ``DataDirectory``: guards, descriptors, control cookie."""
+        return self.root / "tor-data"
 
     # ── Runtime ───────────────────────────────────────────────────────────
     @property
@@ -96,6 +139,9 @@ class BrowserPaths:
             return "Chromium is not installed"
         if not (self.extension / "manifest.json").is_file():
             return "the Browse extension is not installed"
-        if not self.read_state().get("paired"):
+        state = self.read_state()
+        if self.profile_name == TOR and not (self.tor_bin.is_file() or state.get("external_tor")):
+            return "Tor is not installed"
+        if not state.get("paired"):
             return "the browser is not paired with the relay"
         return None

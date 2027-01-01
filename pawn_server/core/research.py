@@ -22,6 +22,7 @@ from sqlalchemy import select
 from pawn_agent.core.agent_runner import run_agent_turn
 from pawn_agent.core.sallm_registry import SallmSessionRegistry
 from pawn_agent.utils.db import DeviceCommand, _get_session
+from pawn_core.onion import with_scheme
 from pawn_core.vault import VaultNotFound, normalize_vault_key
 from pawn_core.vault_config import vault_store_from_config
 
@@ -42,7 +43,7 @@ def split_request(text: str) -> tuple[str, Optional[str]]:
     text = (text or "").strip()
     first, _, rest = text.partition(" ")
     if _URL_RE.fullmatch(first) or re.fullmatch(r"[\w-]+(\.[\w-]+)+(/\S*)?", first):
-        url = first if "://" in first else "https://" + first
+        url = with_scheme(first)
         return (rest.strip() or "Read this page and brief me on what it says."), url
     return text, None
 

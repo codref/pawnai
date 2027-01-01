@@ -17,6 +17,7 @@ import subprocess
 import time
 from typing import Any, Optional
 
+from pawn_server.core.browser.downloads import refuse_by_default
 from pawn_server.core.browser.paths import BrowserPaths
 
 logger = logging.getLogger(__name__)
@@ -129,12 +130,27 @@ class BrowserRuntime:
                 f"--remote-debugging-port={debug_port}",
                 "--remote-debugging-address=127.0.0.1",
             ]
+        argv += self.network_args()
         argv += [str(a) for a in (getattr(self.cfg, "chrome_args", None) or [])]
         argv.append("about:blank")
         return argv
 
+    def network_args(self) -> list[str]:
+        """An onion name must not reach a DNS server: this browser has no Tor."""
+        return ["--host-resolver-rules=MAP *.onion ~NOTFOUND"]
+
     # ── Processes ─────────────────────────────────────────────────────────
-    def _spawn(self, argv: list[str], log_name: str) -> subprocess.Popen:
+    def prepare(self) -> bool:
+        """Start what Chromium needs first (Tor); False when it is not ready."""
+        return True
+
+    def close(self) -> None:
+        """Stop for good (:meth:`stop` may keep helpers for a restart)."""
+        self.stop()
+
+    def _spawn(
+        self, argv: list[str], log_name: str, env: Optional[dict[str, str]] = None
+    ) -> subprocess.Popen:
         self.paths.logs.mkdir(parents=True, exist_ok=True)
         log = open(self.paths.logs / log_name, "ab")  # noqa: SIM115 — owned by the child
         try:
@@ -143,7 +159,7 @@ class BrowserRuntime:
                 stdin=subprocess.DEVNULL,
                 stdout=log,
                 stderr=subprocess.STDOUT,
-                env=self.env(),
+                env=env or self.env(),
                 start_new_session=True,
             )
         finally:
@@ -158,6 +174,7 @@ class BrowserRuntime:
         """Start Chromium; without *debug_port* it uses :attr:`debug_port`."""
         if self.chrome is not None and self.chrome.poll() is None:
             return
+        refuse_by_default(self.paths)
         port = debug_port if debug_port is not None else self.debug_port
         self.chrome = self._spawn(self.chrome_argv(debug_port=port), "chrome.log")
 

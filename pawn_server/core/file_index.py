@@ -30,8 +30,8 @@ from pawn_core.vault import (
     VaultStat,
     VaultStore,
     is_encrypted_key,
-    is_self_key,
     is_obsidian_meta,
+    is_self_key,
     normalize_vault_key,
     parse_frontmatter,
 )
@@ -184,12 +184,24 @@ def _max_bytes(cfg: Any) -> int:
     return int(getattr(getattr(cfg, "portal", None), "index_max_bytes", 25_000_000))
 
 
+def _kept_out(cfg: Any) -> str:
+    """Folder of the Library's book files: a book's text stays out of search."""
+    if getattr(cfg, "library", None) is None:
+        return ""
+    from pawn_server.core.books import file_folder  # noqa: PLC0415
+
+    return file_folder(cfg)
+
+
 def index_stats(cfg: Any, store: VaultStore, stats: Iterable[VaultStat]) -> int:
     """(Re)index the given objects; returns how many rows were written."""
     count = 0
+    books = _kept_out(cfg)
     for stat in stats:
         key = normalize_vault_key(stat.key)
         if not indexable_key(key) or is_self_key(key, store.agent_root):
+            continue
+        if books and key.startswith(books):
             continue
         kind = file_kind(key)
         if stat.size > _max_bytes(cfg) or kind in ("audio", "other"):
@@ -274,8 +286,13 @@ def reconcile(cfg: Any, store: Optional[VaultStore] = None) -> dict[str, int]:
 
     everything = store.list_meta("")
     # The agent's own space never turns up in search (docs/PERSONA.md).
+    books = _kept_out(cfg)
     stats = [
-        s for s in everything if indexable_key(s.key) and not is_self_key(s.key, store.agent_root)
+        s
+        for s in everything
+        if indexable_key(s.key)
+        and not is_self_key(s.key, store.agent_root)
+        and not (books and s.key.startswith(books))
     ]
     present = {s.key for s in everything}
     live = {s.key: s for s in stats}

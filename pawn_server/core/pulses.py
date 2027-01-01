@@ -1354,7 +1354,32 @@ def info_item(
 RunCommand = Callable[..., dict[str, Any]]
 
 
-def _device_for(cfg: Any, pulse_device: str, tool: str = "browse_run") -> str:
+def _start_url(cfg: Any, slug: str) -> str:
+    """The recipe's start page ("" when the note cannot be read): it decides
+    whether the run needs the Tor browser."""
+    from pawn_core.vault_config import vault_store_from_config  # noqa: PLC0415
+    from pawn_server.core.browser.recipes import load_recipe  # noqa: PLC0415
+
+    try:
+        return str(load_recipe(cfg, vault_store_from_config(cfg), slug).start_url)
+    except Exception:  # noqa: BLE001 — the browser reports the broken recipe
+        return ""
+
+
+def _run_budget(cfg: Any, device: str) -> int:
+    """Seconds for one recipe run; a page over Tor gets its browser's budget."""
+    from pawn_server.core.browser.routing import (  # noqa: PLC0415
+        command_timeout_s,
+        is_tor_device,
+    )
+
+    budget = float(cfg.browse.pulses.run_timeout_s)
+    return int(
+        max(budget, command_timeout_s(cfg, device)) if is_tor_device(cfg, device) else budget
+    )
+
+
+def _device_for(cfg: Any, pulse_device: str, tool: str = "browse_run", url: str = "") -> str:
     """The device id for this run (``server`` / ``my-browser`` / ``any`` / a name).
 
     Raises ``CommandError`` when no such browser is online; callers treat that
@@ -1362,7 +1387,7 @@ def _device_for(cfg: Any, pulse_device: str, tool: str = "browse_run") -> str:
     """
     from pawn_server.core.browser.routing import resolve_browser  # noqa: PLC0415
 
-    return resolve_browser(cfg, pulse_device, tool)
+    return resolve_browser(cfg, pulse_device, tool, url)
 
 
 def _save(dsn: str, pulse_id: str, **fields: Any) -> dict[str, Any]:
@@ -1442,6 +1467,9 @@ async def _fire(
     )
 
     try:
+        start_url = await asyncio.to_thread(_start_url, cfg, pulse["recipe"])
+        device = _device_for(cfg, pulse["device"], url=start_url)
+        budget = _run_budget(cfg, device)
         view = await asyncio.to_thread(
             run,
             cfg.db_dsn,
@@ -1449,10 +1477,10 @@ async def _fire(
             {
                 "recipe": pulse["recipe"],
                 "sha256": pulse["sha256"],
-                "timeout_s": int(settings.run_timeout_s),
+                "timeout_s": budget,
             },
-            device=_device_for(cfg, pulse["device"]),
-            timeout_s=float(settings.run_timeout_s) + 15,
+            device=device,
+            timeout_s=float(budget) + 15,
             fresh_s=float(cfg.devices.presence_fresh_s),
         )
     except device_commands.CommandError as exc:
@@ -1725,13 +1753,15 @@ async def repair_pulse(
         save_recipe,
         shape_error,
     )
+    from pawn_server.core.browser.routing import command_timeout_s  # noqa: PLC0415
 
     run = run or device_commands.run_command
     pulse = await asyncio.to_thread(get_pulse, cfg.db_dsn, pulse_id)
     store = vault_store_from_config(cfg)
     recipe = await asyncio.to_thread(load_recipe, cfg, store, pulse["recipe"])
-    device = _device_for(cfg, pulse["device"])
-    timeout = float(cfg.browse.command_timeout_s)
+    device = _device_for(cfg, pulse["device"], url=recipe.start_url)
+    timeout = command_timeout_s(cfg, device)
+    budget = _run_budget(cfg, device)
     await asyncio.to_thread(_save, cfg.db_dsn, pulse["id"], repairs=pulse["repairs"] + 1)
 
     outline_view = await asyncio.to_thread(
@@ -1787,10 +1817,10 @@ async def repair_pulse(
             "recipe": recipe.slug,
             "sha256": recipe.sha256,
             "dry_run": True,
-            "timeout_s": int(cfg.browse.pulses.run_timeout_s),
+            "timeout_s": budget,
         },
         device=device,
-        timeout_s=float(cfg.browse.pulses.run_timeout_s) + 15,
+        timeout_s=float(budget) + 15,
     )
     result = view.get("result") or {}
     problem = (

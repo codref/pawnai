@@ -5,7 +5,8 @@ import { ref } from "vue";
 import { copyToClipboard, Notify } from "quasar";
 import type { LinkPreview } from "@/api";
 import { hostOf } from "@/lib/linkPreview";
-import { openWeb } from "@/router";
+import { isOnion } from "@/lib/onion";
+import { openBrowser, openWeb } from "@/router";
 import { useTabsStore } from "@/stores/tabs";
 import LinkPreviewBody from "@/components/LinkPreviewBody.vue";
 
@@ -20,7 +21,9 @@ function onInfo(i: LinkPreview | null): void {
 }
 
 function openInBrowser(): void {
-  window.open(info.value?.url || props.url, "_blank", "noopener,noreferrer");
+  const url = info.value?.url || props.url;
+  if (isOnion(url)) openBrowser(url);
+  else window.open(url, "_blank", "noopener,noreferrer");
 }
 
 async function copyLink(): Promise<void> {

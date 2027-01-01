@@ -80,6 +80,23 @@ client_max_body_size 512m;
 proxy_read_timeout 600s;
 ```
 
+### Browser tab behind nginx
+
+The Browser tab streams over a WebSocket, which nginx does not pass on by itself: the tab then says *The live view could not connect* and Pawn logs `GET /v1/portal/browser/live … 404`. Add this next to `location /`, with the same `proxy_set_header` lines you use there:
+
+```nginx
+location = /v1/portal/browser/live {
+    proxy_pass http://127.0.0.1:8000;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_read_timeout 1h;
+}
+```
+
 ## Chats
 
 Each portal chat (`portal_chats`) owns one sallm conversation key, `chat:{id}` for chats created in the portal. Messages are posted to `POST /v1/portal/chats/{id}/messages`, which streams the same SSE events as `/v1/pawn/chat` (`progress`, `answer`, `job`, `error`, `done`, plus `chat` when the chat is renamed). The turn runs in its own task: closing the tab or pressing Stop only ends the stream, and the answer is still stored in the chat. `GET /v1/portal/chats/{id}` returns `answering: true` until then, and a reopened chat shows the pending answer and picks it up when it lands. Restarting `pawn-server` does end a running turn.
@@ -546,6 +563,11 @@ The server browser, live (`g b`, or **Log in** on an Inbox item that needs a
 person): a frame stream of Pawn's headless Chromium with an address bar, its
 tabs, and your mouse, keys and paste sent back, so you can log the server
 profile into sites from anywhere. See [BROWSE.md](BROWSE.md#logging-in-portal-browser-tab).
+**Web | Tor** switches to the browser behind the server's Tor, for onion sites:
+private by default, with New identity and Block scripts
+([BROWSE.md](BROWSE.md#tor)). Files you download in either wait in a shelf
+until you save them to the Library or a vault folder
+([BROWSE.md](BROWSE.md#downloads)). `BrowserPanel.vue`, `components/browser/`.
 
 ## Assistants
 

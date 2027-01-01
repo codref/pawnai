@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional, Sequence
 from sallm import Agent
 
 from pawn_agent.core.sallm_factory import build_sallm_agent, rebuild_agent_for_config
+from pawn_agent.core.sallm_tools import start_note
 from pawn_agent.core.vault_paths import vault_paths_from_steps
 from pawn_agent.utils.config import AgentConfig
 
@@ -273,8 +274,6 @@ class SallmChatSession:
         if on_progress is None:
             return _ask()
 
-        from sallm.trace import Tracer, multi_sink  # noqa: PLC0415
-
         def progress_emit(event: dict[str, Any]) -> None:
             kind = str(event.get("kind") or "")
             attrs = event.get("attrs") if isinstance(event.get("attrs"), dict) else {}
@@ -283,12 +282,36 @@ class SallmChatSession:
             except Exception:
                 logger.exception("on_progress callback failed kind=%s", kind)
 
+        def announce(call: Any) -> bool:
+            # Only tells the user; anything but True would refuse the call.
+            try:
+                note = start_note(call.name, call.args)
+                if note:
+                    on_progress("tool_start", {"text": note})
+            except Exception:
+                logger.exception("on_progress callback failed kind=tool_start")
+            return True
+
+        if getattr(self._agent, "before_tool", None) is None:
+            self._agent.before_tool = announce
+            try:
+                return self._ask_traced(_ask, progress_emit)
+            finally:
+                self._agent.before_tool = None
+        return self._ask_traced(_ask, progress_emit)
+
+    def _ask_traced(
+        self, ask: Callable[[], Any], progress_emit: Callable[[dict[str, Any]], None]
+    ) -> Any:
+        """Run *ask* with Tracer events also going to *progress_emit*."""
+        from sallm.trace import Tracer, multi_sink  # noqa: PLC0415
+
         old_trace = self._agent.trace
         if old_trace is not None and callable(getattr(old_trace, "emit", None)):
             previous_emit = old_trace.emit
             old_trace.emit = multi_sink(progress_emit, previous_emit)
             try:
-                return _ask()
+                return ask()
             finally:
                 old_trace.emit = previous_emit
         else:
@@ -297,7 +320,7 @@ class SallmChatSession:
                 session_id=self.conversation_id,
             )
             try:
-                return _ask()
+                return ask()
             finally:
                 self._agent.trace = old_trace
 

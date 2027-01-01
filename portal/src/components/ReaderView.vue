@@ -24,6 +24,7 @@ const props = defineProps<{
   truncated?: boolean;
   links?: [string, string][];
   loading?: boolean;
+  loadingText?: string;
   error?: string;
   /** Vault key when showing a saved note (wikilinks resolve from it). */
   fromKey?: string;
@@ -83,7 +84,7 @@ function onLinkClick(ev: MouseEvent, url: string): void {
 
       <div v-if="loading" class="reader__loading">
         <div class="reader__scan" />
-        <div class="reader__term">&gt; rendering page on pawn's browser<span class="reader__caret">_</span></div>
+        <div class="reader__term">&gt; {{ loadingText || "rendering page on pawn's browser" }}<span class="reader__caret">_</span></div>
         <q-skeleton v-for="i in 6" :key="i" type="text" :width="`${92 - ((i * 13) % 30)}%`" />
       </div>
 

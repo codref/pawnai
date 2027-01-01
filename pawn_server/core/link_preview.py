@@ -25,6 +25,8 @@ from urllib.parse import urljoin, urlparse, urlsplit
 
 import requests
 
+from pawn_core.onion import is_onion, is_onion_url, valid_onion
+
 MAX_BYTES = 512 * 1024
 MAX_REDIRECTS = 5
 CACHE_SIZE = 500
@@ -60,9 +62,12 @@ def check_url(
     parts = urlsplit(url.strip())
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise PreviewError("only http and https links can be previewed")
-    if allow_private:
+    if allow_private and not is_onion(parts.hostname):
         return url.strip()
     host = parts.hostname
+    if is_onion(host):
+        # Asking a DNS server would tell it which onion site is being read.
+        raise PreviewError(f"{host} is an onion site: it only opens in the Tor browser")
     try:
         ips = (resolve or _resolve)(host)
     except OSError as exc:
@@ -345,6 +350,25 @@ class PreviewCache:
 CACHE = PreviewCache()
 
 
+def onion_preview(url: str) -> dict[str, Any]:
+    """The popup for an onion link. Nothing is fetched: only Pawn's Tor browser
+    opens these, when the user picks the reader or the Tor tab."""
+    host = urlsplit(url.strip()).hostname or ""
+    known = valid_onion(host)
+    return {
+        "url": url.strip(),
+        "framable": False,
+        "onion": True,
+        "reason": "onion site: it opens in Pawn's Tor browser" if known else "",
+        **({} if known else {"error": "not a valid onion address (a typo?)"}),
+        "title": "",
+        "description": "",
+        "site_name": f"{host[:16]}….onion" if known else host,
+        "image": "",
+        "icon": "",
+    }
+
+
 def preview(url: str, *, portal_origin: str, cfg: Any) -> dict[str, Any]:
     """Cached :func:`fetch_preview` with ``portal.link_preview`` settings.
 
@@ -352,6 +376,8 @@ def preview(url: str, *, portal_origin: str, cfg: Any) -> dict[str, Any]:
     popup can still offer "Open in browser"; bad or private URLs raise
     :class:`PreviewError`.
     """
+    if is_onion_url(url):
+        return onion_preview(url)
     settings = cfg.portal.link_preview
     key = (url.strip(), portal_origin.lower())
     hit = CACHE.get(key)
@@ -397,14 +423,21 @@ READ_CACHE = PreviewCache(size=100)
 READER_FETCH_BYTES = 3 * 1024 * 1024
 
 
-def _browser_read(url: str, cfg: Any, run: Callable[..., dict[str, Any]]) -> dict[str, Any]:
+def _browser_read(
+    url: str, cfg: Any, run: Callable[..., dict[str, Any]], *, tor: bool = False
+) -> dict[str, Any]:
     """One read-only tab on Pawn's server browser: text, links and HTML."""
     from pawn_server.core import device_commands  # noqa: PLC0415
+    from pawn_server.core.browser.routing import (  # noqa: PLC0415
+        command_timeout_s,
+        resolve_browser,
+        tor_name,
+    )
 
-    device = str(cfg.browse.server.device_name or "server")
+    device = resolve_browser(cfg, tor_name(cfg) if tor else "server", "browse_read", url)
     common = {
         "device": device,
-        "timeout_s": float(cfg.browse.command_timeout_s),
+        "timeout_s": command_timeout_s(cfg, device),
         "fresh_s": float(cfg.devices.presence_fresh_s),
     }
     max_chars = max(20_000, int(cfg.browse.max_chars))
@@ -437,9 +470,29 @@ def _browser_read(url: str, cfg: Any, run: Callable[..., dict[str, Any]]) -> dic
 MAX_SUPPLIED_HTML = 2_000_000
 
 
-def read_supplied(
-    url: str, *, html: str = "", text: str = "", title: str = ""
-) -> dict[str, Any]:
+_MD_IMAGE = re.compile(r"!\[((?:\\.|[^\]\\])*)\]\([^)]*\)")
+
+
+def without_remote(read: dict[str, Any]) -> dict[str, Any]:
+    """A page read over Tor, safe to show: its pictures become their captions
+    (the user's own browser would fetch them, outside Tor), and it is filed
+    under the address it was read from, whatever address it claims."""
+    from pawn_server.core.reader import canonical_url  # noqa: PLC0415
+
+    markdown = str(read.get("markdown") or "")
+    markdown = _MD_IMAGE.sub(lambda m: f"({m[1].strip()})" if m[1].strip() else "", markdown)
+    # Whatever the pattern missed is a link now, and HTML is only text.
+    markdown = re.sub(r"<(?=[A-Za-z/!?])", "&lt;", markdown.replace("![", "["))
+    return {
+        **read,
+        "markdown": markdown,
+        "image": "",
+        "site": urlparse(str(read.get("url") or "")).hostname or "",
+        "canonical": canonical_url(str(read.get("url") or "")),
+    }
+
+
+def read_supplied(url: str, *, html: str = "", text: str = "", title: str = "") -> dict[str, Any]:
     """A :func:`read_page`-shaped result from HTML (or text) the client
     already has, e.g. the browser companion on a logged-in or intranet page.
     Nothing is fetched, so the URL only has to be http(s)."""
@@ -473,6 +526,7 @@ def read_page(
     run: Optional[Callable[..., dict[str, Any]]] = None,
     fetch: Optional[Callable[..., dict[str, Any]]] = None,
     fresh: bool = False,
+    tor: bool = False,
 ) -> dict[str, Any]:
     """Read ``url`` for the portal reader: Pawn's server browser renders the
     page (one read-only tab, closed afterwards) and :mod:`reader` keeps the
@@ -487,8 +541,11 @@ def read_page(
     from pawn_server.core.reader import extract_article  # noqa: PLC0415
 
     allow_private = bool(cfg.portal.link_preview.allow_private)
-    url = check_url(url, allow_private=allow_private)
-    key = (url, "read")
+    # Over Tor (onion sites, and pages that were saved that way) nothing about
+    # the page may be asked from here: no name lookup, no plain fetch.
+    tor = tor or is_onion_url(url)
+    url = url.strip() if tor else check_url(url, allow_private=allow_private)
+    key = (url, "tor" if tor else "read")
     hit = None if fresh else READ_CACHE.get(key)
     if hit is not None:
         return hit
@@ -496,10 +553,12 @@ def read_page(
     via = "browser"
     server = getattr(getattr(cfg, "browse", None), "server", None)
     try:
-        if server is None or not server.enabled:
+        if not tor and (server is None or not server.enabled):
             raise device_commands.CommandError("browse.server.enabled is off")
-        result = _browser_read(url, cfg, run)
+        result = _browser_read(url, cfg, run, tor=tor)
     except device_commands.CommandError as exc:
+        if tor:
+            raise PreviewError(str(exc)) from exc
         # Browser off or not connected: a plain fetch still gives an article
         # for most server-rendered pages.
         try:
@@ -550,5 +609,7 @@ def read_page(
         "via": via,
         **{k: v for k, v in article.to_dict().items() if k not in ("url", "title")},
     }
+    if tor:
+        out = without_remote(out)
     READ_CACHE.put(key, out)
     return out

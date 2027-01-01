@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // Coworker item card shared by the Inbox and, later, the session and Day agenda.
 import type { InboxItem, ItemAction } from "@/api";
-import { openBrainmap, openBrowser, openFile, openPulses, openSession } from "@/router";
-import { loginUrl, needsHuman } from "@/lib/browserLive";
+import { openBrainmap, openFile, openLogin, openPulses, openSession } from "@/router";
+import { needsHuman } from "@/lib/browserLive";
 import { usePulsesStore } from "@/stores/pulses";
 import { relativeTime, fullTime } from "@/lib/time";
 import { vTarget, type Target } from "@/lib/targets";
@@ -146,7 +146,7 @@ function act(action: ItemAction, arg?: string): void {
           color="primary"
           icon="login"
           label="Log in"
-          @click="openBrowser(loginUrl(item))"
+          @click="openLogin(item)"
         >
           <q-tooltip>Open the page in the server browser (Browser tab) and sign in there</q-tooltip>
         </q-btn>

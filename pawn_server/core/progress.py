@@ -19,7 +19,7 @@ def describe_progress(kind: str, attrs: Optional[dict[str, Any]] = None) -> Opti
     if kind == "control":
         skill = str(attrs.get("sallm.control.skill") or "").strip()
         return f"Using skill {skill}…" if skill else None
-    if kind == "fallback":
+    if kind in ("fallback", "tool_start"):
         return str(attrs.get("text") or "").strip() or None
     if kind == "step_limit":
         which = str(attrs.get("sallm.step_limit.kind") or "")

@@ -47,6 +47,8 @@ import {
   type ReaderPairCode,
   type AssistantSummary,
   type AssistantsOverview,
+  type BrowserDownload,
+  type BrowserProfile,
   type BrowserStatus,
   type WakeModel,
   type AnnotationCreate,
@@ -1468,8 +1470,24 @@ export class HttpApi implements PortalApi {
     return this.json<AssistantsOverview>("GET", "/v1/portal/assistants");
   }
 
-  browserStatus(): Promise<BrowserStatus> {
-    return this.json<BrowserStatus>("GET", "/v1/portal/browser/status");
+  browserStatus(profile: BrowserProfile = "server"): Promise<BrowserStatus> {
+    return this.json<BrowserStatus>("GET", `/v1/portal/browser/status?profile=${profile}`);
+  }
+
+  async browserDownloads(): Promise<BrowserDownload[]> {
+    return (await this.json<{ items: BrowserDownload[] }>("GET", "/v1/portal/browser/downloads")).items;
+  }
+
+  downloadToLibrary(id: string, title = ""): Promise<{ item: LibraryItem; created: boolean }> {
+    return this.json("POST", `/v1/portal/browser/downloads/${encodeURIComponent(id)}/library`, { title });
+  }
+
+  downloadToVault(id: string, folder: string, name = ""): Promise<{ key: string; size: number }> {
+    return this.json("POST", `/v1/portal/browser/downloads/${encodeURIComponent(id)}/vault`, { folder, name });
+  }
+
+  async discardDownload(id: string): Promise<void> {
+    await this.raw("DELETE", `/v1/portal/browser/downloads/${encodeURIComponent(id)}`);
   }
 
   registerAssistant(name: string, kind: AssistantKind): Promise<AssistantRegistration> {

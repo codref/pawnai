@@ -404,6 +404,8 @@ export interface LinkPreview {
   /** What the iframe loads when it is not the page itself (a Reddit post's embed). */
   frame_url?: string;
   framable: boolean;
+  /** An onion site: only the Tor browser opens it. */
+  onion?: boolean;
   reason: string;
   error?: string;
   status?: number;
@@ -1124,6 +1126,8 @@ export interface SettingField {
   next?: string[];
   /** Map fields: the allowed keys. */
   keys?: string[];
+  /** Map fields without `keys`: what the values are (free names as keys). */
+  values?: "onion";
   /** Bool fields that accept a licence: shown before turning on. */
   licence?: SettingLicence | null;
 }
@@ -2518,7 +2522,32 @@ export interface AssistantToolSpec {
 }
 
 /** Server browser live view (portal Browser tab, docs/BROWSE.md "Logging in"). */
+/** The two server browsers: the web, and the one behind Tor. */
+export type BrowserProfile = "server" | "tor";
+
+/** A file you downloaded in the Browser tab, waiting on the server to be saved. */
+export interface BrowserDownload {
+  id: string;
+  profile: BrowserProfile;
+  name: string;
+  site: string;
+  state: "running" | "ready" | "failed";
+  /** Read from the content: `book` (EPUB, PDF) and `audio` fit the Library. */
+  kind: "book" | "audio" | "file";
+  received: number;
+  size: number;
+  warning: string;
+  error: string;
+  created: number;
+}
+
 export interface BrowserStatus {
+  profile?: BrowserProfile;
+  /** The browsers that are switched on. */
+  profiles?: BrowserProfile[];
+  /** Tor only: your named onion sites, and whether Tor is connected. */
+  sites?: { name: string; url: string }[];
+  tor?: { ready: boolean; progress: number; summary: string; managed: boolean } | null;
   enabled: boolean;
   live_view: "on_demand" | "always" | "off";
   available: boolean;
@@ -3323,7 +3352,8 @@ export interface LibraryItem {
   /** `article` (saved page; audio = its narration), `audio` (uploaded track)
    * or `book` (file on the e-reader; its text is served by chapter). */
   kind?: "article" | "audio" | "book";
-  book?: { format?: string; pages?: number; parts?: number; held?: number } | null;
+  /** `file`: vault key of the book file, when Pawn has it (saved from the Browser tab). */
+  book?: { format?: string; pages?: number; parts?: number; held?: number; file?: string; bytes?: number } | null;
   artist?: string;
   album?: string;
   track?: number | null;
@@ -3932,7 +3962,11 @@ export interface PortalApi {
   ensureSpeakerNote(id: string): Promise<SpeakerPeopleResult>;
 
   assistantsOverview(): Promise<AssistantsOverview>;
-  browserStatus(): Promise<BrowserStatus>;
+  browserStatus(profile?: BrowserProfile): Promise<BrowserStatus>;
+  browserDownloads(): Promise<BrowserDownload[]>;
+  downloadToLibrary(id: string, title?: string): Promise<{ item: LibraryItem; created: boolean }>;
+  downloadToVault(id: string, folder: string, name?: string): Promise<{ key: string; size: number }>;
+  discardDownload(id: string): Promise<void>;
   registerAssistant(name: string, kind: AssistantKind): Promise<AssistantRegistration>;
   /** A single-use code that pairs Pawn Reader (the e-reader app). */
   readerPairCode(): Promise<ReaderPairCode>;

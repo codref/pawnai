@@ -80,7 +80,7 @@ async function follow(id: string, onProgress?: (v: DemoCommandView) => void): Pr
 }
 
 async function liveViewReady(): Promise<void> {
-  openBrowser("", { where: "split" });
+  openBrowser("", { where: "split", profile: "server" });
   for (let i = 0; i < 40; i += 1) {
     const s = await api().browserStatus();
     if (!s.available) throw new Error(s.reason || "The server browser is not available");
@@ -115,7 +115,7 @@ async function record(): Promise<void> {
             : `Recording on ${cmd.device}. Do the steps in your browser, then click Continue.`;
         if (device.value === "server" && r.url && !followed) {
           followed = true;
-          openBrowser(r.url, { where: "split" });
+          openBrowser(r.url, { where: "split", profile: "server" });
         }
       }
     });
@@ -273,7 +273,7 @@ async function pick(role: WorkflowSlot["role"]): Promise<void> {
   try {
     if (device.value === "server") {
       if (!tab.value) await liveViewReady();
-      openBrowser(tab.value ? "" : body.value.start_url, { where: "split" });
+      openBrowser(tab.value ? "" : body.value.start_url, { where: "split", profile: "server" });
     }
     const cmd = await api().pickWorkflowArea({
       tab: tab.value || undefined,
@@ -286,7 +286,7 @@ async function pick(role: WorkflowSlot["role"]): Promise<void> {
     const view = await follow(cmd.command_id, (v) => {
       if (v.result?.tab && !tab.value) {
         tab.value = v.result.tab;
-        if (device.value === "server" && v.result.url) openBrowser(v.result.url, { where: "split" });
+        if (device.value === "server" && v.result.url) openBrowser(v.result.url, { where: "split", profile: "server" });
       }
     });
     const p = view.result?.pick;

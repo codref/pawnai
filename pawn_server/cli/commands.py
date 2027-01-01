@@ -243,13 +243,30 @@ def browser_setup(
     force: bool = typer.Option(
         False, "--force", help="Reinstall Browse, Chromium and the extension, and pair again."
     ),
+    tor: bool = typer.Option(
+        False, "--tor", help="Set up the Tor browser (with --force: fetch the current Tor)."
+    ),
 ) -> None:
     """Install Browse, Chrome for Testing and the extension, then pair them (no screen needed)."""
     from pawn_agent.utils.config import load_config  # noqa: PLC0415
-    from pawn_server.core.browser.install import SetupError, setup  # noqa: PLC0415
+    from pawn_server.core.browser.install import SetupError, setup, setup_tor  # noqa: PLC0415
     from pawn_server.core.browser.paths import BrowserPaths  # noqa: PLC0415
 
     cfg = load_config(config)
+    if tor:
+        console.print(f"[dim]files: {BrowserPaths.from_cfg(cfg, 'tor').root}[/dim]")
+        try:
+            state = setup_tor(cfg, force=force, log=lambda line: console.print(line))
+        except SetupError as exc:
+            console.print(f"[red]{exc}[/red]")
+            raise typer.Exit(1)
+        console.print(f"[green]Tor browser ready.[/green] Tor {state.get('tor_version') or '?'}.")
+        if not cfg.browse.tor.enabled:
+            console.print(
+                "Set [bold]browse.tor.enabled: true[/bold] and restart "
+                "[bold]pawn-server serve[/bold]."
+            )
+        return
     console.print(f"[dim]files: {BrowserPaths.from_cfg(cfg).root}[/dim]")
     try:
         state = setup(cfg, force=force, log=lambda line: console.print(line))
@@ -309,6 +326,14 @@ def browser_status(
             f"relay     : {'running pid ' + str(relay.get('pid')) if relay.get('pid') else 'not running'}"
         )
         console.print(f"connected : {bool(data.get('connected'))}")
+    from pawn_server.core.browser.tor import tor_status  # noqa: PLC0415
+
+    tor_paths = BrowserPaths.from_cfg(cfg, "tor")
+    if cfg.browse.tor.enabled or tor_paths.root.exists():
+        state = tor_status(cfg)
+        console.print(f"tor       : enabled={cfg.browse.tor.enabled} files={tor_paths.root}")
+        console.print(f"tor setup : {tor_paths.missing() or 'ready'}")
+        console.print(f"tor link  : {state['progress']}% {state['summary']}")
 
 
 @browser_app.command("open")
@@ -316,19 +341,26 @@ def browser_open_cmd(
     url: str = typer.Argument(..., help="Page to open on the server browser."),
     config: Optional[str] = typer.Option(None, "--config", "-c", help="Path to YAML config."),
     max_chars: int = typer.Option(2000, "--max-chars", help="Page text to print."),
+    device: str = typer.Option("", "--device", help="server, tor or a device name."),
 ) -> None:
     """Open URL through the running browser worker and print the page text (a smoke test)."""
     from pawn_agent.utils.config import load_config  # noqa: PLC0415
+    from pawn_core.onion import with_scheme  # noqa: PLC0415
     from pawn_server.core import device_commands  # noqa: PLC0415
+    from pawn_server.core.browser.routing import (  # noqa: PLC0415
+        command_timeout_s,
+        resolve_browser,
+    )
 
     cfg = load_config(config)
     try:
+        target = resolve_browser(cfg, device, "browse_read", with_scheme(url))
         view = device_commands.run_command(
             cfg.db_dsn,
             "browse_read",
             {"op": "open", "url": url, "max_chars": max_chars},
-            device=cfg.browse.default_device,
-            timeout_s=float(cfg.browse.command_timeout_s),
+            device=target,
+            timeout_s=command_timeout_s(cfg, target),
         )
     except device_commands.CommandError as exc:
         console.print(f"[red]{exc}[/red]")
@@ -1273,7 +1305,9 @@ def portal_repair_file_offsets(
     all_sessions: bool = typer.Option(
         False, "--all", help="Every session whose file offsets are not stored yet."
     ),
-    force: bool = typer.Option(False, "--force", help="Re-probe sessions that already have offsets."),
+    force: bool = typer.Option(
+        False, "--force", help="Re-probe sessions that already have offsets."
+    ),
     config: Optional[str] = typer.Option(None, "--config", "-c"),
 ) -> None:
     """Store per-file audio offsets so the portal player can seek chunked sessions.
@@ -1390,7 +1424,7 @@ def serve(
     no_browser: bool = typer.Option(
         False,
         "--no-browser",
-        help="Disable the server browser even if browse.server.enabled is true.",
+        help="Disable the server browsers (clear web and Tor) even if they are enabled.",
     ),
     browser_only: bool = typer.Option(
         False,
@@ -1505,7 +1539,12 @@ def serve(
     with_matrix_notifier = with_matrix and matrix_notifier_enabled(cfg) and not no_matrix
     with_vault_watcher = bool(cfg.vault_watcher.enabled) and not no_vault_watcher
     with_coworker = bool(cfg.coworker.enabled) and not no_coworker
-    with_browser = bool(cfg.browse.server.enabled) and not no_browser
+    browser_profiles = [
+        name
+        for name, on in (("server", cfg.browse.server.enabled), ("tor", cfg.browse.tor.enabled))
+        if on and not no_browser
+    ]
+    with_browser = bool(browser_profiles)
     with_backup = bool(cfg.backup.enabled) and not no_backup
     # Pulses fire next to the scheduler (they are schedules that cost no tokens).
     with_pulses = with_scheduler and bool(cfg.browse.pulses.enabled)
@@ -1575,7 +1614,7 @@ def serve(
                 raise RuntimeError("Server browser is disabled by config or --no-browser")
             from pawn_server.core.browser.worker import start_browser_worker  # noqa: PLC0415
 
-            await start_browser_worker(cfg)
+            await asyncio.gather(*(start_browser_worker(cfg, p) for p in browser_profiles))
             return
 
         if coworker_only:
@@ -1733,7 +1772,7 @@ def serve(
         if with_browser:
             from pawn_server.core.browser.worker import start_browser_worker  # noqa: PLC0415
 
-            tasks.append(asyncio.create_task(start_browser_worker(cfg)))
+            tasks += [asyncio.create_task(start_browser_worker(cfg, p)) for p in browser_profiles]
 
         # Stop all when any exits (Ctrl-C, error, or natural completion)
         done, pending = await asyncio.wait(
@@ -1810,8 +1849,14 @@ def emergence_subjects(
     for col in ("id", "kind", "status", "origin", "momentum", "title"):
         table.add_column(col)
     for r in rows:
-        table.add_row(r["id"][:8], r["kind"], r["status"], r["origin"],
-                      "" if r["momentum"] is None else str(r["momentum"]), r["title"][:80])
+        table.add_row(
+            r["id"][:8],
+            r["kind"],
+            r["status"],
+            r["origin"],
+            "" if r["momentum"] is None else str(r["momentum"]),
+            r["title"][:80],
+        )
     console.print(table)
 
 
@@ -1850,8 +1895,14 @@ def emergence_provocations(
     for col in ("id", "day", "status", "verdict", "score", "text"):
         table.add_column(col)
     for p in list_recent(cfg, days=days):
-        table.add_row(p["short_id"], p["day"], p["status"], p["verdict"] or "",
-                      "" if p["score"] is None else str(p["score"]), p["text"][:90])
+        table.add_row(
+            p["short_id"],
+            p["day"],
+            p["status"],
+            p["verdict"] or "",
+            "" if p["score"] is None else str(p["score"]),
+            p["text"][:90],
+        )
     console.print(table)
 
 
@@ -1880,8 +1931,11 @@ def emergence_council(
     from pawn_core.vault_config import vault_store_from_config  # noqa: PLC0415
 
     cfg = _em_cfg(config)
-    match = [s for s in subj.list_subjects(cfg.db_dsn, kinds=("decision",))
-             if s["id"].startswith(subject_id)]
+    match = [
+        s
+        for s in subj.list_subjects(cfg.db_dsn, kinds=("decision",))
+        if s["id"].startswith(subject_id)
+    ]
     if len(match) != 1:
         console.print(f"[red]{len(match)} decisions match {subject_id!r}.[/red]")
         raise typer.Exit(1)
@@ -1919,9 +1973,9 @@ def emergence_prompt_search(
     from pawn_core.vault_config import vault_store_from_config  # noqa: PLC0415
 
     cfg = _em_cfg(config)
-    console.print(asyncio.run(
-        prompt_search(cfg, vault_store_from_config(cfg), type_name, variants=variants)
-    ))
+    console.print(
+        asyncio.run(prompt_search(cfg, vault_store_from_config(cfg), type_name, variants=variants))
+    )
 
 
 @emergence_app.command("export")
@@ -1951,7 +2005,10 @@ def emergence_render(config: Optional[str] = typer.Option(None, "--config", "-c"
     cfg = _em_cfg(config)
     store = vault_store_from_config(cfg)
     n = render_all(cfg, store)
-    vault_notes.render_commitments(cfg, store, subj.list_subjects(cfg.db_dsn, kinds=("commitment",)))
-    vault_notes.render_predictions(cfg, store, subj.list_subjects(cfg.db_dsn, kinds=("prediction",)))
+    vault_notes.render_commitments(
+        cfg, store, subj.list_subjects(cfg.db_dsn, kinds=("commitment",))
+    )
+    vault_notes.render_predictions(
+        cfg, store, subj.list_subjects(cfg.db_dsn, kinds=("prediction",))
+    )
     console.print(f"[green]Rendered {n} subject notes plus Commitments and Predictions.[/green]")
-

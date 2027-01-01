@@ -29,6 +29,7 @@ GROUPS: list[tuple[str, str]] = [
     ("phone", "Phone & places"),
     ("library", "Library"),
     ("browser", "Browser history"),
+    ("tor", "Tor"),
     ("speech", "Speech"),
     ("portal", "Portal"),
     ("sharing", "Sharing"),
@@ -904,6 +905,33 @@ FIELDS: list[SettingField] = [
         "Chunk and embed page text (embedding model) so Trail search finds pages by what "
         "they were about, not only by their words.",
     ),
+    # ── Tor browser ──
+    SettingField(
+        "browse.tor.enabled",
+        "Tor browser",
+        "tor",
+        "bool",
+        "Run a second server browser behind Tor: Pawn opens .onion pages in it, and so can you "
+        "in the Browser tab. Install it first with pawn-server browser setup --tor.",
+        apply="restart",
+    ),
+    SettingField(
+        "browse.tor.sites",
+        "Named onion sites",
+        "tor",
+        "map",
+        "A name for each onion address you use, so you can say it aloud and find it on the Tor "
+        "start page. Only you can change this list; Pawn cannot.",
+        extra={"values": "onion"},
+    ),
+    SettingField(
+        "browse.tor.act",
+        "Pawn may click and type over Tor",
+        "tor",
+        "bool",
+        "Off: Pawn only reads onion pages. You can always browse them yourself.",
+        apply="restart",
+    ),
     # ── speech ──
     SettingField(
         "library.default_voice",
@@ -1330,9 +1358,7 @@ FIELDS: list[SettingField] = [
         "str",
         "1h, 24h, 7d, 30d … Never longer than the longest lifetime.",
     ),
-    SettingField(
-        "sharing.default_ttl", "Default lifetime", "sharing", "str", "1h, 24h, 7d, 30d …"
-    ),
+    SettingField("sharing.default_ttl", "Default lifetime", "sharing", "str", "1h, 24h, 7d, 30d …"),
     SettingField("sharing.max_ttl", "Longest lifetime", "sharing", "str", "No link lives longer."),
     SettingField(
         "sharing.allow_no_expiry",

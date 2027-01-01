@@ -89,8 +89,16 @@ index (`source_kind: library`).
 
 ## Books
 
-EPUB and PDF files that live on the e-reader ([READER.md](READER.md)). The
-file never comes to Pawn. Once the user marks something in a book, or presses
+EPUB and PDF files. They come from the e-reader or from a download in the
+portal's Browser tab; the same file from both is one entry.
+
+- **Downloaded** ([BROWSE.md](BROWSE.md#downloads)): Pawn keeps the file in
+  `{library.dir}/books/` (left out of the search index) and shows **Open the
+  PDF** or **Open the file**. It has no text of the book, so there is no Read tab.
+- **On the e-reader** ([READER.md](READER.md)): the file stays there, and Pawn
+  gets the text as described below.
+
+Once the user marks something in a book, or presses
 **Discuss**, the reader sends a card (title, author, contents), the marks, and
 then the text, one part at a time.
 
@@ -121,7 +129,7 @@ night, up to 20 a night. The book's summary is made from those. The loop that
 indexes and summarises is `run_book_loop` in `pawn-server serve`.
 
 Books are left out of what only fits web pages: link checks, re-read,
-narration, duplicates. Deleting one removes its parts and chunks; on the
+narration, duplicates. Deleting one removes its file, parts and chunks; on the
 reader it goes back to being an unlinked file and keeps its marks.
 
 In the console: shelf **Books**, or `kind:book`. INFO shows the marks by

@@ -13,7 +13,8 @@ import { ageLabel } from "@/lib/library";
 import { stamp } from "@/lib/sources";
 import { hostOf, openPreview } from "@/lib/linkPreview";
 import { askAboutPage } from "@/lib/pageChat";
-import { openFile } from "@/router";
+import { isOnion } from "@/lib/onion";
+import { openBrowser, openFile } from "@/router";
 import { useLibraryStore } from "@/stores/library";
 import ReaderView from "@/components/ReaderView.vue";
 import { useAnnotationsStore } from "@/stores/annotations";
@@ -55,6 +56,11 @@ const collections = computed(() => (lib.counts?.collections ?? []).map((c) => c.
 const tagOptions = ref<string[]>([]);
 
 const isBook = computed(() => item.value?.kind === "book");
+/** Read over Tor: its page opens there again, not from here. */
+const overTor = computed(() => item.value?.origin?.via === "tor" || isOnion(item.value?.url ?? ""));
+const bookFile = computed(() => item.value?.book?.file ?? "");
+/** Pawn has no text of a book that only came as a file. */
+const noText = computed(() => isBook.value && !item.value?.book?.parts);
 
 async function loadOutline(id: string, mine = ticket): Promise<void> {
   try {
@@ -240,11 +246,11 @@ function ask(part?: number): void {
     <template v-else>
       <div class="insp__tabs">
         <button type="button" class="seg-btn insp__tab" :class="{ 'insp__tab--on': tab === 'info' }" @click="tab = 'info'">Info</button>
-        <button type="button" class="seg-btn insp__tab" :class="{ 'insp__tab--on': tab === 'read' }" @click="tab = 'read'">Read</button>
+        <button v-if="!noText" type="button" class="seg-btn insp__tab" :class="{ 'insp__tab--on': tab === 'read' }" @click="tab = 'read'">Read</button>
         <div class="col" />
         <q-btn flat dense round size="sm" icon="forum" @click="ask(isBook && tab === 'read' ? (lib.bookPart ?? undefined) : undefined)"><q-tooltip>Ask Pawn about it</q-tooltip></q-btn>
-        <q-btn v-if="!isBook" flat dense round size="sm" icon="chrome_reader_mode" @click="openPreview(item.url)">
-          <q-tooltip>Open the live page in the reader</q-tooltip>
+        <q-btn v-if="!isBook" flat dense round size="sm" icon="chrome_reader_mode" @click="overTor ? openBrowser(item.url, { profile: 'tor' }) : openPreview(item.url)">
+          <q-tooltip>{{ overTor ? "Open the live page in the Tor browser" : "Open the live page in the reader" }}</q-tooltip>
         </q-btn>
         <q-btn v-if="shares.enabled" flat dense round size="sm" :class="{ 'insp__shared': shares.activeFor('library', item.id).length }" icon="vpn_key" aria-label="Share" @click="openShare('library', item.id, item.title)">
           <q-tooltip>{{ shares.activeFor("library", item.id).length ? "Shared: a public link is live" : "Share with a public link" }}</q-tooltip>
@@ -254,7 +260,7 @@ function ask(part?: number): void {
         </q-btn>
       </div>
 
-      <div v-if="tab === 'info'" class="insp__body">
+      <div v-if="tab === 'info' || noText" class="insp__body">
         <div class="insp__head">
           <h2 class="insp__title">{{ item.title }}</h2>
           <q-spinner-dots v-if="saving" size="18px" class="insp__edit insp__edit--on" />
@@ -281,7 +287,18 @@ function ask(part?: number): void {
           <span>{{ (item.book?.format ?? "book").toUpperCase() }}</span>
           <span v-if="item.book?.pages"> · {{ item.book.pages }} pages</span>
           <span> · linked {{ ageLabel(item.saved_at) }} ago</span>
-          <div class="insp__file">The file is on the e-reader. Pawn has its text.</div>
+          <div v-if="!noText" class="insp__file">The book is on the e-reader. Pawn has its text.</div>
+          <div v-else class="insp__file">Pawn keeps the file, but has not read the text: that comes from the e-reader.</div>
+          <q-btn
+            v-if="bookFile"
+            flat
+            dense
+            no-caps
+            size="sm"
+            :icon="item.book?.format === 'pdf' ? 'menu_book' : 'download'"
+            :label="item.book?.format === 'pdf' ? 'Open the PDF' : 'Open the file'"
+            @click="openFile(bookFile)"
+          />
         </div>
         <template v-else>
           <div class="insp__meta age">
@@ -291,7 +308,8 @@ function ask(part?: number): void {
             <span> · {{ item.reading_minutes }} min</span>
             <span> · saved {{ ageLabel(item.saved_at) }} ago</span>
           </div>
-          <a :href="item.url" target="_blank" rel="noopener noreferrer" class="insp__url ellipsis">{{ item.url }}</a>
+          <a v-if="overTor" href="#" class="insp__url ellipsis" @click.prevent="openBrowser(item.url, { profile: 'tor' })">{{ item.url }}</a>
+          <a v-else :href="item.url" target="_blank" rel="noopener noreferrer" class="insp__url ellipsis">{{ item.url }}</a>
         </template>
 
         <form v-if="editing" class="insp__rename" :class="{ 'insp__rename--busy': saving }" :aria-busy="saving" @submit.prevent="saveEdit" @keydown.esc.stop.prevent="cancelEdit">
@@ -445,7 +463,7 @@ function ask(part?: number): void {
           <q-btn v-if="!podcast && !isBook" flat dense no-caps size="sm" icon="refresh" label="Re-read" :loading="busy === 'reread'" @click="run('reread')">
             <q-tooltip>Read the page again and refresh the article (tags and notes stay)</q-tooltip>
           </q-btn>
-          <q-btn flat dense no-caps size="sm" icon="sell" label="Re-tag" :loading="busy === 'enrich'" @click="run('enrich')" />
+          <q-btn v-if="!noText" flat dense no-caps size="sm" icon="sell" label="Re-tag" :loading="busy === 'enrich'" @click="run('enrich')" />
           <ListenButton
             v-if="!podcast && !isBook"
             icon="graphic_eq"

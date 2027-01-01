@@ -882,6 +882,44 @@ class BrowseServerConfig(BaseModel):
     live_quality: int = 70
 
 
+class BrowseTorConfig(BrowseServerConfig):
+    """``browse.tor:`` — a second server browser whose traffic all goes through Tor.
+
+    Own profile, own relay, own device (``tor``); ``.onion`` addresses are
+    routed to it. Install it with ``pawn-server browser setup --tor``. See
+    docs/BROWSE.md#tor.
+    """
+
+    # Empty → ``{state_dir}/browser-tor``. Browse, Chromium and the extension
+    # are shared with ``browse.server``.
+    device_name: str = "tor"
+    relay_port: int = 19998
+    # The DevTools port (localhost) stays open: a restart would close Pawn's
+    # tabs and take a while over Tor.
+    live_view: str = "always"
+    live_idle_s: float = 900.0
+    # Port of the Tor that Pawn runs, on 127.0.0.1.
+    socks_port: int = 19250
+    # ``host:port`` of a Tor you run yourself; Pawn then starts none.
+    external_socks: str = ""
+    # Bridge lines (obfs4, webtunnel, snowflake, …) for networks that block Tor.
+    bridges: list[str] = Field(default_factory=list)
+    # Round trip budget; onion sites are slow. At most 135 (the tools' limit is 150).
+    command_timeout_s: float = 120.0
+    # Named onion sites (name → URL) for ``browser_open --site`` and the
+    # portal's Tor start page. Only the user edits these.
+    sites: dict[str, str] = Field(default_factory=dict)
+
+
+class BrowseDownloadsConfig(BaseModel):
+    """``browse.downloads:`` — files the user downloads in the portal's Browser tab."""
+
+    # Largest file, checked while it arrives.
+    max_mb: int = 500
+    # A finished download nobody saved is deleted after this long.
+    keep_hours: float = 24.0
+
+
 class BrowsePulsesConfig(BaseModel):
     """``browse.pulses:`` — recipes run on a schedule (docs/BROWSE.md)."""
 
@@ -922,6 +960,8 @@ class BrowseConfig(BaseModel):
     research_max_pages: int = 12
     research_model: Optional[str] = None
     server: BrowseServerConfig = Field(default_factory=BrowseServerConfig)
+    tor: BrowseTorConfig = Field(default_factory=BrowseTorConfig)
+    downloads: BrowseDownloadsConfig = Field(default_factory=BrowseDownloadsConfig)
     pulses: BrowsePulsesConfig = Field(default_factory=BrowsePulsesConfig)
 
 

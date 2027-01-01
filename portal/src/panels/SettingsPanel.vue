@@ -2,6 +2,7 @@
 // The Settings tool tab: a curated subset of pawnai.yaml (the server's
 // settings_registry), saved as overrides in {state_dir}/settings.override.yaml.
 // pawnai.yaml itself is never edited; Reset drops the override.
+import SiteRows from "@/components/settings/SiteRows.vue";
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { api, HttpError, type SettingField, type SettingsPayload, type SettingsStatus } from "@/api";
 import { useChatsStore } from "@/stores/chats";
@@ -333,7 +334,7 @@ function otherDirty(path: string): string[] {
 const voiceOptions = ref<string[]>([]);
 
 async function loadVoices(): Promise<void> {
-  if (!data.value?.fields.some((f) => f.type === "voice" || f.type === "map")) return;
+  if (!data.value?.fields.some((f) => f.type === "voice" || (f.type === "map" && f.values !== "onion"))) return;
   try {
     const got = await api().libraryLanguages();
     voiceOptions.value = (got.voices ?? []).map((v) => v.id);
@@ -848,6 +849,10 @@ onMounted(load);
                       :error="Boolean(errors[f.path])"
                       :error-message="errors[f.path]"
                     />
+                    <div v-else-if="f.type === 'map' && f.values === 'onion'" class="map-rows">
+                      <SiteRows v-model="drafts[f.path]" />
+                      <div v-if="errors[f.path]" class="text-negative text-caption">{{ errors[f.path] }}</div>
+                    </div>
                     <div v-else-if="f.type === 'map'" class="map-rows">
                       <div v-for="(row, i) in drafts[f.path]" :key="i" class="row items-center no-wrap q-gutter-x-sm q-mb-xs">
                         <q-select

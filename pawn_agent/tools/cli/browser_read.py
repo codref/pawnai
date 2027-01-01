@@ -20,14 +20,19 @@ def main(argv: list[str] | None = None) -> int:
     from pawn_server.core import device_commands  # noqa: PLC0415
     from pawn_server.core.browser.routing import (  # noqa: PLC0415
         browser_line,
+        command_timeout_s,
         pick_browser,
         remember_open,
         resolve_tab,
+        site_url,
     )
 
     parser = argparse.ArgumentParser(prog="browser_read", description="Read a web page.")
     parser.add_argument("op", choices=["open", "text", "close"])
     parser.add_argument("--url", default=None, help="open: the page to open")
+    parser.add_argument(
+        "--site", default=None, help="open: a named onion site from the user's list"
+    )
     parser.add_argument(
         "--allow", default=None, help="open: extra hosts the tab may visit (comma separated)"
     )
@@ -50,7 +55,8 @@ def main(argv: list[str] | None = None) -> int:
         "--device",
         default=None,
         help="open: server (default), my-browser (the user's desktop browser), any, or a "
-        "device name; later calls go to the tab's own browser",
+        "device name; .onion pages use tor by themselves; later calls go to the tab's "
+        "own browser",
     )
     parser.add_argument("--conversation", default="", help=argparse.SUPPRESS)
     parser.add_argument("--config", default=None)
@@ -60,8 +66,10 @@ def main(argv: list[str] | None = None) -> int:
         op = "snapshot" if args.op == "text" and args.snapshot else args.op
         tool_args: dict = {"op": op}
         if op == "open":
+            if args.site:
+                args.url = site_url(cfg, args.site)
             if not args.url:
-                return fail("browser_open needs --url")
+                return fail("browser_open needs --url (or --site NAME)")
             tool_args["url"] = args.url
             if args.allow:
                 tool_args["allowed_origins"] = [
@@ -81,12 +89,15 @@ def main(argv: list[str] | None = None) -> int:
             tool = "browse_act"
             tool_args.pop("text", None)
             tool_args["after"] = "none" if args.no_text else "snapshot"
+        device = pick_browser(
+            cfg, args.device or "", tool, tool_args.get("tab"), str(tool_args.get("url") or "")
+        )
         view = device_commands.run_command(
             cfg.db_dsn,
             tool,
             tool_args,
-            device=pick_browser(cfg, args.device or "", tool, tool_args.get("tab")),
-            timeout_s=float(cfg.browse.command_timeout_s),
+            device=device,
+            timeout_s=command_timeout_s(cfg, device),
             fresh_s=float(cfg.devices.presence_fresh_s),
         )
         text = device_commands.describe(view)

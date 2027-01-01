@@ -510,7 +510,13 @@ def build_router(get_cfg: Callable[..., Any], require_token: Callable[..., Any])
             raise HTTPException(422, "a book is read from the e-reader's file")
         url = item["source_url"] or item["url"]
         try:
-            read = await asyncio.to_thread(lp.read_page, url, cfg=cfg, fresh=True)
+            read = await asyncio.to_thread(
+                lp.read_page,
+                url,
+                cfg=cfg,
+                fresh=True,
+                tor=item["origin"].get("via") == "tor",
+            )
         except lp.PreviewError as exc:
             raise HTTPException(422, str(exc)) from exc
         view, _ = await _call(library.save, cfg, read)

@@ -355,6 +355,114 @@ pulse writes one Inbox item a day, "Pawn needs you to log in for pulse …",
 whose payload (`needs_human: true`, `url`, `login_url`) drives the **Log in**
 button.
 
+The Browser tab has a **Web | Tor** switch: this section is about Web; Tor is
+[below](#tor). Each keeps its own connection, so switching loses nothing. On a
+phone a tap clicks, a drag scrolls, and pages get a phone-sized window.
+
+## Downloads
+
+In the Browser tab, on the web and over Tor, a file you download waits in a
+shelf under the page until you decide:
+
+| File | Goes to |
+|---|---|
+| EPUB, PDF | **Save to Library**: a book ([LIBRARY.md](LIBRARY.md#books)) |
+| MP3 and other audio | **Save to Library**: Music |
+| Anything | **Save to folder**: a vault folder you pick; never over an existing file |
+| The page itself | the bookmark button: a Library article |
+
+Chromium shows PDFs, songs and pictures in the tab instead of downloading them;
+the bookmark button then fetches the file into the shelf.
+
+- Files wait in `{browser dir}/downloads/` and are deleted after
+  `browse.downloads.keep_hours` (24). `browse.downloads.max_mb` (500) is
+  checked while the file arrives.
+- The type is read from the content, not the name; a mismatch is shown. The
+  name is rebuilt. A book's title is read in a short-lived, limited process.
+- **There is no virus scan.** The shelf says so.
+- Only you can download. Everywhere else Chromium refuses it
+  (`download_restrictions: 3` in the profile), so a page Pawn reads cannot put
+  a file on the server.
+- API: `GET /v1/portal/browser/downloads`, `POST …/{id}/library`,
+  `POST …/{id}/vault`, `DELETE …/{id}`. Code: `pawn_server/core/browser/downloads.py`.
+
+## Tor
+
+A second Chromium, with its own profile, whose traffic all goes through a Tor
+process that Pawn runs. Pawn uses it for onion sites; you use it in the Browser
+tab. Laptops and phones need no Tor: the server is the gateway.
+
+```bash
+pawn-server browser setup --tor
+```
+
+This downloads the Tor Expert Bundle, checks its signature against the Tor
+Browser Developers key (needs `gpgv`; a bad signature stops the setup) and
+pairs the second profile. No root needed. Then switch it on in Settings → Tor,
+or in the config, and restart `pawn-server serve`:
+
+```yaml
+browse:
+  tor:
+    enabled: true
+    sites:                      # names Pawn and the start page know
+      library: http://….onion
+    # external_socks: 127.0.0.1:9050   # your own Tor instead of a managed one
+    # bridges: ["obfs4 …"]             # where Tor is blocked
+```
+
+**Pawn.** An onion address always opens in this browser; the clear web only
+with `--device tor`. `browser_open --site library` opens a named site, which is
+how you ask by voice. Only you can edit the names, so a page cannot swap in a
+fake address. A mistyped onion address is caught by its checksum before
+anything is opened. The rules for acting are those of the web
+([Limits](#limits)); pages get up to two minutes, and chats and assistants show
+"Opening over Tor". Off: `browse.tor.act: false`.
+
+**You.** The Tor view starts a **private** session: your own tabs and cookies,
+erased when you leave, which Pawn cannot see.
+
+- **New identity** closes those tabs, erases their data and asks Tor for new
+  circuits.
+- **Block scripts** (⋮) is like Tor Browser's safest level.
+- **Use Pawn's profile** (⋮) is for logging in to a site Pawn should then use.
+  **Log in** on an Inbox item opens it that way.
+- `#/browser?profile=tor&url=…` links straight to a page.
+
+**What it protects, and what not.**
+
+| Protected | Not protected |
+|---|---|
+| Sites see neither your address nor the server's | Chromium can be told apart from Tor Browser: this is not its anonymity |
+| Your device never contacts the site or runs its scripts | The server sees everything, and so does anyone with your portal token |
+| A private session leaves no cookies | Pages **Pawn** reads go to the chat's model provider |
+| Onion names never reach a DNS server | A page saved to the Library goes to the model that summarises it |
+
+Your traffic and Pawn's go through the same Tor and may share circuits. A
+clear-web link opened later from a saved note uses the server's own address.
+Open the portal over HTTPS: on plain HTTP your network can watch the view, and
+the tab warns about it.
+
+Onion links behave the same everywhere: the link preview never looks the name
+up, the reader reads it over Tor without a direct fallback, pictures are left
+out of pages saved over Tor, and the assistants open such links in this tab.
+The browser you lend from your desktop refuses them.
+
+**Checking for leaks.** Chromium ignores switches it does not know, so after an
+update run the test that records what really leaves the machine:
+
+```bash
+PAWN_TOR_LEAK_TEST=1 pytest --no-cov tests/test_browser_tor_leaks.py
+```
+
+The Tor browser uses Chromium's own password store, not the desktop keyring.
+The web browser uses the keyring: while it is locked (after a reboot, before
+anyone logs in to the desktop) that browser cannot load any page.
+
+Code: `pawn_core/onion.py`, `pawn_server/core/browser/tor.py`, `routing.py`,
+`live.py`. Files: `{state_dir}/browser-tor`, left out of backups like the web
+browser's unless `backup.include.browser` is on.
+
 ## Your desktop browser
 
 `pawnai-assistant` (Linux) can lend your own browser, with your logins: it

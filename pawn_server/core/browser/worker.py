@@ -14,21 +14,27 @@ import time
 from typing import Any, Callable
 
 from pawn_server.core import device_commands, devices
-from pawn_server.core.browser import live
+from pawn_server.core.browser import downloads, live
 from pawn_server.core.browser.commands import run_browse_act, run_browse_read, run_browse_run
-from pawn_server.core.browser.paths import BrowserPaths
+from pawn_server.core.browser.paths import SERVER, TOR, BrowserPaths, profile_settings
 from pawn_server.core.browser.runtime import BrowseError, BrowserRuntime
 
 logger = logging.getLogger(__name__)
 
 
-def capabilities(cfg: Any) -> list[str]:
-    """Device tools the server browser offers."""
+#: ``platform`` each profile registers its device with (see :mod:`.routing`).
+PLATFORMS = {SERVER: "pawn-server", TOR: "pawn-tor"}
+
+
+def capabilities(cfg: Any, profile: str = SERVER) -> list[str]:
+    """Device tools a server browser offers."""
     tools = ["browse_read", "browse_run"]
-    if cfg.browse.server.act:
+    if profile_settings(cfg, profile).act:
         # Both type into pages: browse.server.act: false turns them off.
         tools[1:1] = ["browse_act"]
-        tools += ["browse_flow", "browse_demonstrate"]
+        tools += ["browse_flow"]
+        if profile == SERVER:
+            tools += ["browse_demonstrate"]
     return tools
 
 
@@ -85,7 +91,8 @@ def is_long(cmd: dict[str, Any]) -> bool:
 
 def ensure_device(cfg: Any, paths: BrowserPaths) -> str:
     """Return the server browser's device id, registering it on first run."""
-    name = str(cfg.browse.server.device_name or "server").strip()
+    profile = paths.profile_name
+    name = str(profile_settings(cfg, profile).device_name or profile).strip()
     device_id = str(paths.read_state().get("device_id") or "")
     if device_id:
         try:
@@ -93,25 +100,40 @@ def ensure_device(cfg: Any, paths: BrowserPaths) -> str:
         except devices.DeviceError:
             device_id = ""
     if not device_id:
-        reg = devices.register_device(cfg.db_dsn, name, kind="desktop", platform="pawn-server")
+        reg = devices.register_device(cfg.db_dsn, name, kind="desktop", platform=PLATFORMS[profile])
         device_id = reg["device_id"]
         paths.write_state(device_id=device_id)
         logger.info("browser: registered device %s (%s)", name, device_id)
-    devices.update_device(cfg.db_dsn, device_id, name=name, capabilities=capabilities(cfg))
+    devices.update_device(cfg.db_dsn, device_id, name=name, capabilities=capabilities(cfg, profile))
     return device_id
 
 
-def handle_command(cfg: Any, browser: Any, device_id: str, cmd: dict[str, Any]) -> None:
+def _wrong_browser(args: dict[str, Any]) -> bool:
+    """An onion page asked of the browser that has no Tor."""
+    from pawn_core.onion import is_onion_url  # noqa: PLC0415
+
+    return bool(args.get("url")) and is_onion_url(str(args["url"]))
+
+
+def handle_command(
+    cfg: Any, browser: Any, device_id: str, cmd: dict[str, Any], profile: str = SERVER
+) -> None:
     """Run one device command and post its result (never raises)."""
     dsn = cfg.db_dsn
     op = str((cmd.get("args") or {}).get("op") or "")
-    timeout = float(cfg.browse.command_timeout_s)
+    settings = profile_settings(cfg, profile) if profile == TOR else cfg.browse
+    timeout = float(settings.command_timeout_s)
     try:
         tool = cmd["tool"]
-        if tool not in capabilities(cfg):
-            raise BrowseError(f"the server browser does not run {tool}", code="unsupported")
+        if tool not in capabilities(cfg, profile):
+            raise BrowseError(f"the {profile} browser does not run {tool}", code="unsupported")
         # Validate again on the device side: the queue is shared with other writers.
         args = device_commands.validate_args(tool, cmd.get("args"))
+        if profile == SERVER and _wrong_browser(args):
+            raise BrowseError(
+                "this browser has no Tor; .onion pages open in the Tor browser",
+                code="unsupported",
+            )
         if tool == "browse_demonstrate":
             from pawn_server.core.browser.demonstrate import run_browse_demonstrate  # noqa: PLC0415
 
@@ -159,6 +181,8 @@ def handle_command(cfg: Any, browser: Any, device_id: str, cmd: dict[str, Any]) 
 async def _ensure_running(runtime: BrowserRuntime) -> bool:
     """(Re)start the relay and Chromium; True once the extension is connected."""
     await asyncio.to_thread(runtime.stop)
+    if not await asyncio.to_thread(runtime.prepare):
+        return False
     await asyncio.to_thread(runtime.start_relay)
     await asyncio.to_thread(runtime.start_chrome)
     return await asyncio.to_thread(runtime.wait_connected, 45.0)
@@ -166,7 +190,8 @@ async def _ensure_running(runtime: BrowserRuntime) -> bool:
 
 async def run_loop(cfg: Any, runtime: BrowserRuntime, device_id: str) -> None:
     dsn = cfg.db_dsn
-    poll = max(0.05, float(cfg.browse.server.poll_s))
+    profile = runtime.paths.profile_name
+    poll = max(0.05, float(profile_settings(cfg, profile).poll_s))
     backoff = 2.0
     healthy = False
     next_check = 0.0
@@ -179,6 +204,10 @@ async def run_loop(cfg: Any, runtime: BrowserRuntime, device_id: str) -> None:
             else:
                 healthy = await _ensure_running(runtime)
             next_check = now + PRESENCE_EVERY_S
+            try:
+                await asyncio.to_thread(downloads.Holding(cfg, runtime.paths).prune)
+            except OSError as exc:
+                logger.warning("browser: old downloads not deleted: %s", exc)
             try:
                 await asyncio.to_thread(
                     devices.update_presence,
@@ -202,12 +231,12 @@ async def run_loop(cfg: Any, runtime: BrowserRuntime, device_id: str) -> None:
                 # Watch me waits for a person for minutes: run it beside the
                 # loop so reads, runs and pulses keep going.
                 task = asyncio.create_task(
-                    asyncio.to_thread(handle_command, cfg, runtime, device_id, cmd)
+                    asyncio.to_thread(handle_command, cfg, runtime, device_id, cmd, profile)
                 )
                 long_running.add(task)
                 task.add_done_callback(long_running.discard)
             else:
-                await asyncio.to_thread(handle_command, cfg, runtime, device_id, cmd)
+                await asyncio.to_thread(handle_command, cfg, runtime, device_id, cmd, profile)
         # Live view (portal Browser tab): open or close the DevTools port
         # between commands, so a Chromium restart never cuts one short. Not
         # while someone is demonstrating: a restart would close their tab.
@@ -219,22 +248,31 @@ async def run_loop(cfg: Any, runtime: BrowserRuntime, device_id: str) -> None:
         await asyncio.sleep(poll)
 
 
-async def start_browser_worker(cfg: Any) -> None:
+async def start_browser_worker(cfg: Any, profile: str = SERVER) -> None:
     """Run until cancelled. Never returns early: ``serve`` stops when a worker ends."""
-    paths = BrowserPaths.from_cfg(cfg)
+    from pawn_server.core.browser.tor import runtime_for  # noqa: PLC0415
+
+    paths = BrowserPaths.from_cfg(cfg, profile)
+    settings = profile_settings(cfg, profile)
     missing = paths.missing()
     if missing:
-        logger.error("browser worker idle: %s. Run `pawn-server browser setup`.", missing)
+        flag = " --tor" if profile == TOR else ""
+        logger.error(
+            "%s browser worker idle: %s. Run `pawn-server browser setup%s`.",
+            profile,
+            missing,
+            flag,
+        )
         await asyncio.Event().wait()
-    runtime = BrowserRuntime(paths, cfg.browse.server)
+    runtime = runtime_for(paths, settings)
     # A port file from an earlier run names a browser that is gone.
     live.clear_port(paths)
-    if live.live_mode(cfg) == "always":
+    if live.live_mode(cfg, profile) == "always":
         runtime.debug_port = live.free_port()
     device_id = await asyncio.to_thread(ensure_device, cfg, paths)
-    logger.info("browser worker: device %s, files in %s", device_id, paths.root)
+    logger.info("%s browser worker: device %s, files in %s", profile, device_id, paths.root)
     try:
         await run_loop(cfg, runtime, device_id)
     finally:
         live.clear_port(paths)
-        await asyncio.to_thread(runtime.stop)
+        await asyncio.to_thread(runtime.close)

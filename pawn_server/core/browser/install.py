@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from pawn_server.core.browser.crx import unpack_with_key
-from pawn_server.core.browser.paths import BROWSE_PACKAGE, EXTENSION_ID, BrowserPaths
+from pawn_server.core.browser.paths import BROWSE_PACKAGE, EXTENSION_ID, TOR, BrowserPaths
 from pawn_server.core.browser.runtime import BrowserRuntime
 
 CFT_INDEX = (
@@ -263,6 +263,41 @@ def pair(runtime: BrowserRuntime, *, log: Log = print, timeout: float = 120.0) -
 
 
 # ── Orchestration ─────────────────────────────────────────────────────────
+
+
+def setup_tor(cfg: Any, *, force: bool = False, log: Log = print) -> dict[str, Any]:
+    """Install Tor and pair the Tor browser's own profile (docs/BROWSE.md#tor).
+
+    Uses the Browse, Chromium and extension of the server browser, installing
+    them first when they are missing. *force* fetches the current Tor and pairs
+    again; it does not touch the server browser.
+    """
+    from pawn_server.core.browser import tor  # noqa: PLC0415
+
+    if BrowserPaths.from_cfg(cfg).missing():
+        setup(cfg, log=log)
+    paths = BrowserPaths.from_cfg(cfg, TOR)
+    paths.root.mkdir(parents=True, exist_ok=True)
+    try:
+        external = tor.external_socks(cfg.browse.tor) is not None
+        if external:
+            log("Using your own Tor (browse.tor.external_socks).")
+        elif force or not paths.tor_bin.is_file():
+            paths.write_state(tor_version=tor.install_tor(paths, log=log))
+        state = paths.write_state(external_tor=external)
+    except tor.TorError as exc:
+        raise SetupError(str(exc)) from exc
+    if force or not state.get("paired"):
+        runtime = tor.TorRuntime(paths, cfg.browse.tor)
+        try:
+            log("Connecting to the Tor network …")
+            if not runtime.prepare():
+                raise SetupError(f"Tor did not connect; see {paths.logs / 'tor.log'}")
+            pair(runtime, log=log)
+        finally:
+            runtime.close()
+        state = paths.write_state(paired=True, paired_at=time.strftime("%Y-%m-%dT%H:%M:%S"))
+    return state
 
 
 def setup(cfg: Any, *, force: bool = False, log: Log = print) -> dict[str, Any]:

@@ -290,6 +290,9 @@ def local_sources(cfg: Any, backup_dir: Path) -> list[tuple[str, Path, set[Path]
         browser_dir = _resolve(cfg.browse.server.dir) if cfg.browse.server.dir else sdir / "browser"
         if not include.browser:
             skip.add(browser_dir.resolve())
+            # The Tor profile (docs/BROWSE.md#tor); a custom dir lies outside.
+            tor_dir = str(getattr(getattr(cfg.browse, "tor", None), "dir", "") or "")
+            skip.add((_resolve(tor_dir) if tor_dir else sdir / "browser-tor").resolve())
         out.append(("state", sdir, skip))
     elif include.browser and cfg.browse.server.dir:
         bdir = _resolve(cfg.browse.server.dir)

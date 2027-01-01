@@ -398,6 +398,17 @@ browse:
     user_agent: ""             # empty -> normal Chrome UA (not HeadlessChrome)
     chrome_args: []
     poll_s: 0.5
+  tor:
+    # A second browser behind Tor, for onion sites (docs/BROWSE.md#tor).
+    # Install and pair it first: `pawn-server browser setup --tor`.
+    enabled: false
+    act: true                  # Pawn may click and type there; false = read only
+    sites: {}                  # name: http://….onion (also in Settings -> Tor)
+    external_socks: ""         # host:port of your own Tor; empty -> Pawn runs one
+    bridges: []                # bridge lines, where Tor is blocked
+  downloads:                   # files you download in the portal's Browser tab
+    max_mb: 500
+    keep_hours: 24             # what you do not save is deleted after this
 
 edge:
   # Stateless model calls for desktop assistants (pawn-assistant `backends:`).

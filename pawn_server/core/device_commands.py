@@ -207,6 +207,8 @@ def _browse_url(raw: Any) -> tuple[str, str]:
     """Return ``(url, host)`` for an http(s) URL; a bare host gets https://."""
     from urllib.parse import urlparse  # noqa: PLC0415
 
+    from pawn_core import onion  # noqa: PLC0415
+
     url = str(raw or "").strip()
     if not url:
         raise CommandError("a url is required")
@@ -214,10 +216,15 @@ def _browse_url(raw: Any) -> tuple[str, str]:
         # "mailto:x", "javascript:…" are schemes; "host:8080" is not.
         if re.match(r"^[a-z][a-z0-9+.-]*:(?!\d)", url, re.IGNORECASE):
             raise CommandError("url must be an http(s) URL")
-        url = "https://" + url
+        url = onion.with_scheme(url)
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname or len(url) > 2000:
         raise CommandError("url must be an http(s) URL")
+    if onion.is_onion(parsed.hostname) and not onion.valid_onion(parsed.hostname):
+        raise CommandError(
+            f"{parsed.hostname} is not a real onion address (its checksum is wrong): a typo, or "
+            "made up. Copy it from where the user gave it, or use a named site."
+        )
     return url, parsed.hostname
 
 
@@ -438,7 +445,9 @@ def _validate_browse_flow(raw: dict[str, Any]) -> dict[str, Any]:
         clean_params: dict[str, str] = {}
         for key, value in params.items():
             if not _SLOT_NAME_RE.match(str(key)) or len(str(value)) > 4000:
-                raise CommandError(f"param {key!r} is not a short name with at most 4000 characters")
+                raise CommandError(
+                    f"param {key!r} is not a short name with at most 4000 characters"
+                )
             clean_params[str(key)] = str(value)
         clean["params"] = clean_params
         if op == "ask":
@@ -789,6 +798,8 @@ def resolve_device(
             "No assistant is registered with pawn-server (phone bridge is off).", status_code=404
         )
     if device == "auto":
+        # Tor is only used when asked for (browser/routing.py).
+        rows = [row for row in rows if row.platform != "pawn-tor"]
         picked = pick_auto(rows, tool=tool, fresh_s=fresh_s)
         if picked is None:
             raise CommandError(f"No registered assistant offers {tool}.", status_code=404)
@@ -798,6 +809,7 @@ def resolve_device(
         if not matches:
             raise CommandError(f"Unknown device {device!r}", status_code=404)
         return matches[0]
+    rows = [row for row in rows if row.platform != "pawn-tor"] or rows
     if len(rows) > 1:
         names = ", ".join(row.name for row in rows)
         raise CommandError(f"Several devices are registered ({names}); pass --device NAME or auto")

@@ -42,6 +42,7 @@ def _propose(cfg: Any, ns: argparse.Namespace) -> int:
     import yaml  # noqa: PLC0415
 
     from pawn_agent.tools.cli._content import read_content_file  # noqa: PLC0415
+    from pawn_core.onion import with_scheme  # noqa: PLC0415
     from pawn_core.vault_config import vault_store_from_config  # noqa: PLC0415
     from pawn_server.core.browser import recipes, workflows  # noqa: PLC0415
 
@@ -58,7 +59,7 @@ def _propose(cfg: Any, ns: argparse.Namespace) -> int:
     if not isinstance(spec, dict):
         return fail("the spec block must be a mapping with params, slots and run")
     script = read_content_file(ns.script_file) if ns.script_file else "return {};"
-    start_url = ns.start_url if "://" in ns.start_url else "https://" + ns.start_url
+    start_url = with_scheme(ns.start_url)
     host = urlparse(start_url).hostname or ""
     if not host:
         return fail("--start-url must be an http(s) URL")

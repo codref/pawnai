@@ -9,8 +9,8 @@ import WebSourceLink from "@/components/WebSourceLink.vue";
 import { relativeTime, fullTime } from "@/lib/time";
 import { vTarget, type Target } from "@/lib/targets";
 import { DND_INBOX_ITEMS, DND_NODES, setDragLabel } from "@/lib/dnd";
-import { loginUrl, needsHuman } from "@/lib/browserLive";
-import { openBrowser } from "@/router";
+import { needsHuman } from "@/lib/browserLive";
+import { openLogin } from "@/router";
 
 const props = withDefaults(
   defineProps<{
@@ -84,7 +84,7 @@ function onDragStart(ev: DragEvent): void {
       </q-btn>
     </div>
     <div v-if="needsHuman(item)" class="row q-gutter-x-xs q-mt-xs actions">
-      <q-btn flat dense no-caps size="sm" color="primary" icon="login" label="Log in" @click.stop="openBrowser(loginUrl(item))">
+      <q-btn flat dense no-caps size="sm" color="primary" icon="login" label="Log in" @click.stop="openLogin(item)">
         <q-tooltip>Open the page in the server browser (Browser tab) and sign in there</q-tooltip>
       </q-btn>
     </div>

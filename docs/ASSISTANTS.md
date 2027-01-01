@@ -86,6 +86,17 @@ agent tool: the server sends it before a call, see
 `media_find`, `media_control`, `media_now`) is in the `library` skill; see
 [LIBRARY.md](LIBRARY.md#voice-playback).
 
+## Onion sites
+
+The server is the Tor gateway ([BROWSE.md](BROWSE.md#tor)); laptops and phones
+have no Tor. Ask by the name you gave the site in Settings → Tor ("open my
+library on Tor"): nobody can dictate an onion address. Like all browsing it
+needs full access. A page can take a minute: the assistant shows "Opening over
+Tor", and keep-alives every 10 s hold the turn open.
+
+Onion links in an answer open the portal's Tor browser: on Linux through the
+assistant's own `/tor?url=` address, on Android when you tap the link.
+
 ## Wake-word training loop
 
 ```

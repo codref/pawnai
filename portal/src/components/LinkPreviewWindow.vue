@@ -21,7 +21,8 @@ import {
   type WinRect,
 } from "@/lib/linkPreview";
 import { loadJson, saveJson } from "@/lib/storage";
-import { openWeb } from "@/router";
+import { isOnion } from "@/lib/onion";
+import { openBrowser, openWeb } from "@/router";
 import { useTabsStore } from "@/stores/tabs";
 import LinkPreviewBody from "./LinkPreviewBody.vue";
 
@@ -162,7 +163,8 @@ function close(): void {
 }
 
 function openInBrowser(): void {
-  window.open(current(), "_blank", "noopener,noreferrer");
+  if (isOnion(current())) openBrowser(current());
+  else window.open(current(), "_blank", "noopener,noreferrer");
   close();
 }
 

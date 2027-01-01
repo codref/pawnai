@@ -100,6 +100,17 @@ def _check_voice(value: Any) -> str:
     return format_voice(engine, name) if (name or engine != "kokoro") else text
 
 
+def _check_onion(name: str, value: Any) -> str:
+    from pawn_core.onion import host_of, valid_onion, with_scheme  # noqa: PLC0415
+
+    url = with_scheme(str(value or ""))
+    if not url:
+        return ""
+    if not url.startswith(("http://", "https://")) or not valid_onion(host_of(url)):
+        raise ValueError(f"{name}: not a valid onion address (check it for a typo)")
+    return url
+
+
 def _check_map(f: reg.SettingField, value: Any) -> dict[str, str]:
     """A ``{key: value}`` map; also accepts ``key: value`` lines. Empty values drop."""
     if isinstance(value, str):
@@ -119,7 +130,12 @@ def _check_map(f: reg.SettingField, value: Any) -> dict[str, str]:
         key = str(key).strip().lower()
         if keys and key not in keys:
             raise ValueError(f"Unknown key {key!r}")
-        val = _check_voice(val) if f.extra.get("values") == "voice" else str(val or "").strip()
+        if f.extra.get("values") == "voice":
+            val = _check_voice(val)
+        elif f.extra.get("values") == "onion":
+            val = _check_onion(key, val)
+        else:
+            val = str(val or "").strip()
         if val:
             out[key] = val
     return out
@@ -199,6 +215,8 @@ def _field_row(
     row.pop("min", None)
     if extra.get("keys"):
         row["keys"] = list(extra["keys"])
+    if extra.get("values"):
+        row["values"] = extra["values"]
     if extra.get("licence"):
         from pawn_server.core.licences import licence  # noqa: PLC0415
 
@@ -457,9 +475,7 @@ def build_router(get_cfg: Callable[[], Any], require_token: Callable[..., None])
     @router.patch("/catalog")
     async def settings_catalog(body: CatalogPatch, cfg: Any = Depends(get_cfg)) -> dict:
         try:
-            return await asyncio.to_thread(
-                patch_catalog, cfg, hidden=body.hidden, fetch=body.fetch
-            )
+            return await asyncio.to_thread(patch_catalog, cfg, hidden=body.hidden, fetch=body.fetch)
         except SettingsError as exc:
             raise _http(exc) from exc
 

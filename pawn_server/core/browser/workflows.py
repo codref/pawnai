@@ -521,7 +521,7 @@ def run_browse_flow(
         browser,
         {"url": recipe.start_url, "allowed_origins": origins},
         read_only=recipe.read_only,
-        timeout=min(budget, 30.0),
+        timeout=min(budget, max(timeout, 30.0)),
     )
     tab = nav["tab"]
     result.update({"tab": str(tab), "url": recipe.start_url, **_nav_fields(nav)})
@@ -558,11 +558,11 @@ def _setup_tab(
     Closes the tab again when anything fails."""
     from urllib.parse import urlparse  # noqa: PLC0415
 
-    from pawn_server.core.browser.commands import (
+    from pawn_server.core.browser.commands import (  # noqa: PLC0415
         _nav_fields,
         _open_tab,
         login_wall,
-    )  # noqa: PLC0415
+    )
     from pawn_server.core.browser.runtime import BrowseError  # noqa: PLC0415
 
     host = urlparse(recipe.start_url).hostname or ""
@@ -603,9 +603,9 @@ def _ask(browser: Any, recipe: Any, args: dict[str, Any], budget: float) -> dict
 
     Reuses ``args["tab"]`` when it still answers, else opens a fresh tab (the
     result says ``opened``) that stays open for the next question."""
-    from pawn_server.core.browser.commands import _tab_value  # noqa: PLC0415
-
     import time  # noqa: PLC0415
+
+    from pawn_server.core.browser.commands import _tab_value  # noqa: PLC0415
 
     t0 = time.monotonic()
     answer = recipe.slots["answer"]["selector"]
@@ -1150,9 +1150,17 @@ def _needs_human_item(cfg: Any, slug: str, error: str) -> None:
 
 def _device_run(cfg: Any, args: dict[str, Any], wanted: str) -> dict[str, Any]:
     from pawn_server.core import device_commands  # noqa: PLC0415
-    from pawn_server.core.browser.routing import resolve_browser  # noqa: PLC0415
+    from pawn_server.core.browser.routing import (  # noqa: PLC0415
+        command_timeout_s,
+        resolve_browser,
+    )
 
-    budget = float(cfg.browse.command_timeout_s)
+    try:
+        start_url = str(load_workflow(cfg, str(args.get("workflow") or "")).start_url)
+    except Exception:  # noqa: BLE001 — the browser reports the broken note
+        start_url = ""
+    device = resolve_browser(cfg, wanted, "browse_flow", start_url)
+    budget = command_timeout_s(cfg, device)
     if args.get("op") == "ask":
         # A page agent can think for a minute or two (browse.page_agent_timeout_s).
         budget = max(budget, min(float(cfg.browse.page_agent_timeout_s), 175.0))
@@ -1160,7 +1168,7 @@ def _device_run(cfg: Any, args: dict[str, Any], wanted: str) -> dict[str, Any]:
         cfg.db_dsn,
         "browse_flow",
         {**args, "timeout_s": int(budget) - 5},
-        device=resolve_browser(cfg, wanted, "browse_flow"),
+        device=device,
         timeout_s=budget + 10,
         fresh_s=float(cfg.devices.presence_fresh_s),
     )

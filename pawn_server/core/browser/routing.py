@@ -6,11 +6,14 @@
   while it reports fresh presence: a command for an absent desktop would just
   wait and expire.
 - ``any``: the server browser when it is up, otherwise the user's desktop.
+- ``tor``: the Tor browser (``browse.tor.device_name``). ``.onion`` pages always
+  go there; the clear web only when it is asked for by name.
 - ``auto`` / a device name or id: as ``device_commands.resolve_device``.
 """
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -18,8 +21,9 @@ from sqlalchemy import select
 
 from pawn_agent.utils.db import Device, _get_session
 
-#: ``platform`` the server browser registers with (see :mod:`.worker`).
+#: ``platform`` the server browsers register with (see :mod:`.worker`).
 SERVER_PLATFORM = "pawn-server"
+TOR_PLATFORM = "pawn-tor"
 ALIASES = ("server", "my-browser", "any")
 
 
@@ -30,14 +34,81 @@ def _fresh(row: Device, fresh_s: float, now: datetime) -> bool:
     return state != "away" and (now - row.presence_at).total_seconds() <= fresh_s
 
 
-def resolve_browser(cfg: Any, wanted: str, tool: str) -> str:
-    """Turn ``server`` / ``my-browser`` / ``any`` into a device id.
+def tor_name(cfg: Any) -> str:
+    return str(getattr(getattr(cfg.browse, "tor", None), "device_name", "") or "tor")
 
-    Anything else is returned unchanged for ``run_command`` to resolve.
-    """
+
+def _tor_browser(cfg: Any) -> str:
     from pawn_server.core.device_commands import CommandError  # noqa: PLC0415
 
-    choice = (wanted or "").strip() or str(cfg.browse.default_device or "server")
+    if not getattr(getattr(cfg.browse, "tor", None), "enabled", False):
+        raise CommandError(
+            "Tor browsing is off: run `pawn-server browser setup --tor`, set "
+            "browse.tor.enabled: true and restart pawn-server."
+        )
+    return tor_name(cfg)
+
+
+def _platform(cfg: Any, device: str) -> str:
+    """``platform`` of a device given by id or name ("" when unknown)."""
+    try:
+        with _get_session(cfg.db_dsn) as db:
+            row = db.scalars(
+                select(Device).where((Device.id == device) | (Device.name == device))
+            ).first()
+            return str(row.platform or "") if row else ""
+    except Exception:  # noqa: BLE001 — no database: only names are known
+        return ""
+
+
+def site_url(cfg: Any, name: str) -> str:
+    """URL of a named onion site (``browse.tor.sites``, edited only by the user)."""
+    from pawn_server.core.device_commands import CommandError  # noqa: PLC0415
+
+    sites = dict(getattr(getattr(cfg.browse, "tor", None), "sites", None) or {})
+    key = re.sub(r"[\W_]+", "", (name or "").lower())
+    for label, url in sites.items():
+        if key and re.sub(r"[\W_]+", "", label.lower()) == key:
+            return str(url)
+    known = ", ".join(sorted(sites)) or "none yet; the user adds them in Settings → Tor"
+    raise CommandError(f"No onion site named {name!r}. Known sites: {known}.")
+
+
+def is_tor_device(cfg: Any, device: str) -> bool:
+    device = (device or "").strip()
+    if not device or device in ALIASES:
+        return False
+    return device == tor_name(cfg) or _platform(cfg, device) == TOR_PLATFORM
+
+
+def command_timeout_s(cfg: Any, device: str) -> float:
+    """Round trip budget of the browser *device* (a :func:`resolve_browser` result)."""
+    if is_tor_device(cfg, device):
+        return min(float(cfg.browse.tor.command_timeout_s), 135.0)
+    return float(cfg.browse.command_timeout_s)
+
+
+def resolve_browser(cfg: Any, wanted: str, tool: str, url: str = "") -> str:
+    """Turn ``server`` / ``my-browser`` / ``any`` into a device id.
+
+    With an onion *url* the Tor browser is the only one that can open it: it
+    is used unless a different browser was named, which is an error, never a
+    silent switch. Anything else is returned unchanged for ``run_command``.
+    """
+    from pawn_core.onion import is_onion_url  # noqa: PLC0415
+    from pawn_server.core.device_commands import CommandError  # noqa: PLC0415
+
+    named = (wanted or "").strip()
+    if url and is_onion_url(url):
+        if named in ("", "server", "any", "auto") or is_tor_device(cfg, named):
+            return _tor_browser(cfg)
+        raise CommandError(
+            f"{named} cannot open .onion pages; only Pawn's Tor browser can "
+            f"(leave --device out, or use --device {tor_name(cfg)})."
+        )
+    choice = named or str(cfg.browse.default_device or "server")
+    if choice == tor_name(cfg):
+        return _tor_browser(cfg)
     if choice not in ALIASES:
         return choice
     server_name = str(cfg.browse.server.device_name or "server")
@@ -49,7 +120,9 @@ def resolve_browser(cfg: Any, wanted: str, tool: str) -> str:
         rows = [
             r
             for r in db.scalars(select(Device).where(Device.kind == "desktop")).all()
-            if tool in (r.capabilities or []) and _fresh(r, fresh_s, now)
+            if tool in (r.capabilities or [])
+            and _fresh(r, fresh_s, now)
+            and r.platform != TOR_PLATFORM
         ]
         server = [r for r in rows if r.platform == SERVER_PLATFORM or r.name == server_name]
         desktops = sorted(
@@ -185,19 +258,21 @@ def resolve_tab(cfg: Any, tab: str | None, conversation: str = "") -> str:
     return still_open[0] if len(still_open) == 1 else wanted
 
 
-def pick_browser(cfg: Any, wanted: str, tool: str, tab: str | None = None) -> str:
+def pick_browser(cfg: Any, wanted: str, tool: str, tab: str | None = None, url: str = "") -> str:
     """:func:`resolve_browser`, but a tab's own browser wins when no device was given."""
     if tab and not (wanted or "").strip():
         owner = device_for_tab(cfg, tab)
         if owner:
             return owner
-    return resolve_browser(cfg, wanted, tool)
+    return resolve_browser(cfg, wanted, tool, url)
 
 
 def browser_line(cfg: Any, view: dict[str, Any], tool: str) -> str:
     """'Browser: …' for an open result, naming other browsers that are online."""
     name = str(view.get("device") or "")
     server_name = str(cfg.browse.server.device_name or "server")
+    if name == tor_name(cfg):
+        return f"Browser: {name} (Pawn's Tor browser on the server; slower than the clear web)"
     if name == server_name:
         line = f"Browser: {name} (Pawn's server browser, no user logins)"
         try:

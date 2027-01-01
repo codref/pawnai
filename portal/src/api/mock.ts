@@ -54,6 +54,7 @@ import {
   type ReaderPairCode,
   type AssistantSummary,
   type AssistantsOverview,
+  type BrowserDownload,
   type BrowserStatus,
   type VoiceThread,
   type WakeModel,
@@ -4674,8 +4675,23 @@ export class MockApi implements PortalApi {
     return { path, created };
   }
 
+  async browserDownloads(): Promise<BrowserDownload[]> {
+    return [];
+  }
+
+  async downloadToLibrary(): Promise<{ item: LibraryItem; created: boolean }> {
+    throw new Error("The mock has no server browser.");
+  }
+
+  async downloadToVault(): Promise<{ key: string; size: number }> {
+    throw new Error("The mock has no server browser.");
+  }
+
+  async discardDownload(): Promise<void> {}
+
   async browserStatus(): Promise<BrowserStatus> {
     return {
+      profiles: ["server"],
       enabled: false,
       live_view: "on_demand",
       available: false,
